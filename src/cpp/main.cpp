@@ -21,6 +21,9 @@
 
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/JSON.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
+#include <llvm/Support/Program.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -40,6 +43,12 @@ static llvm::cl::opt<std::string>
                                 "(default: warn)"),
                  llvm::cl::init("warn"), llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_json("json", llvm::cl::desc("Print the results as JSON"), llvm::cl::cat(g_category));
+static llvm::cl::opt<bool> g_verify("verify",
+                                    llvm::cl::desc("Fail if a .gen.lean file is out of date, instead of writing it"),
+                                    llvm::cl::cat(g_category));
+static llvm::cl::opt<bool> g_bv("allow-bv-decide",
+                                llvm::cl::desc("Accept proofs that use bv_decide, which trusts compiled code"),
+                                llvm::cl::cat(g_category));
 
 namespace
 {
@@ -104,6 +113,7 @@ namespace
         return; // Clang has already said why, and the tool fails.
       av::Unit unit(ctx, *sema, ci.getCodeGenOpts(), results, options);
       check_modules(unit);
+      const unsigned before = results.errors();
       av::check_unit(unit);
       av::check_written(unit, written);
       av::find_unmarked(unit);
@@ -112,6 +122,9 @@ namespace
         av::check_compliance(unit);
       else
         unit.source(ci.getSourceManager().getLocForStartOfFile(ci.getSourceManager().getMainFileID()));
+      // Definitions of code that failed the checks would claim more than is known.
+      if (options.emit_lean && results.errors() == before)
+        av::emit_unit(unit);
     }
   };
 
@@ -266,6 +279,181 @@ namespace
     }
   }
 
+  auto read(const std::string &path) -> std::optional<std::string>
+  {
+    auto file = llvm::MemoryBuffer::getFile(path);
+    return file ? std::optional((*file)->getBuffer().str()) : std::nullopt;
+  }
+
+  auto write(const std::string &path, const std::string &text) -> bool
+  {
+    std::error_code ec;
+    llvm::raw_fd_ostream out(path, ec);
+    if (ec)
+    {
+      llvm::errs() << "cannot write " << path << ": " << ec.message() << "\n";
+      return false;
+    }
+    out << text;
+    return true;
+  }
+
+  auto stem_of(const std::string &source) -> std::string
+  {
+    return fs::path(source).replace_extension().string();
+  }
+
+  // Writes the .gen.lean files, or checks that they are current.
+  auto update_lean(const av::Results &r) -> bool
+  {
+    bool ok = true;
+    for (const auto &[source, text] : r.lean)
+    {
+      const std::string path = stem_of(source) + ".gen.lean";
+      const auto old = read(path);
+      if (old == text)
+        continue;
+      if (g_verify)
+      {
+        llvm::outs() << path << ": error: out of date. Run 'auvld emit-lean' [lean-stale]\n";
+        ok = false;
+      }
+      else if (write(path, text))
+        llvm::outs() << "wrote " << path << "\n";
+      else
+        ok = false;
+    }
+    return ok;
+  }
+
+  auto run(const std::string &program, std::vector<std::string> args, const std::string &lean_path,
+           std::optional<StringRef> output = std::nullopt) -> int
+  {
+    const auto found = program.find('/') == std::string::npos ? llvm::sys::findProgramByName(program)
+                                                              : llvm::ErrorOr<std::string>(program);
+    if (!found)
+    {
+      llvm::errs() << "'" << program << "' was not found. Proofs need Lean: https://lean-lang.org\n";
+      return 127;
+    }
+    ::setenv("LEAN_PATH", lean_path.c_str(), 1);
+    args.insert(args.begin(), program);
+    std::vector<StringRef> refs(args.begin(), args.end());
+    llvm::outs().flush();
+    return llvm::sys::ExecuteAndWait(*found, refs, std::nullopt, {std::nullopt, output, std::nullopt});
+  }
+
+  // Checks the proofs with nanoda, a kernel written independently of Lean's, so that a bug in one is not enough
+  // to accept a false proof. It is given the permitted axioms and refuses any other.
+  auto cross_check(const std::string &module, const std::vector<std::string> &names, const std::string &pin,
+                   const std::string &dir) -> bool
+  {
+    const std::string prefix = dir + "/prefix";
+    if (run("lean", {pin, "--print-prefix"}, dir, StringRef(prefix)) != 0)
+      return false;
+    const std::string bin = StringRef(read(prefix).value_or("")).trim().str() + "/bin/";
+    const std::string exported = dir + "/export";
+    std::vector<std::string> args = {module, "--"};
+    for (const auto &n : names)
+      args.push_back(n + ".proof");
+    if (run(bin + "leanexport", args, dir, StringRef(exported)) != 0)
+      return false;
+    const llvm::json::Value config =
+        llvm::json::Object{{"export_file_path", exported},
+                           {"use_stdin", false},
+                           {"permitted_axioms", llvm::json::Array{"propext", "Classical.choice", "Quot.sound"}},
+                           {"unpermitted_axiom_hard_error", true},
+                           {"nat_extension", true},
+                           {"string_extension", true},
+                           {"print_success_message", false}};
+    std::string text;
+    llvm::raw_string_ostream(text) << config;
+    return write(dir + "/nanoda.json", text) && run(bin + "nanoda_bin", {dir + "/nanoda.json"}, dir) == 0;
+  }
+
+  // Compiles the generated definitions and the proofs, then checks the proofs from outside.
+  auto prove(const av::Results &r) -> bool
+  {
+    const std::string root = AUXID_ROOT_DIR;
+    auto toolchain = read(root + "/lean-toolchain");
+    if (!toolchain)
+    {
+      llvm::errs() << "lean-toolchain is missing from " << root << "\n";
+      return false;
+    }
+    const std::string pin = "+" + StringRef(*toolchain).trim().str();
+
+    bool ok = true;
+    for (const auto &[source, _] : r.lean)
+    {
+      const std::string stem = stem_of(source);
+      const std::string base = fs::path(stem).filename().string();
+      const auto &names = r.lean_names.at(source);
+
+      // A fresh directory each time, so no stale file can be picked up.
+      llvm::SmallString<128> dir;
+      if (llvm::sys::fs::createUniqueDirectory("auxid-prove", dir))
+      {
+        llvm::errs() << "cannot create a temporary directory\n";
+        return false;
+      }
+      const std::string out = dir.str().str();
+      const auto olean = [&](const std::string &m) { return out + "/" + m + ".olean"; };
+      const auto finish = [&](bool good) {
+        llvm::sys::fs::remove_directories(dir);
+        ok = ok && good;
+      };
+
+      if (!fs::exists(stem + ".proof.lean"))
+      {
+        llvm::outs() << stem << ".proof.lean: error: missing. These need a proof:";
+        for (const auto &n : names)
+          llvm::outs() << " " << n;
+        llvm::outs() << " [unproven]\n";
+        finish(false);
+        continue;
+      }
+      const std::string here = fs::absolute(stem).parent_path().string();
+      const auto compile = [&](const std::string &from, const std::string &module, const std::string &file) {
+        return run("lean", {pin, "--root=" + from, "-o", olean(module), file}, out) == 0;
+      };
+      if (!compile(root + "/lean", "Auxid", root + "/lean/Auxid.lean") ||
+          !compile(here, base + ".gen", stem + ".gen.lean"))
+      {
+        llvm::outs() << stem << ".gen.lean: error: Lean cannot read the generated definitions. "
+                     << "This is a problem in the validator or its Lean setup [lean-setup]\n";
+        finish(false);
+        continue;
+      }
+      if (!compile(here, base + ".proof", stem + ".proof.lean"))
+      {
+        llvm::outs() << stem << ".proof.lean: error: the proof does not hold for this code [unproven]\n";
+        finish(false);
+        continue;
+      }
+      std::vector<std::string> args = {pin,           "--run",         root + "/lean/AuxidCheck.lean",
+                                       base + ".gen", base + ".proof", g_bv ? "true" : "false"};
+      args.insert(args.end(), names.begin(), names.end());
+      const bool audited = run("lean", args, out) == 0;
+      // Lean's own checker runs every proof through the kernel again, in case a proof file bypassed it.
+      const bool replayed =
+          run("leanchecker", {pin, "\u00ab" + base + ".gen\u00bb", "\u00ab" + base + ".proof\u00bb"}, out) == 0;
+      if (!replayed)
+        llvm::outs() << stem << ".proof.lean: error: Lean's kernel rejected it [unproven]\n";
+      // bv_decide adds an axiom of its own, which nanoda is not told to permit.
+      bool crossed = true;
+      if (audited && replayed && !g_bv)
+      {
+        crossed = cross_check("\u00ab" + base + ".proof\u00bb", names, pin, out);
+        llvm::outs() << (crossed
+                             ? "checked by Lean's kernel and by nanoda\n"
+                             : stem + ".proof.lean: error: the second kernel, nanoda, did not accept it [unproven]\n");
+      }
+      finish(audited && replayed && crossed);
+    }
+    return ok;
+  }
+
   auto report(const av::Results &r) -> void
   {
     if (g_json) // Already part of what print() wrote.
@@ -284,6 +472,8 @@ namespace
   constexpr const char *USAGE = "usage: auvld <command> [options] <files> [-- compiler flags]\n"
                                 "\n"
                                 "  check      check every file against its profile\n"
+                                "  emit-lean  also write the .gen.lean files\n"
+                                "  prove      also run Lean and check the proofs\n"
                                 "  report     also list trusted code and what needs a proof\n"
                                 "\n"
                                 "  --compliance=error fails for code that is not Rigid C++ compliant or not checked\n";
@@ -292,7 +482,7 @@ namespace
 auto main(int argc, const char **argv) -> int
 {
   const std::string command = argc > 1 ? argv[1] : "";
-  if (command != "check" && command != "report")
+  if (command != "check" && command != "emit-lean" && command != "prove" && command != "report")
   {
     llvm::errs() << USAGE;
     return 2;
@@ -309,6 +499,7 @@ auto main(int argc, const char **argv) -> int
   }
 
   av::Options options;
+  options.emit_lean = command == "emit-lean" || command == "prove";
   if (g_profile == "strict")
     options.default_profile = av::Profile::Strict;
   else if (g_profile == "standard")
@@ -381,7 +572,11 @@ auto main(int argc, const char **argv) -> int
     return 2;
   }
 
-  const bool ok = results.errors() == 0;
+  bool ok = results.errors() == 0;
+  if (ok && options.emit_lean)
+    ok = update_lean(results);
+  if (ok && command == "prove")
+    ok = prove(results);
   if (command == "report")
     report(results);
   if (!g_json)

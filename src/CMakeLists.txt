@@ -14,6 +14,7 @@ add_executable(auvld
     cpp/callers.cpp
     cpp/common.cpp
     cpp/compliance.cpp
+    cpp/lean.cpp
     cpp/link.cpp
     cpp/threads.cpp
     cpp/written.cpp
@@ -27,3 +28,7 @@ target_compile_options(auvld PRIVATE -Wall -Wextra)
 
 # auvld parses code with the headers that Clang itself brings, such as stddef.h.
 add_dependencies(auvld clang-resource-headers)
+
+target_compile_definitions(auvld PRIVATE
+    AUXID_ROOT_DIR="${auvld_ROOT}"
+)
