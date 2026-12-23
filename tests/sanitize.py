@@ -97,9 +97,10 @@ def file_case(name, source, option, code, wanted, place=None):
 
 def project_case(name, source, rest, option, code, wanted, place=None, keep=False):
     with tempfile.TemporaryDirectory() as d:
-        root = pathlib.Path(d).resolve()
+        root = pathlib.Path(d).resolve() / "with spaces, ü and 日本"
+        root.mkdir()
         (root / "a.cpp").write_text(source)
-        (root / "CMakeLists.txt").write_text(CMAKE % (ROOT, rest))
+        (root / "CMakeLists.txt").write_text(CMAKE % (ROOT.as_posix(), rest))
         made = subprocess.run(["cmake", "-S", root, "-B", root / "b", "-G", "Ninja", f"-DCMAKE_CXX_COMPILER={CLANG}",
                                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_BUILD_TYPE=Debug",
                                "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ " + " ".join(FLAGS[2:5])], capture_output=True, text=True)
@@ -159,7 +160,7 @@ CASES = [
     (json_case,),
 ]
 if WINDOWS:  # It has no ThreadSanitizer.
-    CASES = [c for c in CASES if "thread" not in "".join(c[3] if len(c) > 3 else [])]
+    CASES = [c for c in CASES if not any("thread" in o for a in c if isinstance(a, list) for o in a)]
     CASES.append((*F, "no such sanitizer", CLEAN + MAIN % "f()", ["--sanitize=thread"], 2, "does not work on Windows"))
 with ThreadPoolExecutor(6) as pool:
     for done in [pool.submit(c[0], *c[1:]) for c in CASES]:

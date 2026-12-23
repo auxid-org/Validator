@@ -196,7 +196,7 @@ namespace av
                           [&](const CXXBaseSpecifier &b) { return !b.isVirtual() && plain(b.getType()); }) &&
              llvm::all_of(r->fields(), [&](const FieldDecl *f) {
                // An atomic is mutable inside, but its functions that change it are not const.
-               const bool atomic = StringRef(r->getName()).starts_with("__atomic");
+               const bool atomic = r->getName().starts_with("__atomic") || r->getName().starts_with("_Atomic_");
                return (atomic || !f->isMutable()) && plain(f->getType());
              });
     }
@@ -1370,6 +1370,11 @@ namespace av
       // Copying such a lambda would give two ways to make the change.
       auto forbid_copy(const Expr *e, const Slots &slots) -> void
       {
+        const Expr *from = e->IgnoreParens();
+        while (const auto *c = dyn_cast<ImplicitCastExpr>(from))
+          from = c->getSubExpr()->IgnoreParens();
+        if (isa<MaterializeTemporaryExpr>(from)) // Nothing is left of the original.
+          return;
         if (e->isLValue() && can_change(all_of(slots)))
           m_unit.error(
               e->getExprLoc(), "copied-lambda",
@@ -6130,8 +6135,8 @@ namespace av
       unit.error(unit.unhardened, "unhardened",
                  "Strict relies on the standard library to stop the program at a wrong index or an empty value, and it "
                  "is built without those checks. With libc++, add "
-                 "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST, and with libstdc++ -D_GLIBCXX_ASSERTIONS. The "
-                 "program itself needs the same flag");
+                 "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST, with libstdc++ -D_GLIBCXX_ASSERTIONS, and with "
+                 "Microsoft's library -D_MSVC_STL_HARDENING=1. The program itself needs the same flag");
   }
 
   auto lifetimes_text(const FunctionDecl *f) -> std::string

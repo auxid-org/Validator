@@ -17,7 +17,7 @@ auto attack() -> int { __builtin_unreachable(); }
 
 namespace builtin_bitcast
 {
-auto attack() -> int { long x = 1234567; const int *p = __builtin_bit_cast(const int *, x); return p == nullptr; }
+auto attack() -> int { long long x = 1234567; const int *p = __builtin_bit_cast(const int *, x); return p == nullptr; }
 } // namespace builtin_bitcast
 
 namespace builtin_alloca

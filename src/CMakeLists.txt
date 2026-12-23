@@ -27,6 +27,10 @@ target_include_directories(auvld PRIVATE hpp)
 # libauxid brings the compiler flags of Rigid C++, such as -fno-exceptions and checked arithmetic.
 target_link_libraries(auvld PRIVATE libauxid auvld::clang)
 target_compile_options(auvld PRIVATE -Wall -Wextra)
+if(WIN32)
+    target_sources(auvld PRIVATE auvld.manifest)
+    target_compile_definitions(auvld PRIVATE _CRT_SECURE_NO_WARNINGS) # For getenv.
+endif()
 
 # auvld parses code with the headers that Clang itself brings, such as stddef.h.
 add_dependencies(auvld clang-resource-headers)

@@ -4,6 +4,7 @@ AU_PROFILE(strict);
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>

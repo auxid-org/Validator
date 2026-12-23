@@ -200,7 +200,10 @@ namespace av
       return true;
     // Microsoft's library has one macro for each class. It is 0 or 1, or the name of the macro for all classes.
     const auto *method = dyn_cast<CXXMethodDecl>(f);
-    const MacroInfo *m = method ? macro("_MSVC_STL_HARDENING_" + method->getParent()->getName().upper()) : nullptr;
+    std::string name = method ? method->getParent()->getName().upper() : "";
+    if (StringRef(name).starts_with("_OPTIONAL_")) // Its base classes have some of its functions.
+      name = "OPTIONAL";
+    const MacroInfo *m = method ? macro("_MSVC_STL_HARDENING_" + name) : nullptr;
     for (int depth = 0; m && depth < 4; ++depth)
     {
       if (m->getNumTokens() != 1)

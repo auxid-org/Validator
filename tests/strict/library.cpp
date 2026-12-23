@@ -68,7 +68,7 @@ namespace fine
     p /= "x";
     p = p / "y";
     const fs::path q = p.parent_path();
-    return q.string() + p.native() + "a";
+    return q.string() + p.string() + "a";
   }
 
   auto f() -> int
@@ -198,7 +198,7 @@ namespace wrong
     return r; // expect: invalidated-borrow
   }
 
-  auto d() -> const std::string & // expect: missing-lifetime
+  auto d() -> const fs::path::string_type & // expect: missing-lifetime
   {
     const fs::path p = "a";
     return p.native();
@@ -207,7 +207,7 @@ namespace wrong
   auto e() -> char
   {
     fs::path p = "aa";
-    const std::string &r = p.native();
+    const fs::path::string_type &r = p.native();
     p = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     return r[0]; // expect: invalidated-borrow
   }
@@ -215,7 +215,7 @@ namespace wrong
   auto f() -> char
   {
     fs::path p = "aa";
-    const std::string &r = p.native();
+    const fs::path::string_type &r = p.native();
     p /= "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     return r[0]; // expect: invalidated-borrow
   }
@@ -620,7 +620,7 @@ namespace kept
     return static_cast<int>(std::get<0>(t).size()); // expect: use-after-move
   }
 
-  auto m(fs::path &p) -> const std::string &
+  auto m(fs::path &p) -> const fs::path::string_type &
   {
     return p.native();
   }
@@ -628,20 +628,20 @@ namespace kept
   auto n() -> int
   {
     fs::path p = lng();
-    const std::string &r = m(p);
+    const fs::path::string_type &r = m(p);
     p.clear();
     return r[0]; // expect: invalidated-borrow
   }
 
   auto o() -> int
   {
-    const std::string &r = fs::path("a").native();
+    const fs::path::string_type &r = fs::path("a").native();
     return r[0]; // expect: dangling-borrow
   }
 
   auto q() -> int
   {
-    const char *c = nullptr;
+    const fs::path::value_type *c = nullptr;
     {
       fs::path p = lng();
       c = p.c_str();

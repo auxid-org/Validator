@@ -12,11 +12,12 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from common import CLANG, EXE, HARDENED, INCLUDE, SDK, stopped
+from common import CLANG, EXE, HARDENED, INCLUDE, SDK, WINDOWS, stopped
 
 TOOL = sys.argv[1]
 START = "#include <auxid/validator.hpp>\nAU_PROFILE(strict);\n"
-BASE = ["-std=c++20", "-fno-exceptions", INCLUDE, *HARDENED]
+# For Windows, Clang lets signed numbers wrap around unless it is told not to, so there is nothing to refuse.
+BASE = ["-std=c++20", "-fno-exceptions", INCLUDE, *HARDENED, *(["-fno-wrapv"] if WINDOWS else [])]
 OVER, DIV, SHIFT, CONVERT = KINDS = ["signed-integer-overflow", "integer-divide-by-zero", "shift-exponent", "float-cast-overflow"]
 MIN, MAX = "(-2147483647 - 1)", "2147483647"
 

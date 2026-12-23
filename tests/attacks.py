@@ -20,7 +20,7 @@ def check(path):
     done = subprocess.run([TOOL, "check", path, "--", "-std=c++20", "-fno-exceptions",
                            *HARDENED, *CHECKED,
                            INCLUDE], capture_output=True, text=True, timeout=60)
-    name = str(path.relative_to(HERE))
+    name = path.relative_to(HERE).as_posix()
     found = {f"{name}:{m[1]} {m[2]}"
              for m in re.finditer(re.escape(str(path)) + r":(\d+):\d+: error: .*\[([\w-]+)\]", done.stdout)}
     problems = []

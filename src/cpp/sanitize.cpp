@@ -297,6 +297,19 @@ namespace av
               "-g"};
     }
 
+    // On Windows, AddressSanitizer is a library next to Clang that programs only find through PATH.
+    auto find_runtime(const std::string &compiler, const std::string &scratch) -> void
+    {
+#if defined(_WIN32)
+      static const std::string before = std::getenv("PATH") ? std::getenv("PATH") : "";
+      if (run(compiler, {"-print-runtime-dir"}, scratch) == 0)
+        set_env("PATH", StringRef(read(scratch)).trim().str() + ";" + before);
+#else
+      static_cast<void>(compiler);
+      static_cast<void>(scratch);
+#endif
+    }
+
     auto quote(const std::string &s) -> std::string
     {
       return "[==[" + s + "]==]";
@@ -320,11 +333,15 @@ namespace av
         script += "set(" + name + " " + quote(value) + " CACHE " + type + " \"\" FORCE)\n";
       };
       const std::vector<Cached> cache = read_cache(old + "/CMakeCache.txt");
+#if defined(_WIN32)
+      set("CMAKE_MSVC_RUNTIME_LIBRARY", "STRING", "MultiThreadedDLL"); // The sanitizers do not support the debug one.
+#endif
       // C and C++ code can only be sanitized together by one toolchain, so use the C compiler next to the C++ one.
       std::string c_compiler;
       for (const Cached &c : cache)
         if (c.name == "CMAKE_CXX_COMPILER")
         {
+          find_runtime(c.value, dir + "/runtime.txt");
           c_compiler = c.value;
           for (const auto &[cxx, plain] : {std::pair{"clang++", "clang"}, std::pair{"g++", "gcc"}})
             if (const size_t at = c_compiler.rfind(cxx); at != std::string::npos)
@@ -394,7 +411,9 @@ namespace av
       args.insert(args.end(), o.files.begin(), o.files.end());
       args.insert(args.end(), {"-o", dir + "/program" + EXE});
       const char *own = std::getenv("CXX");
-      if (run(own && *own ? own : AUXID_CLANG, args, log) == 0)
+      const std::string compiler = own && *own ? own : AUXID_CLANG;
+      find_runtime(compiler, dir + "/runtime.txt");
+      if (run(compiler, args, log) == 0)
         return true;
       errs() << tail(read(log), 30) << "these files could not be built into one program with sanitizers\n";
       return false;

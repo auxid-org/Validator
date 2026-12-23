@@ -261,7 +261,7 @@ namespace av
       StringRef(answer).split(lines, '\n');
       std::vector<std::string> *inputs = nullptr;
       for (StringRef l : lines)
-        if (!l.starts_with(" ") && l.ends_with(":"))
+        if (l.consume_back("\r"); !l.starts_with(" ") && l.ends_with(":"))
           inputs = &links[l.drop_back().str()];
         else if (l.starts_with("  outputs:"))
           inputs = nullptr;
@@ -566,8 +566,8 @@ namespace av
                        f->getNameAsString() + "' is a template that is not defined here, so it may have trusted code");
     const auto &sm = ctx.getSourceManager();
     const PresumedLoc p = sm.getPresumedLoc(sm.getExpansionLoc(loc));
-    results.untrusted[symbol_name(f, *names_for(ctx))][{p.getFilename(), spot(loc, r->getQualifiedNameAsString())}].insert(
-        results.objects.at(results.object).id);
+    results.untrusted[symbol_name(f, *names_for(ctx))][{p.getFilename(), spot(loc, r->getQualifiedNameAsString())}]
+        .insert(results.objects.at(results.object).id);
   }
 
   auto Unit::use_global(const VarDecl *v, SourceLocation loc) -> void

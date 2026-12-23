@@ -127,3 +127,58 @@ jobs:
 
       - name: Test
         run: ctest --preset auvld-${{ matrix.target }} --output-on-failure
+
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x64-windows-clang]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      # Upgrade, not install: the image has an older Clang.
+      - name: Install LLVM, Ninja and ccache
+        run: |
+          choco upgrade llvm ninja ccache -y
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          & "C:\Program Files\LLVM\bin\clang++.exe" --version
+
+      - name: Install Lean
+        shell: bash
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          cygpath -w "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-
+            ccache-${{ matrix.target }}-
+
+      - name: Configure
+        run: cmake --preset auvld-${{ matrix.target }}
+
+      - name: Build
+        run: cmake --build --preset auvld-${{ matrix.target }} --config Release
+
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
+
+      - name: Test
+        run: ctest --preset auvld-${{ matrix.target }} --output-on-failure

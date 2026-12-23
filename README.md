@@ -15,7 +15,7 @@ cmake --build --preset auvld-arm64-darwin --config Release
 ctest --preset auvld-arm64-darwin -j4
 ```
 
-`cmake --list-presets` shows the presets for other platforms. Only macOS on ARM64 has been tested. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that auvld uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
+`cmake --list-presets` shows the presets for other platforms. macOS on ARM64, and Linux and Windows on x64, are tested. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that auvld uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
 
 ```bash
 alias auvld=$PWD/out/build/auvld-arm64-darwin/bin/Release/auvld
@@ -103,8 +103,9 @@ It understands `if (p)`, `!p`, comparisons with `nullptr`, `&&`, `||`, `?:`, loo
 |---------|------|
 | libc++ | `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST`, or a stricter mode |
 | libstdc++ | `-D_GLIBCXX_ASSERTIONS` |
+| Microsoft's | `-D_MSVC_STL_HARDENING=1`. Older versions do not have it, and are reported as built without checks |
 
-The validator only sees the flags that it is given. **Build the program itself with the same flag**, or the check means nothing. Only libc++ has been tested. Microsoft's library is always reported as built without checks.
+The validator only sees the flags that it is given. **Build the program itself with the same flag**, or the check means nothing. The tests also run every such call on an empty object with each library, to be sure that it stops there.
 
 ## The standard library
 
@@ -171,7 +172,7 @@ auto open(AU_NULL_TERMINATED const char *path) -> File;
 
 ## Projects with modules
 
-Modules must be compiled by the same major version of Clang that auvld is built from, which is 23.
+Modules must be compiled by the same major version of Clang that auvld is built from, which is 23. Packaged versions also put a revision in every module, and only read those with the same one. auvld takes over the revision of the compiler that builds it, so build it with the Clang that builds your modules.
 
 A compiled module only keeps its annotations if it was built with `-D__auxid_validator__`. Without them the checker would accept wrong code, so it reports an error for each such module. Give the validator its own build directory:
 
@@ -200,7 +201,7 @@ auvld check --sanitize -p build-validator src/main.cpp
 | `--sanitize-dir=DIR` | Builds in `DIR` and keeps it, so that the next run is faster |
 | `--sanitize-timeout=SECONDS` | Stops a test that takes longer. The default is 300 |
 
-Reports are errors with the rule `sanitizer`. A test that fails for another reason is an error too, and so is a project without tests. It needs Clang or GCC, and has only been tried on macOS.
+Reports are errors with the rule `sanitizer`. A test that fails for another reason is an error too, and so is a project without tests. It needs Clang or GCC. Data races cannot be found on Windows, because Clang has no ThreadSanitizer there.
 
 ## Arithmetic
 
@@ -218,6 +219,7 @@ The second flag turns a failed check into one instruction that stops the program
 - **Not enough:** `-fwrapv` defines overflow, but not `INT_MIN / -1`. A list of exceptions, or `-fsanitize-skip-hot-cutoff`, leaves places without a check.
 - **Refused:** `-ffast-math` and `-ffinite-math-only`, and a value that an enum without a fixed type may not hold (`enum-range`).
 - **Cost:** in a small test on Auxid, containers and text took about as long as before, except that filling a vector took a third longer. Tight loops that sum or convert integers took 2.4 to 3.4 times as long, because the compiler no longer runs them on several numbers at once.
+- **On Windows**, Clang lets signed numbers wrap around unless `-fno-wrapv` is given. That is defined, so overflow is not reported there, but the program gives other results than one that stops. Division, shifts and conversions still need the flags.
 - **MSVC** has no such flags, so Strict code with this kind of arithmetic needs Clang or GCC. It has only been tried with Clang.
 
 ## Attributes, pragmas and `__auxid_validator__`

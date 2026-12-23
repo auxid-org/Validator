@@ -23,7 +23,10 @@ AU_TEST_MARK [[nodiscard]] [[gnu::always_inline]] inline auto one([[maybe_unused
 
 struct alignas(16) Wide final
 {
-  [[no_unique_address]] int x = 0;
+#if !defined(_WIN32) // Clang ignores it there, which is an error.
+  [[no_unique_address]]
+#endif
+  int x = 0;
 };
 
 constinit const int FIVE = 5;

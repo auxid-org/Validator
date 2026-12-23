@@ -97,7 +97,9 @@ namespace av
         if (m_unit.profile_of(d) != Profile::Strict)
           return true;
         for (const Attr *a : d->attrs())
-          if (isa<MaxFieldAlignmentAttr, AlignMac68kAttr>(a))
+          if (a->isInherited() && m_unit.profile_of(a->getLocation()) == Profile::System)
+            continue; // From the system's own declaration, such as that of operator new.
+          else if (isa<MaxFieldAlignmentAttr, AlignMac68kAttr>(a))
             m_unit.error(d->getLocation(), "banned",
                          "a packed class has members that a reference cannot refer to. A pragma or a compiler flag "
                          "packs this one");

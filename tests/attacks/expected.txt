@@ -882,9 +882,7 @@ own/mutable_spans.cpp:54 raw-pointer
 own/mutable_spans.cpp:54 unsupported
 own/mutable_spans.cpp:55 invalidated-borrow
 own/mutable_spans.cpp:56 unsupported
-own/mutable_spans.cpp:57 copied-lambda
 own/mutable_spans.cpp:57 dangling-borrow
-own/mutable_spans.cpp:58 copied-lambda
 own/mutable_spans.cpp:58 invalidated-borrow
 own/mutable_spans.cpp:59 dangling-borrow
 own/mutable_spans.cpp:59 invalidated-borrow
@@ -905,7 +903,6 @@ own/mutable_spans.cpp:74 invalidated-borrow
 own/mutable_spans.cpp:76 dangling-borrow
 own/mutable_spans.cpp:76 invalidated-borrow
 own/mutable_spans.cpp:77 use-after-move
-own/mutable_spans.cpp:78 copied-lambda
 own/mutable_spans.cpp:78 dangling-borrow
 own/mutable_spans.cpp:79 missing-lifetime
 own/mutable_spans.cpp:81 invalidated-borrow

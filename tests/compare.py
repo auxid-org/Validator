@@ -86,8 +86,6 @@ with tempfile.TemporaryDirectory() as tmp:
                 labels.append((f"{space}::{name}", args))
                 data.append(" ".join(map(str, [index, *args, *[0] * (5 - len(args))])))
     cpp.append(r"""
-static sigjmp_buf g_back;
-static void trapped(int) { siglongjmp(g_back, 1); }
 template<typename T> static void show(T v) { std::printf("%llu\n", (unsigned long long)std::make_unsigned_t<T>(v)); }
 static void show(bool v) { std::puts(v ? "1" : "0"); }
 static void show(std::optional<int32_t> v) { if (v) show(*v); else std::puts("none"); }
@@ -95,17 +93,42 @@ static void show(std::optional<arena::Slot> v)
 {
   if (v) std::printf("%llu %llu\n", (unsigned long long)v->start, (unsigned long long)v->end); else std::puts("none");
 }
-int main()
+
+static void one(int f, const unsigned long long *x)
+{
+  switch (f)
+  {""" + "\n" + "\n".join(cpp_calls) + r"""
+  }
+}
+
+#if defined(_WIN32) // A trap is an exception of the system there, and a signal elsewhere.
+static void call(int f, const unsigned long long *x)
+{
+  __try { one(f, x); }
+  __except (1) { std::puts("panic"); }
+}
+#else
+static sigjmp_buf g_back;
+static void trapped(int) { siglongjmp(g_back, 1); }
+static void call(int f, const unsigned long long *x)
 {
   std::signal(SIGTRAP, trapped);
   std::signal(SIGILL, trapped);
+  if (sigsetjmp(g_back, 1))
+    std::puts("panic");
+  else
+    one(f, x);
+}
+#endif
+
+int main()
+{
   int f;
   unsigned long long x[5];
   while (std::scanf("%d %llu %llu %llu %llu %llu", &f, x, x + 1, x + 2, x + 3, x + 4) == 6)
-  {
-    if (sigsetjmp(g_back, 1)) { std::puts("panic"); continue; }
-    switch (f)
-    {""" + "\n" + "\n".join(cpp_calls) + "\n    }\n  }\n}\n")
+    call(f, x);
+}
+""")
     lean.append(r"""
 def bv {w : Nat} (v : BitVec w) : String := toString v.toNat
 def b (v : Bool) : String := if v then "1" else "0"
