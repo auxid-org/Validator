@@ -82,10 +82,14 @@ static llvm::cl::opt<unsigned> g_sanitize_timeout("sanitize-timeout",
 
 namespace
 {
+  // Every #include of a file outside the system headers, and where.
+  using Includes = std::vector<std::pair<SourceLocation, std::string>>;
+
   struct Consumer : SemaConsumer
   {
-    Consumer(CompilerInstance &ci, av::Results &results, const av::Options &options, const av::Written &written)
-        : ci(ci), results(results), options(options), written(written)
+    Consumer(CompilerInstance &ci, av::Results &results, const av::Options &options, const av::Written &written,
+             const Includes &includes)
+        : ci(ci), results(results), options(options), written(written), includes(includes)
     {
     }
 
@@ -93,6 +97,7 @@ namespace
     av::Results &results;
     const av::Options &options;
     const av::Written &written;
+    const Includes &includes;
     Sema *sema = nullptr;
 
     void InitializeSema(Sema &s) override
@@ -126,6 +131,16 @@ namespace
         return;
       for (const serialization::ModuleFile &m : reader->getModuleManager())
       {
+        // Clang does not notice this for C++20 modules, and lines and lifetimes would be those of old code.
+        std::error_code failed;
+        const auto source = m.OriginalSourceFileName.empty() ? fs::file_time_type::min()
+                                                             : fs::last_write_time(m.OriginalSourceFileName, failed);
+        std::error_code missing;
+        const auto built = fs::last_write_time(m.FileName.str().str(), missing);
+        if (!failed && !missing && source > built)
+          unit.error(ci.getSourceManager().getLocForStartOfFile(ci.getSourceManager().getMainFileID()), "module",
+                     "the module '" + (m.ModuleName.empty() ? m.FileName.str().str() : m.ModuleName) +
+                         "' is older than its source file, so this would check old code. Build the project again");
         Macros macros;
         ASTReader::readASTFileControlBlock(m.FileName.str(), ci.getFileManager(), ci.getModuleCache(),
                                            ci.getPCHContainerReader(), false, macros, false);
@@ -148,6 +163,13 @@ namespace
       av::check_written(unit, written);
       av::find_unmarked(unit);
       av::record_unit(unit);
+      for (const auto &[loc, file] : includes)
+        unit.source(loc).includes.insert(file);
+      if (const auto reader = ci.getASTReader())
+        for (const serialization::ModuleFile &m : reader->getModuleManager())
+          if (!m.OriginalSourceFileName.empty())
+            unit.source(ci.getSourceManager().getLocForStartOfFile(ci.getSourceManager().getMainFileID()))
+                .includes.insert(m.OriginalSourceFileName);
       if (options.find_promises)
         av::find_promises(unit);
       if (options.compliance != av::Compliance::Off)
@@ -162,11 +184,22 @@ namespace
 
   struct Pragmas : PPCallbacks
   {
-    explicit Pragmas(av::Written &written) : written(written)
+    Pragmas(const SourceManager &sm, av::Written &written, Includes &includes)
+        : sm(sm), written(written), includes(includes)
     {
     }
 
+    const SourceManager &sm;
     av::Written &written;
+    Includes &includes;
+
+    void InclusionDirective(SourceLocation loc, const Token &, StringRef, bool, CharSourceRange,
+                            OptionalFileEntryRef file, StringRef, StringRef, const clang::Module *, bool,
+                            SrcMgr::CharacteristicKind kind) override
+    {
+      if (file && kind == SrcMgr::C_User && !sm.isInSystemHeader(loc))
+        includes.emplace_back(loc, file->getName().str());
+    }
 
     void PragmaDirective(SourceLocation loc, PragmaIntroducerKind) override
     {
@@ -230,10 +263,11 @@ namespace
     av::Results &results;
     const av::Options &options;
     av::Written written;
+    Includes includes;
 
     auto CreateASTConsumer(CompilerInstance &ci, StringRef) -> std::unique_ptr<ASTConsumer> override
     {
-      ci.getPreprocessor().addPPCallbacks(std::make_unique<Pragmas>(written));
+      ci.getPreprocessor().addPPCallbacks(std::make_unique<Pragmas>(ci.getSourceManager(), written, includes));
       DiagnosticsEngine &diags = ci.getDiagnostics();
       for (const unsigned id : IGNORED)
         diags.setSeverity(id, diag::Severity::Warning, SourceLocation());
@@ -243,7 +277,7 @@ namespace
       diags.setIgnoreAllWarnings(false);
       if (diags.ownsClient())
         diags.setClient(new UnknownAttributes(diags.takeClient(), quiet, written));
-      return std::make_unique<Consumer>(ci, results, options, written);
+      return std::make_unique<Consumer>(ci, results, options, written, includes);
     }
   };
 
@@ -278,8 +312,14 @@ namespace
                                                  {"severity", d.error ? "error" : "warning"},
                                                  {"rule", d.rule},
                                                  {"text", d.text},
+                                                 {"function", d.function},
                                                  {"notes", std::move(notes)}});
       }
+      llvm::json::Object files;
+      for (const auto &[file, s] : r.sources)
+        files[file] = llvm::json::Object{{"profile", av::profile_name(s.profile)},
+                                         {"stated", s.stated},
+                                         {"includes", llvm::json::Array(s.includes)}};
       llvm::json::Object refused;
       for (const auto &[name, reasons] : r.refused)
         refused[name] = llvm::json::Array(reasons);
@@ -291,6 +331,7 @@ namespace
         library[name] = worst ? "assumed the worst" : "values only";
       llvm::outs() << llvm::formatv("{0:2}\n", llvm::json::Value(llvm::json::Object{
                                                    {"diagnostics", std::move(diagnostics)},
+                                                   {"files", std::move(files)},
                                                    {"strict_functions_checked", static_cast<int64_t>(r.checked.size())},
                                                    {"strict_functions", llvm::json::Array(r.checked)},
                                                    {"strict_functions_refused", std::move(refused)},

@@ -6127,6 +6127,7 @@ namespace av
     for (const FunctionDecl *f : finder.functions)
     {
       unit.found.clear();
+      unit.function = f->getQualifiedNameAsString();
       Checker(unit, f, lambdas).run();
       const std::string name = unit.position(f->getLocation()) + " " + f->getQualifiedNameAsString();
       unit.results.checked.insert(name);
@@ -6135,6 +6136,7 @@ namespace av
       if (is_proven(f))
         unit.results.proven.insert(f->getQualifiedNameAsString());
     }
+    unit.function.clear();
     unit.report_arithmetic();
     if (unit.unhardened.isValid())
       unit.error(unit.unhardened, "unhardened",

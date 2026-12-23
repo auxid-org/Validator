@@ -159,7 +159,8 @@ namespace av
                  is_error,
                  std::move(rule),
                  std::move(text),
-                 std::move(notes)};
+                 std::move(notes),
+                 function};
     if (results.seen.insert(d.file + ":" + std::to_string(d.line) + ":" + std::to_string(d.column) + d.rule + d.text)
             .second)
       results.diagnostics.push_back(std::move(d));

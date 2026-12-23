@@ -19,6 +19,7 @@ set(suites
     attacks
     hardening
     agent
+    migrate
     sanitize
     compliance
     arithmetic

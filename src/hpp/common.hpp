@@ -53,6 +53,7 @@ namespace av
     std::string rule;
     std::string text;
     std::vector<Note> notes;
+    std::string function = ""; // That was being checked, if any.
   };
 
   struct TrustedEntry
@@ -79,6 +80,7 @@ namespace av
     bool stated = false;                            // By the file itself, with AU_PROFILE.
     std::map<std::string, std::set<Spot>> breaches; // Rules of the contract it does not follow, and where.
     std::set<Spot> unmarked;                        // Borrows without a lifetime, in a file that is not checked.
+    std::set<std::string> includes;                 // Files outside the system headers, and those of modules.
   };
 
   // One declaration of something that has the same name in every file of a program.
@@ -200,6 +202,7 @@ public:
     const clang::CodeGenOptions &codegen;
     Results &results;
     const Options &options;
+    std::string function;        // The one being checked.
     std::set<std::string> found; // What the errors in the function being checked say, even if reported before.
 
     auto error(clang::SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes = {}) -> void;

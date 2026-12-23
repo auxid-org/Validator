@@ -42,3 +42,20 @@ target_compile_definitions(auvld PRIVATE
     AUXID_CLANG="${CMAKE_CXX_COMPILER}"
     AUXID_ROOT_DIR="${auvld_ROOT}"
 )
+
+# Runs auvld, which has to be in the same directory.
+add_executable(auxid-migrate
+    migrate/main.cpp
+    cpp/rules.cpp
+    cpp/system.cpp
+)
+
+target_include_directories(auxid-migrate PRIVATE hpp)
+target_link_libraries(auxid-migrate PRIVATE libauxid auvld::clang)
+target_compile_options(auxid-migrate PRIVATE -Wall -Wextra)
+if(WIN32)
+    target_sources(auxid-migrate PRIVATE auvld.manifest)
+    target_compile_definitions(auxid-migrate PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+add_dependencies(auxid-migrate auvld)

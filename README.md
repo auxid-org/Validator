@@ -326,9 +326,38 @@ maybe-empty (2): An empty unique_ptr, optional or function pointer must not be u
 
 An agent, like anyone in a hurry, may silence a report instead of fixing the code. `--since=COMMIT` compares with a git commit and warns (`silenced`) about new trusted code, `AU_SEND`, `AU_SYNC` and `AU_IN(static)`, about lifetimes, requirements and profiles that were removed or changed, and about sanitizer and hardening flags that are gone. Such a change can be right, so these are only warnings, for whoever reviews it. It reads the text of the change, so it does not see everything, such as trusted code inside a macro with a name of your own.
 
-## Trying it on an existing project
+## Moving an existing project to Strict
 
-`tools/survey.py <auvld> <build directory> <source root> [path filter]` checks every file as Strict and prints how many functions pass, and which reasons block the most of the rest. It changes nothing.
+`auxid-migrate` shows how far a project is from Strict, and helps to get there in small steps. It never changes your code, and says nothing about style: names, layout and return types stay as you like them. Run it from the top of the project, with a build directory that has a `compile_commands.json`:
+
+```bash
+auxid-migrate report -p=build --exclude=third_party/
+```
+
+The report has:
+
+- **How many functions would pass as Strict today**, without a change, and which files can get `AU_PROFILE(strict)` right now.
+- **What stands in the way, by whose move it is:** your own code, calls to other libraries, library functions that auvld does not know, and C++ that auvld cannot check yet. Only the first is about your code. A call to another library needs a wrapper with trusted code, once for all callers.
+- **The biggest gains**, one after another: what to do, how many functions it is in, and how many of all pass after it.
+- **The files, in the order that pays off.** A Strict file can only rely on Strict and Trusted files, so what others use comes first, and a header stays together with its source file. After that, those with many users and few places to change come first. This is a rough guide: it counts places, not how hard they are.
+
+`--json` prints the same for tools. Then keep it from getting worse:
+
+```bash
+auxid-migrate baseline -p=build src/core
+```
+
+```bash
+auxid-migrate check -p=build
+```
+
+`baseline` writes the problems of today into `auxid-baseline.json`, for all files or only for some. Commit that file. `check` then fails only for new problems, so CI can use it from the first day. It exits with 0, 1 for new problems, or 2 if something could not be read.
+
+- **Code can move**, within a file or to another name, because the baseline has no line numbers. If the same problem is in a file several times and one is added, `check` lists all of them and says how many are new.
+- **What is fixed stays fixed** once you run `baseline` again. It refuses to add new problems, unless you pass `--accept-new`.
+- **Writing a lifetime can show problems** that were there before, because the function can now be looked into. They do not count as new.
+- **Use the same platform and the same auvld** for `baseline` and `check`. Another standard library or a newer auvld finds other things.
+- **Every file is read by itself**, so files are not compared with each other. `auvld check` with all files does that.
 
 On [Auxid](https://github.com/auxid-org/Auxid), all 1579 functions of the library pass, without the vendored code. That leaves out functions that are trusted as a whole, and 35 reports about classes and other declarations, such as unions and raw pointers in fields, which are not in that number. It also counts what `AU_UNSAFE` marks as trusted, so it shows how much of the language is covered, not how much of Auxid is proven safe. The number is for a build with the library's own checks turned on.
 
