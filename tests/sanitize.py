@@ -273,6 +273,7 @@ CASES = [
     (*F, "promise, caller", ENSURES + MAIN % "f(7)", ON, 1, "called from here", "a.cpp:17"),
     (*F, "promise that holds", ENSURES + MAIN % "f(8)", ON, 0, "0 errors"),
     (*F, "promises of all kinds", PROMISES, ON, 0, "ran, 0 problems\n1 file"),
+    (*F, "requirement that nothing checks", REQUIRES.replace("    AU_REQUIRES(i < 4);\n", "\n") + MAIN % "f(Text(), 3)", ON, 0, "nothing checks while running that 'i is below 4'", "a.cpp:9:"),
     (*F, "invariant", INVARIANT + MAIN % "f(2)", ON, 1, "AU_INVARIANT failed: m_n < 2 [runtime]", "a.cpp:9"),
     (*F, "invariant, which function", INVARIANT + MAIN % "f(2)", ON, 1, "after this function", "a.cpp:13"),
     (*F, "invariant that holds", INVARIANT + MAIN % "f(1)", ON, 0, "0 errors"),

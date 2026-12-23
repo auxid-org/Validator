@@ -144,6 +144,7 @@ namespace av
             break;
           else
             specs.push_back(s);
+        look_for_check(f, specs);
         if (std::none_of(specs.begin(), specs.end(), [](const Stmt *s) { return spec_kind(s) == Spec::Ensures; }))
           return true;
 
@@ -162,6 +163,21 @@ namespace av
       FileID m_file;
       std::map<unsigned, Edit> m_edits;
       std::string m_problem; // Why the function cannot be changed.
+
+      // A promise about memory is watched by the sanitizers. One about values, such as an index, is only watched if
+      // there is a condition for it.
+      auto look_for_check(const FunctionDecl *f, const std::vector<const Stmt *> &specs) -> void
+      {
+        const auto promise = f->isDependentContext() ? std::nullopt : caller_promise(f);
+        if (!promise || promise->empty() ||
+            std::any_of(specs.begin(), specs.end(), [](const Stmt *s) { return spec_kind(s) == Spec::Requires; }) ||
+            std::any_of(f->param_begin(), f->param_end(),
+                        [](const ParmVarDecl *p) { return p->getType().getNonReferenceType()->isAnyPointerType(); }))
+          return;
+        m_unit.warning(f->getLocation(), "runtime",
+                       "nothing checks while running that '" + *promise +
+                           "', as this function needs. If a condition can say it, add AU_REQUIRES");
+      }
 
       // Starts to collect changes in the file of `where`.
       auto enter(SourceLocation where) -> PromisedFile *

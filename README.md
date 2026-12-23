@@ -310,6 +310,8 @@ class Stack
 
 It is checked when a public function that can change the object returns, and after each public constructor. The report names the condition and the function that broke it.
 
+`--sanitize` warns about an `AU_NEEDS_TRUSTED` without an `AU_REQUIRES`, unless the function takes a pointer: the sanitizers themselves watch the memory behind it.
+
 - **They find mistakes, but prove nothing.** Only calls that a test makes are checked. auvld also learns nothing from an `AU_ASSERT`, because the program you ship does not check it.
 - **A condition must not change anything**, or the two builds would behave differently. This is checked in Strict code, but not in trusted code.
 - **A test may want a check to fail.** So one that fails in a test that passes is not an error, but is counted in the summary.
