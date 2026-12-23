@@ -4,12 +4,16 @@ What auvld still needs, roughly in the order it should be done. The rules and th
 
 ## Next
 
-- [ ] **Runtime validation (RTV).** Builds with `RIGID_RUNTIME_VALIDATION` are for finding mistakes, not for shipping, like builds with sanitizers. `--sanitize` builds that way, and reports a false `AU_REQUIRES` or `AU_ASSERT` with the place that called the function. In every other build, all of these must compile to nothing.
-  - [ ] Check `AU_ENSURES` too. A macro at the top of a function cannot see what it returns, so auvld would have to rewrite the `return` statements in its temporary build
+- [ ] **Runtime validation (RTV).** Builds with `RIGID_RUNTIME_VALIDATION` are for finding mistakes, not for shipping, like builds with sanitizers. `--sanitize` builds that way, and reports a false `AU_REQUIRES`, `AU_ENSURES` or `AU_ASSERT` with the place that called the function. In every other build, all of these must compile to nothing.
   - [ ] Add `AU_INVARIANT`, checked after every public function of a class
   - [ ] Point out an `AU_NEEDS_TRUSTED` without an `AU_REQUIRES` that checks the promise, and check that `AU_NULL_TERMINATED` text ends
   - [ ] Supply inputs: call a function with many values that fulfil its `AU_REQUIRES`, and see whether its `AU_ENSURES` holds. This also finds wrong statements before anybody tries to prove them
   - [ ] Make allocations and system calls fail on purpose, and let threads take turns in unusual orders
+- [ ] **Agent mode (`--agent`).** Output for AI agents that write or fix the code: short, complete, and the same every time.
+  - [ ] One line for each report, with paths relative to the project. Today's `--json` is nearly three times as long as the plain text
+  - [ ] What each rule wants and how such code is usually fixed, once for each rule and not for each report. Also as `auvld explain RULE`, for people too
+  - [ ] Reports that have the same cause together, a limit that says how many were left out, and exit codes that tell "found something" from "could not check"
+  - [ ] Point out new `AU_TRUSTED` marks, weaker lifetimes and removed checks since a given commit, because those are the easy ways to silence a report
 - [ ] **Impossible requirements.** Report an `AU_REQUIRES` that can never be true, because it proves anything ([tests/holes/empty_proof.cpp](tests/holes/empty_proof.cpp)).
 - [ ] **Globals.** Refuse a destructor of a global that reads another global which may already be destroyed ([tests/holes/destroyed_global.cpp](tests/holes/destroyed_global.cpp)).
 - [ ] **Standard and Legacy files.** Look for likely bugs in them. Today they are only reported as not checked.
@@ -22,6 +26,17 @@ What auvld still needs, roughly in the order it should be done. The rules and th
 - [ ] The Strict features that are not supported yet, listed under [What is missing](README.md#what-is-missing)
 - [ ] The rest of the Rigid C++ contract, such as layers, and `const` on variables that never change
 - [ ] Lean: range-based `for`, methods, templates, references that change something, and floating point
+
+## Migration tool
+
+A program of its own that shares auvld's code for reading C++. It eases the way in, and out again. It must respect the style of a codebase: no complaints about naming or layout, no reformatting, and it only touches the lines that it has to.
+
+- [ ] **Numbers:** how much of each file and folder would pass as Strict today, what stands in the way, and what to do first. `tools/survey.py` is a start. Rank by gain for the effort: files that many others use, need few changes, or handle input from outside
+- [ ] **Step by step:** a baseline of what is wrong today, so that only new problems fail the build and files move to Strict one by one
+- [ ] **Mechanical changes**, each one shown first and applied on request: `AU_PROFILE`, lifetimes that can only be one thing, `explicit`, checks before a `unique_ptr` is used. Never a guess about an `AU_TRUSTED` reason
+- [ ] **Way out, annotations:** remove every `AU_` annotation and the header. They are empty in a normal build, so prove it by comparing the machine code before and after
+- [ ] **Way out, library:** types such as `Option` and `Mutex<T>` are real code. Replace those with an exact match in std, list the rest, and offer a copy of the needed headers inside the project
+- [ ] **A test for the way out:** annotate, remove, and get the same files back, in CI
 
 ## Someday: reflection
 

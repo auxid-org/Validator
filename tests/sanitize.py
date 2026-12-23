@@ -79,6 +79,48 @@ ASSERTS = START + '''auto f(int x) -> int
   return y;
 }
 '''
+# Changes its parameter, so the promise has to remember what it was.
+ENSURES = START + '''auto f(int x) -> int
+{
+  AU_ENSURES(r, r > x);
+  if (x == 7)
+    return x;
+  x += 1;
+  return x;
+}
+'''
+# Every kind of function that can be changed so that AU_ENSURES is checked.
+PROMISES = (ROOT / "tests/promises/good.cpp").read_text()
+UNCHECKED = START + """auto f(int x) -> int
+{
+  AU_ENSURES(r, r > 0);
+  return x;
+}
+AU_TRUSTED("makes a pointer that is not moved out") auto g(std::unique_ptr<int> p) -> int
+{
+  AU_ENSURES(r, r == *p);
+  return 1;
+}
+AU_TRUSTED("old style") int h(int x)
+{
+  AU_ENSURES(r, r > x);
+  return x;
+}
+"""
+# Cannot be moved out of the function that checks it, so the program is built without that check.
+IMMOVABLE = START + """struct Fixed
+{
+  explicit Fixed(int n) : x(n) {}
+  Fixed(const Fixed &) = delete;
+  auto operator=(const Fixed &) -> Fixed & = delete;
+  int x;
+};
+auto make(int n) -> Fixed
+{
+  AU_ENSURES(r, r.x == n);
+  return Fixed(n);
+}
+"""
 MAIN = "\nAU_TRUSTED(\"the program\") auto main() -> int\n{\n  return %s == 12345;\n}\n"
 MAX = "f(2147483647)"
 
@@ -188,6 +230,15 @@ CASES = [
     (*P, "requirement in a project", REQUIRES + MAIN % "f(Text(), 5)", TEST, ON, 1, "called from here", "a.cpp:22"),
     (*P, "requirement, hidden by the test", REQUIRES + MAIN % "f(Text(), 5)", HIDDEN.replace("ERROR_QUIET)", "ERROR_QUIET COMMAND_ERROR_IS_FATAL ANY)"), ON, 1, "AU_REQUIRES failed: i < 4 [runtime]", "a.cpp:11"),
     (*P, "panic that a test wants", REQUIRES + MAIN % "f(Text(), 5)", HIDDEN, ON, 0, "0 problems, and 1 runtime checks failed in tests that passed"),
+    (*F, "promise", ENSURES + MAIN % "f(7)", ON, 1, "AU_ENSURES failed: r > x [runtime]", "a.cpp:8"),
+    (*F, "promise, caller", ENSURES + MAIN % "f(7)", ON, 1, "called from here", "a.cpp:17"),
+    (*F, "promise that holds", ENSURES + MAIN % "f(8)", ON, 0, "0 errors"),
+    (*F, "promises of all kinds", PROMISES, ON, 0, "ran, 0 problems\n1 file"),
+    (*F, "promise, wrong memory use in the same function", ENSURES.replace("x += 1;", "AU_TRUSTED(\"wrong\") { int *p = new int(x); delete p; x = *p; }") + MAIN % "f(1)", ON, 1, "heap-use-after-free", "a.cpp:11"),
+    (*F, "promise that cannot be checked", UNCHECKED + MAIN % "f(1)", ON, 0, "'p' cannot be copied", "a.cpp:13:1: warning"),
+    (*F, "promise with an old return type", UNCHECKED + MAIN % "f(1)", ON, 0, "trailing return type", "a.cpp:18:1: warning"),
+    (*F, "promise that does not build", IMMOVABLE + MAIN % "make(1).x", ON, 0, "AU_ENSURES was not checked while running"),
+    (*P, "promise in a project", ENSURES + MAIN % "f(7)", TEST, ON, 1, "AU_ENSURES failed: r > x [runtime]", "a.cpp:8"),
     (*P, "extra argument", CLEAN + "#ifndef EXTRA\n#error EXTRA is off\n#endif\n".replace("error", "warning") + "\nAU_TRUSTED(\"x\") auto main() -> int\n{\n#ifdef EXTRA\n  return 0;\n#else\n  return 1;\n#endif\n}\n",
      TEST, [*ON, "--sanitize-cmake=-DEXTRA=ON"], 0, "1 tests ran, 0 problems"),
     (*P, "kept directory", FREED + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 1, "heap-use-after-free", "a.cpp:13", True, "with spaces"),

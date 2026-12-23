@@ -16,6 +16,7 @@ add_executable(auvld
     cpp/compliance.cpp
     cpp/lean.cpp
     cpp/link.cpp
+    cpp/promises.cpp
     cpp/sanitize.cpp
     cpp/system.cpp
     cpp/threads.cpp

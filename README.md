@@ -193,7 +193,7 @@ auvld check --sanitize -p build-validator src/main.cpp
 
 | Option | Does |
 |--------|------|
-| `--sanitize` | Finds wrong memory use, undefined behavior (`address,undefined`) and false `AU_REQUIRES` and `AU_ASSERT` |
+| `--sanitize` | Finds wrong memory use, undefined behavior (`address,undefined`) and false `AU_REQUIRES`, `AU_ENSURES` and `AU_ASSERT` |
 | `--sanitize=address,undefined,thread` | Also finds data races, in a second build |
 | `--sanitize=off` | Turns it off |
 | `--sanitize-cmake=-DNAME=VALUE` | Adds a CMake setting, for example to turn off a custom allocator |
@@ -205,7 +205,7 @@ Reports are errors with the rule `sanitizer`, or `runtime` for the [runtime chec
 
 ## Runtime checks
 
-`AU_REQUIRES` and `AU_ASSERT` say what has to be true when a function starts, and at some point in it. They do nothing in a normal build. If `RIGID_RUNTIME_VALIDATION` is defined, a false one stops the program, and `--sanitize` always builds that way:
+`AU_REQUIRES` says what has to be true when a function starts, `AU_ENSURES` what is true of its result, and `AU_ASSERT` what is true at some point in it. They do nothing in a normal build. If `RIGID_RUNTIME_VALIDATION` is defined, a false one stops the program, and `--sanitize` always builds that way:
 
 ```
 src/text.cpp:11:1: error: while running: AU_REQUIRES failed: i < size() [runtime]
@@ -226,7 +226,9 @@ AU_NEEDS_TRUSTED("i is below size()") AU_TRUSTED("the caller promises it") auto 
 - **A condition must not change anything**, or the two builds would behave differently. This is checked in Strict code, but not in trusted code.
 - **A test may want a check to fail.** So one that fails in a test that passes is not an error, but is counted in the summary.
 - **Your own panic** can replace the message: define `AU_VALIDATOR_PANIC(message)` before the header is included. `--sanitize` reads `file:line: panic: message`.
-- **`AU_ENSURES` is not checked yet when the program runs**, only by a proof.
+- **`AU_ENSURES` is only checked by `--sanitize`**, because a macro cannot see what a function returns. auvld builds changed copies of the files that were given to it, in the temporary directory. Your files stay as they are, and reports name their lines. This needs Clang.
+- **In an `AU_ENSURES`, a parameter is what it was at the start**, even if the function changed it. What a reference leads to is what it is at the end.
+- **Some functions are left out, with a warning:** those without a trailing return type, and those whose `AU_ENSURES` uses a parameter that cannot be copied, such as a `unique_ptr`. If the program cannot be built with these checks, it is built without them, and the summary says so.
 
 ## Arithmetic
 
@@ -342,7 +344,7 @@ On [Auxid](https://github.com/auxid-org/Auxid), all 1579 functions of the librar
 | `compliance` | Code that is not compliant, or was not checked, is always reported |
 | `arithmetic` | Undefined arithmetic is an error without the flags, and stops the program with them |
 | `link` | Files of one program that disagree are refused, and files that agree are not |
-| `sanitize` | `--sanitize` finds mistakes that only show when the code runs, including false `AU_REQUIRES` and `AU_ASSERT`, in single files and in projects |
+| `sanitize` | `--sanitize` finds mistakes that only show when the code runs, including false `AU_REQUIRES`, `AU_ENSURES` and `AU_ASSERT`, in single files and in projects |
 | `proofs` | The examples are proven. Broken C++ and dishonest proofs are refused |
 | `compare` | C++ functions and their Lean translations give the same results, and panic exactly where C++ is undefined |
 | `modules` | Lifetimes are read from imported modules, and a module built without them is an error |

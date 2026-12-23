@@ -24,7 +24,7 @@
 //   AU_NULL_TERMINATED const char *s       A parameter that must be a literal, or something else known to end in '\0'.
 //                                          On a function: its result is.
 //   AU_REQUIRES(condition);                What the function needs. Checked on entry under RIGID_RUNTIME_VALIDATION.
-//   AU_ENSURES(result, condition);         What the function promises about its result.
+//   AU_ENSURES(result, condition);         What the function promises about its result. Checked by check --sanitize.
 //   AU_ASSERT(condition);                  What is true here. Checked under RIGID_RUNTIME_VALIDATION too.
 //   AU_PROVEN;                             The promise must be proven in Lean.
 
@@ -125,6 +125,22 @@ namespace au::validator
                                       : static_cast<void>(AU_VALIDATOR_PANIC(name " failed: " #__VA_ARGS__)))
 #    define AU_REQUIRES(...) AU_VALIDATOR_CHECK("AU_REQUIRES", __VA_ARGS__)
 #    define AU_ASSERT(...) AU_VALIDATOR_CHECK("AU_ASSERT", __VA_ARGS__)
+// AU_ENSURES cannot see the result by itself. `auvld check --sanitize` compiles copies of the files in which it is
+// AU_VALIDATOR_PROMISE, and the body of the function is given to ensured_.
+#    define AU_VALIDATOR_UNWRAP(...) __VA_ARGS__
+#    define AU_VALIDATOR_PROMISE(name, copies, result, ...)                                                            \
+      const auto name = [&AU_VALIDATOR_UNWRAP copies](const auto &result) -> void {                                    \
+        AU_VALIDATOR_CHECK("AU_ENSURES", __VA_ARGS__);                                                                 \
+      }
+namespace au::validator
+{
+  template<typename F, typename... P> constexpr auto ensured_(F &&body, const P &...promises) -> decltype(auto)
+  {
+    decltype(auto) result = body();
+    (promises(result), ...);
+    return result;
+  }
+} // namespace au::validator
 #  else
 #    define AU_REQUIRES(...) static_cast<void>(0)
 #    define AU_ASSERT(...) static_cast<void>(sizeof(static_cast<bool>(__VA_ARGS__))) // Not run, but no longer unused.

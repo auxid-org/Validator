@@ -118,6 +118,27 @@ namespace av
     std::set<std::string> checks; // On arithmetic.
   };
 
+  // A change to the text of a file: how much to take away, and what to put there.
+  struct Edit
+  {
+    unsigned length = 0;
+    std::string text;
+  };
+
+  // A function with AU_ENSURES, and what has to change so that it is checked while the program runs.
+  struct Promised
+  {
+    unsigned line = 0;
+    std::string problem; // Why that is not possible, if it is not.
+    std::map<unsigned, Edit> edits;
+  };
+
+  struct PromisedFile
+  {
+    std::string real; // The path without symbolic links.
+    std::map<unsigned, Promised> functions;
+  };
+
   // Everything one run finds, over all translation units.
   struct Results
   {
@@ -139,6 +160,8 @@ namespace av
     // Functions that were taken to have no trusted code, because their class went to another thread: the place, the
     // class, and the objects.
     std::map<std::string, std::map<std::pair<std::string, Spot>, std::set<unsigned>>> untrusted;
+
+    std::map<std::string, PromisedFile> promised; // By the path of the file. Only for --sanitize.
 
     std::set<std::string> seen; // Diagnostics already reported, because headers are parsed many times.
 
@@ -162,6 +185,7 @@ namespace av
     Compliance compliance = Compliance::Warn;
     Profile default_profile = Profile::Legacy;
     bool emit_lean = false;
+    bool find_promises = false;
   };
 
   // One translation unit.
@@ -339,6 +363,8 @@ private:
   auto check_unit(Unit &unit) -> void;
   auto emit_unit(Unit &unit) -> void;
   auto check_compliance(Unit &unit) -> void;
+  // Finds the functions with AU_ENSURES, for --sanitize.
+  auto find_promises(Unit &unit) -> void;
   // Finds the borrows that lack a lifetime in files that are not borrow checked.
   auto find_unmarked(Unit &unit) -> void;
   // Turns what holds for whole files into reports, once every unit has been read.

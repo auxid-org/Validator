@@ -19,6 +19,7 @@
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/Regex.h>
+#include <llvm/Support/VirtualFileSystem.h>
 #include <llvm/Support/raw_ostream.h>
 
 #include <algorithm>
@@ -157,7 +158,9 @@ namespace av
             std::vector<Note> notes;
             unsigned found = 0;
             for (; i + 1 < lines.size() && lines[i + 1].ltrim().starts_with("#"); ++i)
-              if (frame.match(lines[i + 1].rtrim(), &m) && ours(m[1]) && ++found == 2)
+              if (lines[i + 1].contains("au::validator::ensured_")) // What comes next is the function itself.
+                found = 0;
+              else if (frame.match(lines[i + 1].rtrim(), &m) && ours(m[1]) && ++found == 2)
               {
                 unsigned number = 0;
                 m[2].getAsInteger(10, number);
@@ -368,12 +371,13 @@ namespace av
 
     // Configures the project again as it was configured before, with the sanitizers added.
     auto build_project(const Kind &kind, const SanitizeOptions &o, const std::string &dir, const std::string &log,
-                       std::string &source) -> bool
+                       const std::string &overlay, std::string &source) -> bool
     {
       const std::string old = fs::absolute(o.build_dir).lexically_normal().string();
       std::string flags;
       for (const auto &f : flags_of(kind))
         flags += (flags.empty() ? "" : " ") + f;
+      const std::string checked = overlay.empty() ? "" : " -w -ivfsoverlay \"" + overlay + "\"";
       std::string script;
       std::string generator = "Ninja";
       static const std::set<std::string> compile = {"CMAKE_C_FLAGS", "CMAKE_CXX_FLAGS"};
@@ -418,6 +422,8 @@ namespace av
           if (const size_t at = value.find("-D__auxid_validator__"); at != std::string::npos)
             value.erase(at, StringRef("-D__auxid_validator__").size());
           value += " " + flags;
+          if (compile.count(c.name))
+            value += checked;
           done.insert(c.name);
         }
         else if (StringRef(value).contains(old))
@@ -429,7 +435,7 @@ namespace av
       for (const auto &names : {compile, link})
         for (const auto &name : names)
           if (!done.count(name))
-            set(name, "STRING", flags);
+            set(name, "STRING", flags + (compile.count(name) ? checked : ""));
       std::error_code ec;
       {
         raw_fd_ostream out(dir + "/sanitize.cmake", ec);
@@ -454,15 +460,23 @@ namespace av
       return true;
     }
 
-    auto build_files(const Kind &kind, const SanitizeOptions &o, const std::string &dir, const std::string &log) -> bool
+    auto compiler_for_files() -> std::string
+    {
+      const char *own = std::getenv("CXX");
+      return own && *own ? own : AUXID_CLANG;
+    }
+
+    auto build_files(const Kind &kind, const SanitizeOptions &o, const std::string &dir, const std::string &log,
+                     const std::string &overlay) -> bool
     {
       std::vector<std::string> args = o.flags;
       for (const auto &f : flags_of(kind))
         args.push_back(f);
+      if (!overlay.empty())
+        args.insert(args.end(), {"-w", "-ivfsoverlay", overlay});
       args.insert(args.end(), o.files.begin(), o.files.end());
       args.insert(args.end(), {"-o", dir + "/program" + EXE});
-      const char *own = std::getenv("CXX");
-      const std::string compiler = own && *own ? own : AUXID_CLANG;
+      const std::string compiler = compiler_for_files();
       find_runtime(compiler, dir + "/runtime.txt");
       if (run(compiler, args, log) == 0)
         return true;
@@ -488,6 +502,52 @@ namespace av
           return made.str().str();
       }
       return "";
+    }
+  } // namespace
+
+  namespace
+  {
+    // Copies of the files with AU_ENSURES in which it is checked, and a list that makes Clang read them instead of
+    // the originals. Returns the path of the list, or nothing if there is nothing to check.
+    auto check_promises(Results &results, const std::string &dir) -> std::string
+    {
+      std::error_code ec;
+      vfs::YAMLVFSWriter list;
+      list.setUseExternalNames(false); // Reports name the originals.
+      unsigned count = 0;
+      for (const auto &[path, file] : results.promised)
+      {
+        std::map<unsigned, Edit> edits;
+        for (const auto &[at, f] : file.functions)
+          if (f.problem.empty())
+            edits.insert(f.edits.begin(), f.edits.end());
+          else
+            results.diagnostics.push_back(
+                {path, f.line, 1, false, "runtime", "this AU_ENSURES is not checked while running: " + f.problem, {}});
+        const auto original = MemoryBuffer::getFile(path);
+        if (edits.empty() || !original)
+          continue;
+        std::string text = (*original)->getBuffer().str();
+        for (auto e = edits.rbegin(); e != edits.rend(); ++e)
+          if (e->first + e->second.length <= text.size())
+            text.replace(e->first, e->second.length, e->second.text);
+        fs::create_directories(dir, ec);
+        const std::string copy = dir + "/" + std::to_string(count++) + "-" + file_name(path);
+        raw_fd_ostream(copy, ec) << text;
+        if (ec)
+          return "";
+        list.addFileMapping(path, copy);
+        if (!file.real.empty() && file.real != path)
+          list.addFileMapping(file.real, copy);
+      }
+      if (count == 0)
+        return "";
+      const std::string all = dir + "/overlay.yaml";
+      raw_fd_ostream out(all, ec);
+      if (ec)
+        return "";
+      list.write(out);
+      return all;
     }
   } // namespace
 
@@ -522,9 +582,25 @@ namespace av
     });
 
     SanitizeResult out{true, ""};
+    const std::string base = o.keep_dir.empty() ? scratch : fs::absolute(o.keep_dir).string();
+    std::string overlay = check_promises(results, base + "/checked");
+    std::string unchecked;
+    if (!overlay.empty())
+    {
+      std::string compiler = compiler_for_files();
+      if (project)
+        for (const Cached &c : read_cache(o.build_dir + "/CMakeCache.txt"))
+          if (c.name == "CMAKE_CXX_COMPILER")
+            compiler = c.value;
+      if (run(compiler, {"--version"}, base + "/version.txt") != 0 ||
+          !StringRef(read(base + "/version.txt")).contains("clang"))
+      {
+        overlay.clear();
+        unchecked = "AU_ENSURES was not checked while running, because that needs Clang";
+      }
+    }
     for (const Kind &kind : kinds)
     {
-      const std::string base = o.keep_dir.empty() ? scratch : fs::absolute(o.keep_dir).string();
       const std::string dir = base + "/" + (kind.thread ? "thread" : "memory");
       const std::string reports = dir + "/reports";
       const std::string log = dir + "/log.txt";
@@ -541,8 +617,19 @@ namespace av
           fs::remove(e.path(), ec);
 
       std::string source = fs::current_path().string();
-      if (!(project ? build_project(kind, o, dir, log, source) : build_files(kind, o, dir, log)))
-        return {false, ""};
+      const auto build = [&] {
+        return project ? build_project(kind, o, dir, log, overlay, source) : build_files(kind, o, dir, log, overlay);
+      };
+      if (!build())
+      {
+        if (overlay.empty())
+          return {false, ""};
+        errs() << "trying again without checking AU_ENSURES\n";
+        overlay.clear();
+        unchecked = "AU_ENSURES was not checked while running, because the program could not be built with it";
+        if (!build())
+          return {false, ""};
+      }
 
       // Reports go to files as well, because a test may hide what it prints.
       std::string common = "log_path=\"" + reports + "/report\"";
@@ -609,6 +696,8 @@ namespace av
       if (const size_t quiet = reader.quiet_panics(); quiet != 0)
         out.summary += ", and " + std::to_string(quiet) + " runtime checks failed in tests that passed";
     }
+    if (!unchecked.empty())
+      out.summary += "\n" + unchecked;
     return out;
   }
 } // namespace av

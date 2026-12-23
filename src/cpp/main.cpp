@@ -137,6 +137,8 @@ namespace
       av::check_written(unit, written);
       av::find_unmarked(unit);
       av::record_unit(unit);
+      if (options.find_promises)
+        av::find_promises(unit);
       if (options.compliance != av::Compliance::Off)
         av::check_compliance(unit);
       else
@@ -598,6 +600,7 @@ auto main(int argc, const char **argv) -> int
   tool.appendArgumentsAdjuster(getClangStripDependencyFileAdjuster());
   tool.appendArgumentsAdjuster(getInsertArgumentAdjuster(extra, ArgumentInsertPosition::BEGIN));
 
+  options.find_promises = g_sanitize != "off";
   Factory factory(results, options);
   const int status = tool.run(&factory);
   av::SanitizeResult sanitized{true, ""};
