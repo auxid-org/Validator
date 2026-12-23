@@ -9,6 +9,7 @@
 
 add_executable(auvld
     cpp/main.cpp
+    cpp/agent.cpp
     cpp/arithmetic.cpp
     cpp/borrow.cpp
     cpp/callers.cpp
@@ -17,6 +18,7 @@ add_executable(auvld
     cpp/lean.cpp
     cpp/link.cpp
     cpp/promises.cpp
+    cpp/rules.cpp
     cpp/sanitize.cpp
     cpp/system.cpp
     cpp/threads.cpp

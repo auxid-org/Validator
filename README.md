@@ -31,8 +31,9 @@ auvld uses files from this source tree and from its build directory when it runs
 | `emit-lean` | Also writes `name.gen.lean` next to `name.cpp`. With `--verify`, fails if it is out of date instead |
 | `prove` | Also runs Lean on `name.proof.lean` and checks the proofs |
 | `report` | Also lists trusted code with its reasons, the library functions trusted by their type alone, and what needs a proof |
+| `explain` | Says what each rule wants, and how such code is usually fixed: `auvld explain maybe-empty` |
 
-`--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). Without `--`, the compiler flags come from `compile_commands.json` (`-p build`).
+`--agent` is for [AI agents](#output-for-ai-agents), and `--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). Without `--`, the compiler flags come from `compile_commands.json` (`-p build`).
 
 ## What it looks like
 
@@ -305,6 +306,25 @@ A file that was not checked must never look as if it had passed. Two warnings ma
 | In Strict, no `default` in a `switch` over the project's own enum | |
 
 `--compliance=error` turns both into errors, for CI. `--compliance=off` leaves out `not-compliant`, but still says what was not checked.
+
+## Output for AI agents
+
+`--agent` prints what an AI agent needs to fix the code, in as few words as possible:
+
+```
+auvld: FAILED, 2 errors, 0 warnings, 14 Strict functions checked
+src/text.cpp:18:13,22:13 error maybe-empty: 'p' may be empty, and the library may not notice. Check it first, as in if (p)
+
+rules:
+maybe-empty (2): An empty unique_ptr, optional or function pointer must not be used. Fix: Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check.
+```
+
+- **The verdict** is the line that starts with `auvld:`. `INCOMPLETE` means that something could not be checked, so there may be more. It also counts the files that were not borrow checked. With `prove`, what Lean prints comes before it.
+- **One line for each report**, with its notes after `|`. The same report in several places of a file is one line. What others depend on comes first. `--limit=N` prints N of them (50 if not given, 0 for all) and says what it left out.
+- **Every rule once**, with what it wants and the usual fix.
+- **Exit codes**, also without `--agent`: 0 passed, 1 found errors, 2 could not check.
+
+An agent, like anyone in a hurry, may silence a report instead of fixing the code. `--since=COMMIT` compares with a git commit and warns (`silenced`) about new trusted code, `AU_SEND`, `AU_SYNC` and `AU_IN(static)`, about lifetimes, requirements and profiles that were removed or changed, and about sanitizer and hardening flags that are gone. Such a change can be right, so these are only warnings, for whoever reviews it. It reads the text of the change, so it does not see everything, such as trusted code inside a macro with a name of your own.
 
 ## Trying it on an existing project
 

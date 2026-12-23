@@ -1,0 +1,146 @@
+// auvld: what each rule wants, and how such code is usually fixed.
+//
+// Copyright (C) 2026 I-A-S (ias@iasoft.dev)
+// Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)
+//
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
+// Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
+
+// For `auvld explain`, and for --agent, which prints it once for each rule that it reports. Every rule has to be here,
+// which tests/agent.py checks. Nothing here may suggest AU_TRUSTED as the easy way out.
+
+#include "rules.hpp"
+
+#include <algorithm>
+#include <iterator>
+
+namespace av
+{
+  namespace
+  {
+    // Sorted by name.
+    constexpr Rule RULES[] = {
+        {"annotation-mismatch", "Every declaration of a function, and what overrides it, must have the same lifetimes.",
+         "Copy the AU_IN marks from the first declaration, or from the base class.", 2},
+        {"banned", "Strict has no room for this, because nothing can check it.",
+         "Use what the message names. A union becomes std::variant, a cast between pointers becomes std::bit_cast of a "
+         "value, a mutable field becomes a non-const function."},
+        {"bounds", "Nothing checks this index.",
+         "Use a container or std::span, a range-based for, or a constant index inside the array."},
+        {"build-mismatch",
+         "One program must be built with the same checks everywhere, because the linker keeps only "
+         "one copy of an inline function.",
+         "Build every file of the program with the same -fsanitize and hardening flags."},
+        {"conflicting-borrow", "While something is borrowed for changing, nothing else may use it.",
+         "Copy out the value first, or pass two different objects."},
+        {"copied-lambda", "Two copies of something that can change the same object would be two ways to change it.",
+         "Move it with std::move, or pass it by reference."},
+        {"dangling-borrow", "A reference, view or pointer must not be used after what it refers to is gone.",
+         "Declare the owner earlier so that it lives longer, or return and store a value instead of a view."},
+        {"enum-range", "A value outside the range of an enum without a fixed type is undefined.",
+         "Give the enum a type, as in enum class E : int."},
+        {"hidden-borrow", "A class that holds a borrow must say so, or its users will not know.",
+         "Mark the class AU_LIFETIME(a), and the member AU_IN(a)."},
+        {"hidden-code", "auvld must see the same code as the compiler.",
+         "Do not use __auxid_validator__ outside of macros that start with AU_."},
+        {"init-order", "This may read a global before it has its value.",
+         "Make the global constexpr or constinit, or create it inside a function."},
+        {"invalidated-borrow",
+         "A borrow ends when its owner is changed, moved or cleared, because the owner may free "
+         "or move the memory.",
+         "Change the owner before you borrow, or after the last use of the borrow. Or keep a copy or an index."},
+        {"lean-setup", "Lean could not read what auvld generated, so nothing was proven.",
+         "This is not a mistake in your code. Run elan toolchain install with the version in auvld's lean-toolchain, "
+         "and report it if that does not help."},
+        {"lean-stale", "The generated Lean file does not match the code.", "Run auvld emit-lean.", 1},
+        {"lifetime-mismatch", "What is returned or stored has to live as long as its AU_IN says.",
+         "If the AU_IN is right, borrow from the parameter that it names, or return a value. Only change the AU_IN if "
+         "it is wrong, and then on every declaration."},
+        {"link-mismatch", "Something is declared differently in two files of one program, which is undefined.",
+         "Keep one declaration in a header, and include it in both files."},
+        {"maybe-empty", "An empty unique_ptr, optional or function pointer must not be used.",
+         "Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check."},
+        {"missing-lifetime",
+         "A signature or a class must say where a borrow comes from. Callers cannot be checked "
+         "until it does.",
+         "Write AU_IN(a) on the parameter and on the result that comes from it, or AU_LIFETIME(a) on the class. "
+         "AU_IN(self) is the object, and AU_IN(static) is valid for the whole program.",
+         2},
+        {"missing-return", "Every path must return a value, and a [[noreturn]] function must never return.",
+         "Add the missing return, or remove [[noreturn]]."},
+        {"module", "A module that is built without -D__auxid_validator__ has lost its lifetimes.",
+         "Build the modules for auvld in a build directory of their own that defines it.", 1},
+        {"move-const", "std::move of something const copies it.", "Remove the const, or the std::move."},
+        {"move-from-borrow", "Moving out of something borrowed leaves a hole in what somebody else owns.",
+         "Assign it a new value before the function returns, or take it by value."},
+        {"mutable-from-shared", "What is const, or lent for reading, may not be changed through it.",
+         "Take a non-const reference, or return a new value."},
+        {"mutable-global", "Any function and thread can change such a global.",
+         "Pass it as a parameter, or make it constexpr."},
+        {"needs-trusted", "The function is only right if its caller keeps a promise that nothing checks.",
+         "Call the checked function instead, such as operator[] for get_unchecked."},
+        {"not-checked", "The file was not borrow checked, so no errors in it means nothing.",
+         "Write AU_PROFILE(strict) at the top, and fix what is found then.", 1},
+        {"not-compliant", "The file does not follow the parts of the Rigid C++ contract that are not about borrows.",
+         "Fix the places in the notes, such as adding a trailing return type or -fno-exceptions."},
+        {"not-instantiated", "A template is only checked for the types that it is used with.",
+         "Use it in a test that auvld reads."},
+        {"not-linked", "Strict code uses something whose definition was not given to auvld.",
+         "Check the file that defines it in the same run. Best is to check all files of the program."},
+        {"not-send", "What goes to another thread must be safe to use there.",
+         "Give the thread its own value, or an Arc. A class with trusted code has to say AU_SEND, if it is true."},
+        {"not-sync", "What several threads use at the same time must be safe for that.",
+         "Put it in a Mutex, or make it const without pointers that allow writing."},
+        {"not-translatable", "Code that is proven has to be translated to Lean, and this cannot be yet.",
+         "Use simpler code in the proven function, or move this part out of it."},
+        {"profile", "Strict code can only rely on Strict and Trusted files.",
+         "Make the other file Strict too, or leave this in a file of the same profile.", 1},
+        {"raw-pointer", "Nothing says who owns a raw pointer, or how much it points to.",
+         "Use a reference, std::span, std::string_view, or unique_ptr if it owns."},
+        {"runtime", "A condition in AU_REQUIRES, AU_ENSURES or AU_ASSERT was false while the tests ran.",
+         "For AU_REQUIRES, fix the caller, which the note names. For the others, fix the function. Only change the "
+         "condition if it is wrong."},
+        {"sanitizer", "A sanitizer found wrong memory use, undefined behavior or a data race while the tests ran.",
+         "It is a real mistake, most often in trusted code. Fix the first place that the report names."},
+        {"silenced", "This change makes auvld check less than before.",
+         "Undo it and fix the code. If it is needed, tell the people who review this why."},
+        {"spec", "AU_REQUIRES and AU_ENSURES go first in a function, and a condition may not change anything.",
+         "Move the statement to the top, or remove the side effect."},
+        {"switch-default", "A default hides new values of the enum.", "List every value of the enum."},
+        {"trusted-reason", "Trusted code must say why it is right.",
+         "Say what makes it safe, not what it does. If you do not know, it is not safe."},
+        {"unchecked-arithmetic",
+         "Overflow, division by zero and such are undefined unless the program is built to "
+         "stop there.",
+         "Add the flags from the message to the build of the program itself, not only for auvld.", 1},
+        {"unchecked-call", "Strict code cannot rely on a function that nobody checked.",
+         "Make the file that defines it Strict, or use a function that is."},
+        {"unchecked-global", "Nothing is known about the value of this global.",
+         "Declare it in a Strict file, or pass the value as a parameter."},
+        {"unhardened", "Strict relies on the standard library to stop at a wrong index or an empty value.",
+         "Add the hardening flag from the message to the build of the program itself.", 1},
+        {"uninitialized", "This may be read before it has a value.", "Give it a value where it is declared."},
+        {"unknown-library", "auvld does not know what this library function does with borrows.",
+         "Use a function that it knows, such as an algorithm that takes whole containers, or a range-based for."},
+        {"unproven", "An AU_PROVEN function has no proof that holds for this code.",
+         "Write or repair the proof in the .proof.lean file. Never change the statement to fit the code."},
+        {"unsequenced", "C++ does not say which part of this expression runs first.", "Split it into two statements."},
+        {"unsupported", "auvld cannot check this part of C++ yet, so Strict does not accept it.",
+         "Write it in a simpler way, such as a range-based for instead of iterators."},
+        {"use-after-move", "What was moved from has no value that you can rely on.",
+         "Use it before the move, give it a new value, or copy instead."},
+    };
+  } // namespace
+
+  auto rules() -> std::span<const Rule>
+  {
+    return RULES;
+  }
+
+  auto find_rule(std::string_view name) -> const Rule *
+  {
+    const auto it = std::find_if(std::begin(RULES), std::end(RULES), [&](const Rule &r) { return r.name == name; });
+    return it == std::end(RULES) ? nullptr : it;
+  }
+} // namespace av

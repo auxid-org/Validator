@@ -18,6 +18,7 @@ set(suites
     modules
     attacks
     hardening
+    agent
     sanitize
     compliance
     arithmetic

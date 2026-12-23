@@ -9,11 +9,6 @@ What auvld still needs, roughly in the order it should be done. The rules and th
   - [ ] Point out an `AU_NEEDS_TRUSTED` without an `AU_REQUIRES` that checks the promise, and check that `AU_NULL_TERMINATED` text ends
   - [ ] Supply inputs: call a function with many values that fulfil its `AU_REQUIRES`, and see whether its `AU_ENSURES` holds. This also finds wrong statements before anybody tries to prove them
   - [ ] Make allocations and system calls fail on purpose, and let threads take turns in unusual orders
-- [ ] **Agent mode (`--agent`).** Output for AI agents that write or fix the code: short, complete, and the same every time.
-  - [ ] One line for each report, with paths relative to the project. Today's `--json` is nearly three times as long as the plain text
-  - [ ] What each rule wants and how such code is usually fixed, once for each rule and not for each report. Also as `auvld explain RULE`, for people too
-  - [ ] Reports that have the same cause together, a limit that says how many were left out, and exit codes that tell "found something" from "could not check"
-  - [ ] Point out new `AU_TRUSTED` marks, weaker lifetimes and removed checks since a given commit, because those are the easy ways to silence a report
 - [ ] **Impossible requirements.** Report an `AU_REQUIRES` that can never be true, because it proves anything ([tests/holes/empty_proof.cpp](tests/holes/empty_proof.cpp)).
 - [ ] **Globals.** Refuse a destructor of a global that reads another global which may already be destroyed ([tests/holes/destroyed_global.cpp](tests/holes/destroyed_global.cpp)).
 - [ ] **Standard and Legacy files.** Look for likely bugs in them. Today they are only reported as not checked.
@@ -21,7 +16,7 @@ What auvld still needs, roughly in the order it should be done. The rules and th
 
 ## Later
 
-- [ ] **Windows in CI.** It was taken out because it took too much time. Every suite passes with a packaged Clang, but in the full CI job `sanitize` once ran into its time limit of 5 minutes, and nobody knows why yet. That job used `ccache`, had Clang under `Program Files` and ran one suite at a time. The job is in the history before this entry
+- [ ] **Windows in CI.** It was taken out because it took too much time. Every suite passes with a packaged Clang, but in the full CI job `sanitize` hangs until its time limit of 5 minutes, and nobody knows why yet. That job used `ccache`, had Clang under `Program Files` and ran one suite at a time. The job is in the history before this entry
 - [ ] **Build modules ourselves.** auvld reads the modules that your build made, so they must come from the same Clang and be built with `-D__auxid_validator__`. If it built them itself, neither would matter
 - [ ] The Strict features that are not supported yet, listed under [What is missing](README.md#what-is-missing)
 - [ ] The rest of the Rigid C++ contract, such as layers, and `const` on variables that never change

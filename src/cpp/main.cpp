@@ -7,7 +7,9 @@
 // This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
+#include "agent.hpp"
 #include "link.hpp"
+#include "rules.hpp"
 #include "sanitize.hpp"
 #include "system.hpp"
 
@@ -46,6 +48,15 @@ static llvm::cl::opt<std::string> g_compliance(
                    "(default: warn)"),
     llvm::cl::init("warn"), llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_json("json", llvm::cl::desc("Print the results as JSON"), llvm::cl::cat(g_category));
+static llvm::cl::opt<bool> g_agent("agent", llvm::cl::desc("Print the results for an AI agent: short and complete"),
+                                   llvm::cl::cat(g_category));
+static llvm::cl::opt<unsigned> g_limit("limit",
+                                       llvm::cl::desc("With --agent, how many reports to print, or 0 for all "
+                                                      "(default: 50)"),
+                                       llvm::cl::init(50), llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string> g_since(
+    "since", llvm::cl::desc("Warn about changes since this git commit that make auvld check less"),
+    llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_verify("verify",
                                     llvm::cl::desc("Fail if a .gen.lean file is out of date, instead of writing it"),
                                     llvm::cl::cat(g_category));
@@ -522,13 +533,36 @@ namespace
     return o;
   }
 
+  auto explain(const std::vector<std::string> &names) -> int
+  {
+    const auto print = [](const av::Rule &r) {
+      llvm::outs() << r.name << "\n  " << r.why << "\n  Fix: " << r.fix << "\n";
+    };
+    int code = 0;
+    if (names.empty())
+      for (const av::Rule &r : av::rules())
+        print(r);
+    for (const std::string &name : names)
+      if (const av::Rule *r = av::find_rule(name))
+        print(*r);
+      else
+      {
+        llvm::errs() << "there is no rule '" << name << "'. 'auvld explain' lists all of them\n";
+        code = 2;
+      }
+    return code;
+  }
+
   constexpr const char *USAGE = "usage: auvld <command> [options] <files> [-- compiler flags]\n"
                                 "\n"
                                 "  check      check every file against its profile\n"
                                 "  emit-lean  also write the .gen.lean files\n"
                                 "  prove      also run Lean and check the proofs\n"
                                 "  report     also list trusted code and what needs a proof\n"
+                                "  explain    say what rules want: auvld explain [rule...]\n"
                                 "\n"
+                                "  --agent    short output for AI agents\n"
+                                "  --since=COMMIT  warn about changes that make auvld check less\n"
                                 "  --compliance=error fails for code that is not Rigid C++ compliant or not checked\n"
                                 "  --sanitize also builds the project with sanitizers in a temporary directory and\n"
                                 "             runs its tests\n";
@@ -538,6 +572,8 @@ auto main(int argc, const char **argv) -> int
 {
   const llvm::InitLLVM init(argc, argv); // On Windows, it also makes the arguments UTF-8.
   const std::string command = argc > 1 ? argv[1] : "";
+  if (command == "explain")
+    return explain({argv + 2, argv + argc});
   if (command != "check" && command != "emit-lean" && command != "prove" && command != "report")
   {
     llvm::errs() << USAGE;
@@ -573,6 +609,12 @@ auto main(int argc, const char **argv) -> int
   else if (g_compliance != "warn")
   {
     llvm::errs() << "--compliance must be warn, error or off\n";
+    return 2;
+  }
+
+  if (g_agent && g_json)
+  {
+    llvm::errs() << "--agent and --json are two forms of the same output. Use one of them\n";
     return 2;
   }
 
@@ -623,10 +665,49 @@ auto main(int argc, const char **argv) -> int
     compared = av::compare_files(results, options, dir, sources);
   }
   av::summarize(results, options);
+  const std::string not_compared = g_since.getNumOccurrences() == 0 ? "" : av::find_silenced(results, g_since);
   std::stable_sort(results.diagnostics.begin(), results.diagnostics.end(), [](const auto &a, const auto &b) {
     return std::tie(a.file, a.line, a.column) < std::tie(b.file, b.line, b.column);
   });
-  print(results);
+  const auto skipped = std::count_if(results.sources.begin(), results.sources.end(), [](const auto &s) {
+    return s.second.profile == av::Profile::Standard || s.second.profile == av::Profile::Legacy;
+  });
+  // An agent reads the verdict first, so everything that can still fail has to come before it.
+  const bool complete = status == 0 && sanitized.ran && not_compared.empty();
+  bool ok = complete && results.errors() == 0;
+  const auto lean = [&]() -> void {
+    if (ok && options.emit_lean)
+      ok = update_lean(results);
+    if (ok && command == "prove")
+      ok = prove(results);
+  };
+  if (g_agent)
+  {
+    av::AgentReport agent;
+    const bool tried = ok && options.emit_lean;
+    lean();
+    const std::string what = command == "prove" ? "proofs: " : "Lean files: ";
+    if (tried)
+      agent.summaries.push_back(what + (ok ? "ok" : "FAILED, as printed above. See auvld explain unproven lean-stale"));
+    else if (options.emit_lean)
+      agent.summaries.push_back(what + "NOT DONE, because of the problems above");
+    agent.failed = tried && !ok;
+    agent.limit = g_limit;
+    agent.skipped = static_cast<unsigned>(skipped);
+    if (status != 0)
+      agent.incomplete = "some files could not be parsed, so nothing is known about them. Clang printed why";
+    else if (!sanitized.ran)
+      agent.incomplete = "the sanitizers did not run, so nothing is known about what happens when the code does";
+    else if (!not_compared.empty())
+      agent.incomplete = "the changes could not be read: " + not_compared;
+    for (const std::string &s : {compared, sanitized.summary})
+      if (!s.empty())
+        agent.summaries.push_back(s);
+    av::print_agent(results, agent);
+    llvm::outs().flush();
+  }
+  else
+    print(results);
   if (status != 0)
   {
     llvm::errs() << "some files could not be parsed, so nothing is known about them\n";
@@ -639,23 +720,23 @@ auto main(int argc, const char **argv) -> int
     return 2;
   }
 
-  bool ok = results.errors() == 0;
-  if (ok && options.emit_lean)
-    ok = update_lean(results);
-  if (ok && command == "prove")
-    ok = prove(results);
+  if (!not_compared.empty())
+  {
+    llvm::errs() << "the changes could not be read: " << not_compared << "\n";
+    return 2;
+  }
+
+  if (!g_agent)
+    lean();
   if (command == "report")
     report(results);
-  if (!g_json)
+  if (!g_json && !g_agent)
   {
     llvm::outs() << results.checked.size() << " Strict functions checked, " << results.errors() << " errors\n";
     if (!compared.empty())
       llvm::outs() << compared << "\n";
     if (!sanitized.summary.empty())
       llvm::outs() << sanitized.summary << "\n";
-    const auto skipped = std::count_if(results.sources.begin(), results.sources.end(), [](const auto &s) {
-      return s.second.profile == av::Profile::Standard || s.second.profile == av::Profile::Legacy;
-    });
     if (skipped != 0)
       llvm::outs() << skipped << (skipped == 1 ? " file was" : " files were") << " not borrow checked\n";
   }
