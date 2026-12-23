@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -178,6 +179,42 @@ namespace rules
   {
     AU_REQUIRES((x = 1) > 0); // expect: spec
     return x;
+  }
+
+  auto assert_anywhere(std::vector<int> &v) -> int
+  {
+    AU_ASSERT(!v.empty());
+    for (int i = 0; i < 2; ++i)
+      AU_ASSERT(i < 2);
+    const int &first = v[0];
+    AU_ASSERT(v.size() > 1 && first > 0);
+    return first;
+  }
+
+  auto assert_changes(int x) -> int
+  {
+    const int y = x;
+    AU_ASSERT((x = 1) > 0); // expect: spec
+    return y;
+  }
+
+  auto assert_borrows(std::vector<int> &v) -> int
+  {
+    const int &first = v[0];
+    v.clear();
+    AU_ASSERT(first > 0); // expect: invalidated-borrow
+    return 1;
+  }
+
+  auto assert_teaches_nothing(const std::unique_ptr<int> &p) -> int
+  {
+    AU_ASSERT(p != nullptr);
+    return *p; // expect: maybe-empty
+  }
+
+  auto assert_inside(int x) -> int
+  {
+    return AU_ASSERT(x > 0), x; // expect: spec
   }
 
   template<typename T> auto never_used(T x) -> T // expect: not-instantiated

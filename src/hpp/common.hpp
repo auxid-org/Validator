@@ -261,6 +261,7 @@ private:
   {
     None,
     Requires,
+    Assert, // Anywhere in a function, unlike the others.
     Ensures,
     Proven,
   };

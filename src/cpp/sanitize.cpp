@@ -22,6 +22,7 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <thread>
@@ -134,7 +135,9 @@ namespace av
         return m_count;
       }
 
-      auto add(const std::string &text) -> void
+      // `printed` is what a failed test or the program printed, unlike the files that sanitizers write. A panic only
+      // counts there, because a test that passes may have wanted it.
+      auto add(const std::string &text, bool printed) -> void
       {
         SmallVector<StringRef> lines;
         StringRef(text).split(lines, '\n');
@@ -142,10 +145,31 @@ namespace av
         static const Regex starts("(ERROR|WARNING): (Address|Leak|Thread|Memory)Sanitizer:? (.*)$");
         static const Regex frame("#[0-9]+ .* ([A-Za-z]:[^:]+|[^ ():]+):([0-9]+)(:([0-9]+))?( \\(.*)?$");
         static const Regex summary("SUMMARY: (Address|Leak|Thread|Memory)Sanitizer: (.*)$");
+        static const Regex panic("([A-Za-z]:[^:]+|[^:]+):([0-9]+): panic: (.*)$");
         SmallVector<StringRef> m;
         for (size_t i = 0; i < lines.size(); ++i)
         {
           const StringRef line = lines[i].rtrim();
+          if (panic.match(line, &m))
+          {
+            const Panic at{m[1].trim().str(), m[2].str(), m[3].str()};
+            // The first two lines of this project in the trace are the check itself, and who called its function.
+            std::vector<Note> notes;
+            unsigned found = 0;
+            for (; i + 1 < lines.size() && lines[i + 1].ltrim().starts_with("#"); ++i)
+              if (frame.match(lines[i + 1].rtrim(), &m) && ours(m[1]) && ++found == 2)
+              {
+                unsigned number = 0;
+                m[2].getAsInteger(10, number);
+                notes.push_back({locate(m[1]), number, "called from here"});
+              }
+            auto &known = m_panics[at];
+            if (known.empty())
+              known = notes;
+            if (printed)
+              put_panic(at);
+            continue;
+          }
           if (undefined.match(line, &m))
           {
             put(m[1], m[2], m[3], m[4].str(), {});
@@ -200,17 +224,29 @@ namespace av
         }
       }
 
-      auto put(StringRef file, StringRef line, StringRef column, const std::string &text, std::vector<Note> notes)
-          -> void
+      // How many checks failed without being reported, because no failed test printed them.
+      auto quiet_panics() const -> size_t
+      {
+        return m_panics.size() - m_reported.size();
+      }
+
+      // For a test that failed, but hides what it prints.
+      auto put_panics() -> void
+      {
+        for (const auto &[at, notes] : m_panics)
+          put_panic(at);
+      }
+
+      auto put(StringRef file, StringRef line, StringRef column, const std::string &text, std::vector<Note> notes,
+               const std::string &rule = "sanitizer") -> void
       {
         unsigned at = 0;
         unsigned col = 0;
         line.getAsInteger(10, at);
         column.getAsInteger(10, col);
-        Diagnostic d{
-            file.empty() ? "the program" : locate(file), at, col, true, "sanitizer", "while running: " + text, notes};
+        Diagnostic d{file.empty() ? "the program" : locate(file), at, col, true, rule, "while running: " + text, notes};
         // The same mistake is often reached by many tests.
-        if (m_results.seen.insert("sanitizer|" + d.file + "|" + line.str() + "|" + text).second)
+        if (m_results.seen.insert(rule + "|" + d.file + "|" + line.str() + "|" + text).second)
         {
           m_results.diagnostics.push_back(std::move(d));
           ++m_count;
@@ -218,11 +254,21 @@ namespace av
       }
 
   private:
+      using Panic = std::array<std::string, 3>; // The file, the line and the text.
+
       Results &m_results;
       std::string m_root;
+      std::map<Panic, std::vector<Note>> m_panics;
+      std::set<Panic> m_reported;
       unsigned m_count = 0;
 
       std::map<std::string, std::set<std::string>> m_files;
+
+      auto put_panic(const Panic &at) -> void
+      {
+        m_reported.insert(at);
+        put(at[0], at[1], "1", at[2], m_panics[at], "runtime");
+      }
 
       auto ours(StringRef file) const -> bool
       {
@@ -294,7 +340,11 @@ namespace av
       if (StringRef(names).contains("undefined"))
         names += ",float-cast-overflow"; // Undefined behavior too, but not part of the group.
       // The project may ask for some checks to stop without a word. Here they have to say what they found.
-      return {"-fsanitize=" + names, "-fno-sanitize-trap=all", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
+      return {"-fsanitize=" + names,
+              "-fno-sanitize-trap=all",
+              "-fno-sanitize-recover=all",
+              "-fno-omit-frame-pointer",
+              "-DRIGID_RUNTIME_VALIDATION=1", // AU_REQUIRES and AU_ASSERT are checked too.
               "-g"};
     }
 
@@ -523,8 +573,8 @@ namespace av
       const std::string printed = read(output);
       Reader reader(results, source, project, o.files);
       for (const auto &e : fs::directory_iterator(reports, ec))
-        reader.add(read(e.path().string()));
-      reader.add(printed);
+        reader.add(read(e.path().string()), false);
+      reader.add(printed, true);
       if (project)
       {
         SmallVector<StringRef> m;
@@ -534,6 +584,8 @@ namespace av
         if (ran == 0)
           reader.put("", "0", "0", "the project has no tests that ctest can run, so nothing was checked", {});
       }
+      if (code != 0 && ran != 0 && reader.count() == 0)
+        reader.put_panics();
       // A test that fails for another reason may have stopped before the interesting part.
       if (code != 0 && ran != 0 && reader.count() == 0)
       {
@@ -554,6 +606,8 @@ namespace av
       out.summary += (out.summary.empty() ? "" : "\n") + std::string("sanitizers (") + kind.name +
                      "): " + (project ? std::to_string(ran) + " tests" : std::string("the program")) + " ran, " +
                      std::to_string(reader.count()) + " problems";
+      if (const size_t quiet = reader.quiet_panics(); quiet != 0)
+        out.summary += ", and " + std::to_string(quiet) + " runtime checks failed in tests that passed";
     }
     return out;
   }

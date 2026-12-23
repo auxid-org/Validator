@@ -193,7 +193,7 @@ auvld check --sanitize -p build-validator src/main.cpp
 
 | Option | Does |
 |--------|------|
-| `--sanitize` | Finds wrong memory use and undefined behavior (`address,undefined`) |
+| `--sanitize` | Finds wrong memory use, undefined behavior (`address,undefined`) and false `AU_REQUIRES` and `AU_ASSERT` |
 | `--sanitize=address,undefined,thread` | Also finds data races, in a second build |
 | `--sanitize=off` | Turns it off |
 | `--sanitize-cmake=-DNAME=VALUE` | Adds a CMake setting, for example to turn off a custom allocator |
@@ -201,7 +201,32 @@ auvld check --sanitize -p build-validator src/main.cpp
 | `--sanitize-dir=DIR` | Builds in `DIR` and keeps it, so that the next run is faster |
 | `--sanitize-timeout=SECONDS` | Stops a test that takes longer. The default is 300 |
 
-Reports are errors with the rule `sanitizer`. A test that fails for another reason is an error too, and so is a project without tests. It needs Clang or GCC. Data races cannot be found on Windows, because Clang has no ThreadSanitizer there. `--sanitize-dir` also has to be a path in plain ASCII there. The project itself can be anywhere.
+Reports are errors with the rule `sanitizer`, or `runtime` for the [runtime checks](#runtime-checks). A test that fails for another reason is an error too, and so is a project without tests. It needs Clang or GCC. Data races cannot be found on Windows, because Clang has no ThreadSanitizer there. `--sanitize-dir` also has to be a path in plain ASCII there. The project itself can be anywhere.
+
+## Runtime checks
+
+`AU_REQUIRES` and `AU_ASSERT` say what has to be true when a function starts, and at some point in it. They do nothing in a normal build. If `RIGID_RUNTIME_VALIDATION` is defined, a false one stops the program, and `--sanitize` always builds that way:
+
+```
+src/text.cpp:11:1: error: while running: AU_REQUIRES failed: i < size() [runtime]
+src/main.cpp:22: note: called from here
+```
+
+This is for what auvld cannot see, which is mostly trusted code. `AU_NEEDS_TRUSTED` only makes the caller promise something, so write the promise as an `AU_REQUIRES` as well:
+
+```cpp
+AU_NEEDS_TRUSTED("i is below size()") AU_TRUSTED("the caller promises it") auto get_unchecked(std::size_t i) const -> char
+{
+  AU_REQUIRES(i < size());
+  return m_data[i];
+}
+```
+
+- **They find mistakes, but prove nothing.** Only calls that a test makes are checked. auvld also learns nothing from an `AU_ASSERT`, because the program you ship does not check it.
+- **A condition must not change anything**, or the two builds would behave differently. This is checked in Strict code, but not in trusted code.
+- **A test may want a check to fail.** So one that fails in a test that passes is not an error, but is counted in the summary.
+- **Your own panic** can replace the message: define `AU_VALIDATOR_PANIC(message)` before the header is included. `--sanitize` reads `file:line: panic: message`.
+- **`AU_ENSURES` is not checked yet when the program runs**, only by a proof.
 
 ## Arithmetic
 
@@ -317,7 +342,7 @@ On [Auxid](https://github.com/auxid-org/Auxid), all 1579 functions of the librar
 | `compliance` | Code that is not compliant, or was not checked, is always reported |
 | `arithmetic` | Undefined arithmetic is an error without the flags, and stops the program with them |
 | `link` | Files of one program that disagree are refused, and files that agree are not |
-| `sanitize` | `--sanitize` finds mistakes that only show when the code runs, in single files and in projects |
+| `sanitize` | `--sanitize` finds mistakes that only show when the code runs, including false `AU_REQUIRES` and `AU_ASSERT`, in single files and in projects |
 | `proofs` | The examples are proven. Broken C++ and dishonest proofs are refused |
 | `compare` | C++ functions and their Lean translations give the same results, and panic exactly where C++ is undefined |
 | `modules` | Lifetimes are read from imported modules, and a module built without them is an error |

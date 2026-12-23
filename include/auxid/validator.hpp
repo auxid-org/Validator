@@ -25,6 +25,7 @@
 //                                          On a function: its result is.
 //   AU_REQUIRES(condition);                What the function needs. Checked on entry under RIGID_RUNTIME_VALIDATION.
 //   AU_ENSURES(result, condition);         What the function promises about its result.
+//   AU_ASSERT(condition);                  What is true here. Checked under RIGID_RUNTIME_VALIDATION too.
 //   AU_PROVEN;                             The promise must be proven in Lean.
 
 #pragma once
@@ -37,6 +38,10 @@
 namespace au::validator
 {
   template<typename F> constexpr auto requires_(const F &) -> void
+  {
+  }
+
+  template<typename F> constexpr auto assert_(const F &) -> void
   {
   }
 
@@ -62,6 +67,7 @@ namespace au::validator
 #  define AU_NEEDS_TRUSTED(promise) [[clang::annotate("au::needs_trusted", promise)]]
 #  define AU_NULL_TERMINATED [[clang::annotate("au::null_terminated")]]
 #  define AU_REQUIRES(...) ::au::validator::requires_([&]() -> bool { return static_cast<bool>(__VA_ARGS__); })
+#  define AU_ASSERT(...) ::au::validator::assert_([&]() -> bool { return static_cast<bool>(__VA_ARGS__); })
 #  define AU_ENSURES(result, ...)                                                                                      \
     ::au::validator::ensures_([&](const auto &result) -> bool { return static_cast<bool>(__VA_ARGS__); })
 #  define AU_PROVEN ::au::validator::proven_()
@@ -82,18 +88,46 @@ namespace au::validator
 #  define AU_PROVEN static_cast<void>(0)
 
 #  if defined(RIGID_RUNTIME_VALIDATION)
-// What a false AU_REQUIRES does. Define it before including this header to call your own panic.
+// What a false AU_REQUIRES or AU_ASSERT does. Define it before including this header to call your own panic.
+// `auvld check --sanitize` understands "file:line: panic: message", and a stack trace after it.
 #    if !defined(AU_VALIDATOR_PANIC)
 #      include <cstdio>
 #      include <cstdlib>
-#      define AU_VALIDATOR_PANIC(message)                                                                              \
-        (std::fprintf(stderr, "%s:%d: panic: %s\n", __FILE__, __LINE__, message), std::abort())
+#      if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#        define AU_VALIDATOR_TRACE 1
+#      elif defined(__has_feature)
+#        if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#          define AU_VALIDATOR_TRACE 1
+#        endif
+#      endif
+#      if defined(AU_VALIDATOR_TRACE)
+#        include <sanitizer/common_interface_defs.h>
+#      endif
+namespace au::validator
+{
+  [[noreturn]] inline auto panic_(const char *file, int line, const char *message) -> void
+  {
+    std::fprintf(stderr, "%s:%d: panic: %s\n", file, line, message);
+    std::fflush(stderr);
+#      if defined(AU_VALIDATOR_TRACE)
+    char text[1024]; // Again, because the trace may go to a file.
+    std::snprintf(text, sizeof(text), "%s:%d: panic: %s", file, line, message);
+    __sanitizer_report_error_summary(text);
+    __sanitizer_print_stack_trace();
+#      endif
+    std::abort();
+  }
+} // namespace au::validator
+#      define AU_VALIDATOR_PANIC(message) ::au::validator::panic_(__FILE__, __LINE__, message)
 #    endif
-#    define AU_REQUIRES(...)                                                                                           \
+#    define AU_VALIDATOR_CHECK(name, ...)                                                                              \
       (static_cast<bool>(__VA_ARGS__) ? static_cast<void>(0)                                                           \
-                                      : static_cast<void>(AU_VALIDATOR_PANIC("AU_REQUIRES failed: " #__VA_ARGS__)))
+                                      : static_cast<void>(AU_VALIDATOR_PANIC(name " failed: " #__VA_ARGS__)))
+#    define AU_REQUIRES(...) AU_VALIDATOR_CHECK("AU_REQUIRES", __VA_ARGS__)
+#    define AU_ASSERT(...) AU_VALIDATOR_CHECK("AU_ASSERT", __VA_ARGS__)
 #  else
 #    define AU_REQUIRES(...) static_cast<void>(0)
+#    define AU_ASSERT(...) static_cast<void>(sizeof(static_cast<bool>(__VA_ARGS__))) // Not run, but no longer unused.
 #  endif
 
 #endif

@@ -6,4 +6,3 @@ Programs that the validator still accepts although they have undefined behavior,
 |---------|-----------------|
 | `destroyed_global` | The destructor of one global reads another that is already destroyed |
 | `empty_proof` | A proof under a condition that can never be true. The proof files are not here |
-| `req` | `--sanitize` stays clean although an `AU_REQUIRES` is broken |

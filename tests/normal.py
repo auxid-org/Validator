@@ -11,9 +11,9 @@ SOURCES = ["tests/strict/good.cpp", "tests/lean/arith.cpp", "tests/lean/loops.cp
            "examples/isqrt/isqrt.cpp"]
 EMPTY = "#pragma once\n" + "".join(
     f"#define {m}\n" for m in ["AU_PROFILE(...)", "AU_LIFETIME(a)", "AU_IN(a)", "AU_TRUSTED(r)", "AU_REQUIRES(...)",
-                               "AU_ENSURES(...)", "AU_PROVEN"])
+                               "AU_ENSURES(...)", "AU_ASSERT(...)", "AU_PROVEN"])
 RUNTIME = """#include <auxid/validator.hpp>
-auto f(int x) -> int { AU_REQUIRES(x > 0); return x; }
+auto f(int x) -> int { AU_REQUIRES(x > 0); const int y = x; AU_ASSERT(y < 2); return x; }
 auto main(int argc, char **) -> int { return f(argc - 1) - 1; }
 """
 bad = False
@@ -47,5 +47,7 @@ with tempfile.TemporaryDirectory() as tmp:
     report("runtime validation builds", built.returncode == 0, built.stderr)
     report("a true AU_REQUIRES passes", subprocess.run([tmp / f"run{EXE}", "x"]).returncode == 0)
     failed = subprocess.run([tmp / f"run{EXE}"], capture_output=True, text=True)
+    twice = subprocess.run([tmp / f"run{EXE}", "x", "y"], capture_output=True, text=True)
+    report("a false AU_ASSERT panics", twice.returncode != 0 and "AU_ASSERT failed: y < 2" in twice.stderr, twice.stderr)
     report("a false AU_REQUIRES panics", failed.returncode != 0 and "AU_REQUIRES failed: x > 0" in failed.stderr, failed.stderr)
 sys.exit(bad)

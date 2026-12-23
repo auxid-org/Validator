@@ -4,10 +4,10 @@ What auvld still needs, roughly in the order it should be done. The rules and th
 
 ## Next
 
-- [ ] **Runtime validation (RTV).** Builds with `RIGID_RUNTIME_VALIDATION` are for finding mistakes, not for shipping, like builds with sanitizers. Only `AU_REQUIRES` does something in them so far, and `--sanitize` does not turn it on, so a call that breaks one is not reported ([tests/holes/req.cpp](tests/holes/req.cpp)). In every other build, all of these must compile to nothing.
-  - [ ] Let `--sanitize` build with it, and report what it finds like any other problem
-  - [ ] Check `AU_ENSURES` too, and add `AU_ASSERT` and `AU_INVARIANT`
-  - [ ] Check what trusted code promises: `AU_NEEDS_TRUSTED` with a condition, that `AU_NULL_TERMINATED` text ends, and `AU_ASSUME`
+- [ ] **Runtime validation (RTV).** Builds with `RIGID_RUNTIME_VALIDATION` are for finding mistakes, not for shipping, like builds with sanitizers. `--sanitize` builds that way, and reports a false `AU_REQUIRES` or `AU_ASSERT` with the place that called the function. In every other build, all of these must compile to nothing.
+  - [ ] Check `AU_ENSURES` too. A macro at the top of a function cannot see what it returns, so auvld would have to rewrite the `return` statements in its temporary build
+  - [ ] Add `AU_INVARIANT`, checked after every public function of a class
+  - [ ] Point out an `AU_NEEDS_TRUSTED` without an `AU_REQUIRES` that checks the promise, and check that `AU_NULL_TERMINATED` text ends
   - [ ] Supply inputs: call a function with many values that fulfil its `AU_REQUIRES`, and see whether its `AU_ENSURES` holds. This also finds wrong statements before anybody tries to prove them
   - [ ] Make allocations and system calls fail on purpose, and let threads take turns in unusual orders
 - [ ] **Impossible requirements.** Report an `AU_REQUIRES` that can never be true, because it proves anything ([tests/holes/empty_proof.cpp](tests/holes/empty_proof.cpp)).

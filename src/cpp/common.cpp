@@ -336,6 +336,8 @@ namespace av
     const std::string name = f->getQualifiedNameAsString();
     if (name == "au::validator::requires_")
       return Spec::Requires;
+    if (name == "au::validator::assert_")
+      return Spec::Assert;
     if (name == "au::validator::ensures_")
       return Spec::Ensures;
     if (name == "au::validator::proven_")
@@ -358,7 +360,7 @@ namespace av
     const auto *lambda = dyn_cast<LambdaExpr>(spec_call(s)->getArg(0)->IgnoreImplicit());
     if (!lambda)
       return nullptr;
-    if (spec_kind(s) == Spec::Requires)
+    if (spec_kind(s) == Spec::Requires || spec_kind(s) == Spec::Assert)
       return returned_expr(lambda->getCallOperator());
 
     // AU_ENSURES takes the result as `const auto &`. Now that the function's return type is known,

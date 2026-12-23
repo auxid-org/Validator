@@ -3751,7 +3751,10 @@ namespace av
         return call_lambda(m, object, arrow, args, at);
       if (spec_kind(at) != Spec::None)
       {
-        m_unit.error(loc, "spec", "specifications go at the top of the function, before any other statement");
+        m_unit.error(loc, "spec",
+                     spec_kind(at) == Spec::Assert
+                         ? "AU_ASSERT is a statement of its own"
+                         : "specifications go at the top of the function, before any other statement");
         return {};
       }
       if (profile == Profile::System && in_std(f))
@@ -5500,6 +5503,8 @@ namespace av
         return visit_compound(c, false);
       if (isa<NullStmt>(s))
         return;
+      if (spec_kind(s) == Spec::Assert)
+        return visit_spec(s);
       if (const auto *d = dyn_cast<DeclStmt>(s))
       {
         for (const Decl *x : d->decls())

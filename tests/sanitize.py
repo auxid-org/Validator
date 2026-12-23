@@ -51,6 +51,34 @@ CLEAN = START + '''auto f() -> int
   return v[2];
 }
 '''
+# The memory is fine in both, so only the runtime checks notice.
+REQUIRES = START + '''class Text
+{
+public:
+  AU_NEEDS_TRUSTED("i is below 4") AU_TRUSTED("the caller promises it") auto at(int i) const -> char
+  {
+    AU_REQUIRES(i < 4);
+    return m_text[i];
+  }
+
+private:
+  char m_text[8] = "abc";
+};
+auto f(const Text &t, int i) -> int
+{
+  AU_TRUSTED("wrong on purpose")
+  {
+    return t.at(i);
+  }
+}
+'''
+ASSERTS = START + '''auto f(int x) -> int
+{
+  const int y = x / 2;
+  AU_ASSERT(y * 2 == x);
+  return y;
+}
+'''
 MAIN = "\nAU_TRUSTED(\"the program\") auto main() -> int\n{\n  return %s == 12345;\n}\n"
 MAX = "f(2147483647)"
 
@@ -153,6 +181,13 @@ CASES = [
      "sanitizers (thread): 1 tests ran, 1 problems", "sanitizers (address): 1 tests ran, 1 problems"),
     (*P, "skipped test", CLEAN + MAIN % "f()", TEST + "\nadd_test(NAME bad COMMAND ${CMAKE_COMMAND} -E false)", [*ON, "--sanitize-ctest=--exclude-regex=bad"], 0,
      "1 tests ran, 0 problems"),
+    (*F, "requirement", REQUIRES + MAIN % "f(Text(), 5)", ON, 1, "AU_REQUIRES failed: i < 4 [runtime]", "a.cpp:11"),
+    (*F, "requirement, caller", REQUIRES + MAIN % "f(Text(), 5)", ON, 1, "called from here", "a.cpp:22"),
+    (*F, "requirement that holds", REQUIRES + MAIN % "f(Text(), 3)", ON, 0, "0 errors"),
+    (*F, "assertion", ASSERTS + MAIN % "f(3)", ON, 1, "AU_ASSERT failed: y * 2 == x [runtime]", "a.cpp:9"),
+    (*P, "requirement in a project", REQUIRES + MAIN % "f(Text(), 5)", TEST, ON, 1, "called from here", "a.cpp:22"),
+    (*P, "requirement, hidden by the test", REQUIRES + MAIN % "f(Text(), 5)", HIDDEN.replace("ERROR_QUIET)", "ERROR_QUIET COMMAND_ERROR_IS_FATAL ANY)"), ON, 1, "AU_REQUIRES failed: i < 4 [runtime]", "a.cpp:11"),
+    (*P, "panic that a test wants", REQUIRES + MAIN % "f(Text(), 5)", HIDDEN, ON, 0, "0 problems, and 1 runtime checks failed in tests that passed"),
     (*P, "extra argument", CLEAN + "#ifndef EXTRA\n#error EXTRA is off\n#endif\n".replace("error", "warning") + "\nAU_TRUSTED(\"x\") auto main() -> int\n{\n#ifdef EXTRA\n  return 0;\n#else\n  return 1;\n#endif\n}\n",
      TEST, [*ON, "--sanitize-cmake=-DEXTRA=ON"], 0, "1 tests ran, 0 problems"),
     (*P, "kept directory", FREED + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 1, "heap-use-after-free", "a.cpp:13", True, "with spaces"),
