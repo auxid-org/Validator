@@ -92,8 +92,9 @@ namespace av
       const std::string text = read(path);
       SmallVector<StringRef> lines;
       StringRef(text).split(lines, '\n');
-      for (const StringRef line : lines)
+      for (StringRef line : lines)
       {
+        line.consume_back("\r");
         if (line.starts_with("#") || line.starts_with("//"))
           continue;
         const auto [key, value] = line.split('=');

@@ -144,7 +144,7 @@ def run (f : Nat) (x : Array Nat) : String :=
 def main : IO Unit := do
   for line in (← (← IO.getStdin).readToEnd).splitOn "\\n" do
     if line != "" then
-      let n := (line.splitOn " ").map String.toNat! |>.toArray
+      let n := ((line.replace "\\r" "").splitOn " ").map String.toNat! |>.toArray
       IO.println (run n[0]! (n.extract 1 n.size))
 """)
     (tmp / "run.cpp").write_text("\n".join(cpp))

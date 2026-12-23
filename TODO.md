@@ -17,6 +17,7 @@ What auvld still needs, roughly in the order it should be done. The rules and th
 
 ## Later
 
+- [ ] **Build modules ourselves.** auvld reads the modules that your build made, so they must come from the same Clang and be built with `-D__auxid_validator__`. If it built them itself, neither would matter
 - [ ] The Strict features that are not supported yet, listed under [What is missing](README.md#what-is-missing)
 - [ ] The rest of the Rigid C++ contract, such as layers, and `const` on variables that never change
 - [ ] Lean: range-based `for`, methods, templates, references that change something, and floating point

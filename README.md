@@ -6,7 +6,7 @@ Checks C++20 against the [Rigid C++](https://github.com/I-A-S/Rigid-Cpp) contrac
 
 ## Try it
 
-You need CMake 3.28 or newer, Ninja, Python 3, and the compiler that [Auxid](https://github.com/I-A-S/Auxid) needs for your platform. On macOS that is `brew install llvm`. Proofs also need [Lean](https://lean-lang.org), through `elan`.
+You need CMake 3.28 or newer, Ninja, Python 3, and the compiler that [Auxid](https://github.com/auxid-org/Auxid) needs for your platform. On macOS that is `brew install llvm`. Proofs also need [Lean](https://lean-lang.org), through `elan`.
 
 ```bash
 git submodule update --init
@@ -313,7 +313,7 @@ On [Auxid](https://github.com/auxid-org/Auxid), all 1579 functions of the librar
 |-------|--------|
 | `rules` | Every report on every line of the test programs, with none missing and none extra |
 | `attacks` | Programs written to get past the checker are all still refused, for the same reasons |
-| `hardening` | A standard library built without its own checks is an error, for every function that relies on them |
+| `hardening` | A standard library built without its own checks is an error, for every function that relies on them. With the checks, each such call on an empty object stops the program |
 | `compliance` | Code that is not compliant, or was not checked, is always reported |
 | `arithmetic` | Undefined arithmetic is an error without the flags, and stops the program with them |
 | `link` | Files of one program that disagree are refused, and files that agree are not |
