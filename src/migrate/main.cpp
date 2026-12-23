@@ -11,6 +11,7 @@
 // the code from being checked. How the code looks is the business of its authors, so nothing here is about style.
 
 #include "database.hpp"
+#include "remove.hpp"
 #include "rules.hpp"
 #include "system.hpp"
 
@@ -49,6 +50,7 @@ static cl::opt<std::string> g_baseline("baseline", cl::desc("The baseline file (
                                        cl::init("auxid-baseline.json"), cl::cat(g_category));
 static cl::opt<bool> g_accept("accept-new", cl::desc("Let 'baseline' add problems to a baseline that exists"),
                               cl::cat(g_category));
+static cl::opt<bool> g_write("write", cl::desc("Let 'remove' change the files"), cl::cat(g_category));
 static cl::opt<bool> g_json("json", cl::desc("Print the report as JSON"), cl::cat(g_category));
 static cl::opt<unsigned> g_limit("limit", cl::desc("How many lines of each list to print, or 0 for all (default: 15)"),
                                  cl::init(15), cl::cat(g_category));
@@ -981,19 +983,20 @@ namespace
       "  report    how much would pass as Strict today, what stands in the way, and what to do first\n"
       "  baseline  write down the problems of today in auxid-baseline.json\n"
       "  check     fail only for problems that are not in the baseline\n"
+      "  remove    take all annotations out again, and compare the machine code. Changes files only with --write\n"
       "\n"
       "  -p=DIR          the build directory, with compile_commands.json (default: build)\n"
       "  --exclude=PATH  files or folders of other libraries, such as third_party/\n"
       "  --believe=PATH  the same for libraries that are checked in a project of their own, such as Auxid\n"
       "\n"
-      "Run it from the top of the project. It never changes your code.\n";
+      "Run it from the top of the project. Only remove --write changes your code.\n";
 } // namespace
 
 auto main(int argc, const char **argv) -> int
 {
   const InitLLVM init(argc, argv);
   const std::string command = argc > 1 ? argv[1] : "";
-  if (command != "report" && command != "baseline" && command != "check")
+  if (command != "report" && command != "baseline" && command != "check" && command != "remove")
   {
     errs() << USAGE;
     return 2;
@@ -1002,6 +1005,13 @@ auto main(int argc, const char **argv) -> int
   args.insert(args.end(), argv + 2, argv + argc);
   cl::HideUnrelatedOptions(g_category);
   cl::ParseCommandLineOptions(static_cast<int>(args.size()), args.data());
+
+  if (command == "remove")
+  {
+    std::vector<std::string> others(g_exclude.begin(), g_exclude.end());
+    others.insert(others.end(), g_believe.begin(), g_believe.end());
+    return migrate::remove_annotations({g_build, {g_paths.begin(), g_paths.end()}, std::move(others), g_write, g_jobs});
+  }
 
   Baseline old;
   const bool compared = command == "check" || (command == "baseline" && fs::exists(g_baseline.getValue()));

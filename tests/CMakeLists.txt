@@ -20,6 +20,7 @@ set(suites
     hardening
     agent
     migrate
+    remove
     cli
     debug
     sanitize

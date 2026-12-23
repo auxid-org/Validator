@@ -54,7 +54,7 @@ cd Hello && auxid validate
 | `new <type> <name>` | Makes a project with Auxid that builds, and passes as Strict. `auxid new` lists the types |
 | `validate [files]` | Runs `auvld check` on the project, or on some files or folders of it |
 | `prove`, `report`, `explain` | The same commands of auvld |
-| `migrate report`, `baseline`, `check` | Runs [auxid-migrate](#moving-an-existing-project-to-strict) |
+| `migrate report`, `baseline`, `check`, `remove` | Runs [auxid-migrate](#moving-an-existing-project-to-strict) |
 | `debug why`, `who`, `hang` | [Asks one question about one run](#asking-about-a-run) of a program |
 | `doctor` | Says what is missing on this computer |
 
@@ -108,7 +108,7 @@ $ auxid debug who b.total value.cpp:36 ./value
       first 0 -> 1, last 19464 -> 19663
 ```
 
-`--seconds=N` before the program changes the time limit. It exits with 1 if the program crashes, fails or hangs, and with 2 if there is no answer. The program has to be built with `-g`, and best without optimization. On Linux with glibc, `hang` also says who holds the lock that a thread waits for, and names a deadlock. macOS needs developer mode, and `auxid doctor` says if it is off. It is not tested on macOS or Windows yet.
+`--seconds=N` before the program changes the time limit. It exits with 1 if the program crashes, fails or hangs, and with 2 if there is no answer. The program has to be built with `-g`, and best without optimization. On Linux with glibc, `hang` also says who holds the lock that a thread waits for, and names a deadlock. macOS needs developer mode, and `auxid doctor` says if it is off. `who` does not work on macOS yet, because LLDB misses changes there. Nothing of this is tested on Windows.
 
 ## What it looks like
 
@@ -403,7 +403,7 @@ An agent, like anyone in a hurry, may silence a report instead of fixing the cod
 
 ## Moving an existing project to Strict
 
-`auxid-migrate` shows how far a project is from Strict, and helps to get there in small steps. It never changes your code, and says nothing about style: names, layout and return types stay as you like them. Run it from the top of the project, with a build directory that has a `compile_commands.json`:
+`auxid-migrate` shows how far a project is from Strict, and helps to get there in small steps. It never changes your code unless you ask it to, and says nothing about style: names, layout and return types stay as you like them. Run it from the top of the project, with a build directory that has a `compile_commands.json`:
 
 ```bash
 auxid-migrate report -p=build --exclude=third_party/
@@ -437,6 +437,25 @@ auxid-migrate check -p=build
 - **Every file is read by itself**, so files are not compared with each other. `auvld check` with all files does that.
 
 On [Auxid](https://github.com/auxid-org/Auxid), all 1579 functions of the library pass, without the vendored code. That leaves out functions that are trusted as a whole, and 35 reports about classes and other declarations, such as unions and raw pointers in fields, which are not in that number. It also counts what `AU_UNSAFE` marks as trusted, so it shows how much of the language is covered, not how much of Auxid is proven safe. The number is for a build with the library's own checks turned on.
+
+### And out again
+
+You can leave at any time:
+
+```bash
+auxid-migrate remove -p=build
+```
+
+It takes every annotation and the `#include <auxid/validator.hpp>` out of the project, and leaves the rest of each line as it was. That is safe because the annotations are nothing to a compiler, and it does not take that on trust: every file that has some is compiled with and without them, and the machine code has to be the same, byte by byte. If it is not, or if a file does not compile, nothing is changed and it says where.
+
+It first only says what it would do. Add `--write` to do it.
+
+- **It only touches your project**, not build directories, `--exclude`, `--believe` or other repositories inside it.
+- **`AU_REQUIRES`, `AU_ENSURES` and `AU_ASSERT` go too.** If a build has `RIGID_RUNTIME_VALIDATION` on, they are real checks, so `remove` refuses. Use the commands of a build without it.
+- **The Auxid library is real code**, such as `Option` and `Vec`, and stays. `remove` says how many files use it.
+- **It needs the project to be built with Clang**, because only that can compare without touching your files.
+
+On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep the same machine code.
 
 ## What is missing
 
