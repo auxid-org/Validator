@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+env:
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+  CCACHE_MAXSIZE: 2G
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [arm64-darwin]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install LLVM, Ninja and ccache
+        run: |
+          brew install llvm ninja ccache
+          $(brew --prefix llvm)/bin/clang --version
+          $(brew --prefix llvm)/bin/clang++ --version
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+
+      - name: Install Lean
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+
+      # Clang is built from source, which takes most of the time. Its objects are kept between runs.
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-
+            ccache-${{ matrix.target }}-
+
+      - name: Configure
+        run: cmake --preset auvld-${{ matrix.target }}
+
+      - name: Build
+        run: cmake --build --preset auvld-${{ matrix.target }} --config Release
+
+      # Also after a failed build, so that the next run does not start from nothing.
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
+
+      - name: Test
+        run: ctest --preset auvld-${{ matrix.target }} --output-on-failure
+
+  build-linux:
+    # auvld has only been used on macOS so far, and only with libc++. This shows what is left to do.
+    continue-on-error: true
+    # The same image as Auxid.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x64-linux]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install Ninja and ccache
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+
+      # The version that auvld is built from, because it reads modules that this compiler writes.
+      - name: Install Clang 23
+        run: |
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 23
+          sudo ln -sf /usr/bin/clang-23   /usr/bin/clang
+          sudo ln -sf /usr/bin/clang++-23 /usr/bin/clang++
+          clang --version
+          clang++ --version
+
+      - name: Install Lean
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-
+            ccache-${{ matrix.target }}-
+
+      - name: Configure
+        run: cmake --preset auvld-${{ matrix.target }}
+
+      - name: Build
+        run: cmake --build --preset auvld-${{ matrix.target }} --config Release
+
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
+
+      - name: Test
+        run: ctest --preset auvld-${{ matrix.target }} --output-on-failure
