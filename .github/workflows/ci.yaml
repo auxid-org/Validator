@@ -69,8 +69,6 @@ jobs:
         run: ctest --preset auvld-${{ matrix.target }} --output-on-failure
 
   build-linux:
-    # auvld has only been used on macOS so far, and only with libc++. This shows what is left to do.
-    continue-on-error: true
     # The same image as Auxid.
     runs-on: ubuntu-24.04
     permissions:

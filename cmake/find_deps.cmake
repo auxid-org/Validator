@@ -24,9 +24,19 @@ set(LLVM_ENABLE_ZLIB OFF CACHE STRING "")
 set(LLVM_ENABLE_ZSTD OFF CACHE STRING "")
 set(LLVM_ENABLE_LIBXML2 OFF CACHE STRING "")
 set(LLVM_ENABLE_LIBEDIT OFF CACHE STRING "")
-# LLVM would otherwise look for a git revision, find the one of auvld, and put it in Clang's version.
-# Clang refuses modules from a compiler with another revision, so auvld could not read any.
+# Clang refuses modules from a compiler with another revision in its version. So auvld gets the revision of the
+# compiler that builds it, such as "(++20261215074230+8bd1f7f0e771)" from apt.llvm.org, or none if that has none.
+# LLVM would otherwise look for a git revision and find the one of auvld.
 set(LLVM_APPEND_VC_REV OFF CACHE BOOL "")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT DEFINED LLVM_FORCE_VC_REVISION)
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" --version OUTPUT_VARIABLE version ERROR_QUIET)
+    if(version MATCHES "clang version [^\n(]*\\(([^ )\n]+) ([^ )\n]+)\\)")
+        set(LLVM_FORCE_VC_REPOSITORY "${CMAKE_MATCH_1}" CACHE STRING "")
+        set(LLVM_FORCE_VC_REVISION "${CMAKE_MATCH_2}" CACHE STRING "")
+    elseif(version MATCHES "clang version [^\n(]*\\(([^ )\n]+)\\)")
+        set(LLVM_FORCE_VC_REVISION "${CMAKE_MATCH_1}" CACHE STRING "")
+    endif()
+endif()
 # Must match Auxid, which compiles its importers with -fno-exceptions and -fno-rtti.
 set(LLVM_ENABLE_EH OFF CACHE BOOL "")
 set(LLVM_ENABLE_RTTI OFF CACHE BOOL "")
