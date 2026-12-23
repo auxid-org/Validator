@@ -8,3 +8,73 @@
 # Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 include(FetchContent)
+
+# Clang, built from source with the rest of the project. Only the libraries a target links are
+# built. To reuse an unpacked llvm-project tree, set FETCHCONTENT_SOURCE_DIR_LLVM to its path.
+#
+# Defaults that keep the build small; override any of them with -D.
+set(LLVM_ENABLE_PROJECTS "clang" CACHE STRING "")
+# Clang parses code for every target regardless; this only selects code generators.
+set(LLVM_TARGETS_TO_BUILD "Native" CACHE STRING "")
+set(LLVM_INCLUDE_TESTS OFF CACHE BOOL "")
+set(LLVM_INCLUDE_BENCHMARKS OFF CACHE BOOL "")
+set(LLVM_INCLUDE_EXAMPLES OFF CACHE BOOL "")
+set(LLVM_INCLUDE_DOCS OFF CACHE BOOL "")
+set(LLVM_ENABLE_ZLIB OFF CACHE STRING "")
+set(LLVM_ENABLE_ZSTD OFF CACHE STRING "")
+set(LLVM_ENABLE_LIBXML2 OFF CACHE STRING "")
+set(LLVM_ENABLE_LIBEDIT OFF CACHE STRING "")
+# LLVM would otherwise look for a git revision, find the one of auvld, and put it in Clang's version.
+# Clang refuses modules from a compiler with another revision, so auvld could not read any.
+set(LLVM_APPEND_VC_REV OFF CACHE BOOL "")
+# Must match Auxid, which compiles its importers with -fno-exceptions and -fno-rtti.
+set(LLVM_ENABLE_EH OFF CACHE BOOL "")
+set(LLVM_ENABLE_RTTI OFF CACHE BOOL "")
+
+FetchContent_Declare(
+    llvm
+    URL      https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/llvm-project-23.1.8.src.tar.xz
+    URL_HASH SHA256=3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433
+    SOURCE_SUBDIR llvm
+    EXCLUDE_FROM_ALL
+)
+
+# A function, so that the variables set for LLVM do not reach auvld.
+function(auvld_fetch_clang)
+    # The standard LLVM is written in. Its headers also work from auvld's C++20.
+    set(CMAKE_CXX_STANDARD 17)
+
+    # Auxid's toolchain files set CMAKE_SYSTEM_NAME, so CMake calls every build a cross build.
+    # LLVM would then configure and build a second LLVM for its build tools, so tell it when
+    # the host can run what is built.
+    string(TOLOWER "${CMAKE_HOST_SYSTEM_PROCESSOR}" host_arch)
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" target_arch)
+    foreach(arch IN ITEMS host_arch target_arch)
+        string(REGEX REPLACE "^amd64$" "x86_64" ${arch} "${${arch}}")
+        string(REGEX REPLACE "^aarch64$" "arm64" ${arch} "${${arch}}")
+    endforeach()
+    if(CMAKE_HOST_SYSTEM_NAME STREQUAL CMAKE_SYSTEM_NAME AND host_arch STREQUAL target_arch)
+        set(CMAKE_CROSSCOMPILING FALSE)
+    endif()
+
+    FetchContent_MakeAvailable(llvm)
+
+    # LLVM's targets do not carry their include directories inside the build tree.
+    add_library(auvld_clang INTERFACE)
+    add_library(auvld::clang ALIAS auvld_clang)
+    target_include_directories(auvld_clang SYSTEM INTERFACE
+        "${llvm_SOURCE_DIR}/llvm/include"
+        "${llvm_BINARY_DIR}/include"
+        "${llvm_SOURCE_DIR}/clang/include"
+        "${llvm_BINARY_DIR}/tools/clang/include"
+    )
+    target_link_libraries(auvld_clang INTERFACE
+        clangTooling
+        clangASTMatchers
+        clangFrontend
+        clangAST
+        clangBasic
+    )
+endfunction()
+
+auvld_fetch_clang()
