@@ -7,14 +7,23 @@
 # This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
 # Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
-add_executable(auvld cpp/main.cpp)
-
-target_sources(auvld
-    PRIVATE FILE_SET project_modules TYPE CXX_MODULES
-        BASE_DIRS "${CMAKE_CURRENT_LIST_DIR}/modules"
-        FILES
-            modules/auvld.cppm
+add_executable(auvld
+    cpp/main.cpp
+    cpp/arithmetic.cpp
+    cpp/borrow.cpp
+    cpp/callers.cpp
+    cpp/common.cpp
+    cpp/compliance.cpp
+    cpp/link.cpp
+    cpp/threads.cpp
+    cpp/written.cpp
 )
 
-target_link_libraries(auvld PRIVATE libauxid)
-set_target_properties(auvld PROPERTIES CXX_SCAN_FOR_MODULES ON)
+target_include_directories(auvld PRIVATE hpp)
+
+# libauxid brings the compiler flags of Rigid C++, such as -fno-exceptions and checked arithmetic.
+target_link_libraries(auvld PRIVATE libauxid auvld::clang)
+target_compile_options(auvld PRIVATE -Wall -Wextra)
+
+# auvld parses code with the headers that Clang itself brings, such as stddef.h.
+add_dependencies(auvld clang-resource-headers)

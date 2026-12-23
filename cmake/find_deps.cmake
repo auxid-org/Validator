@@ -31,9 +31,10 @@ set(LLVM_APPEND_VC_REV OFF CACHE BOOL "")
 set(LLVM_ENABLE_EH OFF CACHE BOOL "")
 set(LLVM_ENABLE_RTTI OFF CACHE BOOL "")
 
+set(AUVLD_LLVM_VERSION 23.1.8)
 FetchContent_Declare(
     llvm
-    URL      https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/llvm-project-23.1.8.src.tar.xz
+    URL      https://github.com/llvm/llvm-project/releases/download/llvmorg-${AUVLD_LLVM_VERSION}/llvm-project-${AUVLD_LLVM_VERSION}.src.tar.xz
     URL_HASH SHA256=3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433
     SOURCE_SUBDIR llvm
     EXCLUDE_FROM_ALL
@@ -74,6 +75,19 @@ function(auvld_fetch_clang)
         clangFrontend
         clangAST
         clangBasic
+        clangLex
+        clangSema
+        clangSerialization
+    )
+
+    # Where the build puts Clang's own headers, such as stddef.h. A tool that parses code needs them,
+    # and has to depend on clang-resource-headers.
+    string(REGEX MATCH "^[0-9]+" major "${AUVLD_LLVM_VERSION}")
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(config "/$<CONFIG>")
+    endif()
+    target_compile_definitions(auvld_clang INTERFACE
+        AUXID_RESOURCE_DIR="${llvm_BINARY_DIR}${config}/lib/clang/${major}"
     )
 endfunction()
 

@@ -1,0 +1,6222 @@
+// auvld: borrow checking for Strict files.
+//
+// Copyright (C) 2026 I-A-S (ias@iasoft.dev)
+// Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)
+//
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
+// Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
+
+// How it works
+//
+// Each function is checked alone, against the signatures of what it calls. The checker walks the body in
+// order, keeping for every variable the set of borrows it holds.
+//
+// - A LOAN is one borrow of one place (a variable, or part of one), either shared or mutable.
+// - An access that conflicts with a loan ENDS it: any write, or a read while the loan is mutable. So does
+//   the end of the variable's life.
+// - Using something that holds an ended loan is the error. A loan nobody uses again may end freely.
+// - A REGION stands for a borrow the caller made: one per lifetime name in the signature.
+//
+// Because loans end first and errors come at the use, no separate analysis of what is still needed later is
+// required. Branches are joined.
+//
+// A loop body is walked again and again, each time from everything any earlier round could have left behind,
+// until a round adds nothing new. The borrows of earlier rounds are kept apart from those of the current one:
+// otherwise making a borrow again would seem to bring back the one a variable still holds from the round before.
+//
+// Anything not listed here is an error in a Strict file. That is what soundness rests on: when adding a case,
+// the question is not whether it is useful but whether it can hide a borrow.
+
+#include "common.hpp"
+
+#include <clang/AST/RecursiveASTVisitor.h>
+
+#include <functional>
+#include <memory>
+
+using namespace clang;
+
+namespace av
+{
+  namespace
+  {
+    // Loans are 0 and up. Regions are negative.
+    using Ids = std::set<int>;
+    using Slots = std::map<std::string, Ids>;
+
+    auto add(Ids &to, const Ids &from) -> void
+    {
+      to.insert(from.begin(), from.end());
+    }
+
+    auto all_of(const Slots &slots) -> Ids
+    {
+      Ids r;
+      for (const auto &[_, ids] : slots)
+        add(r, ids);
+      return r;
+    }
+
+    // ---- Types ------------------------------------------------------------------------------------
+
+    auto record_of(QualType t) -> const CXXRecordDecl *
+    {
+      const CXXRecordDecl *r = t->getAsCXXRecordDecl();
+      return r && r->getDefinition() ? r->getDefinition() : r;
+    }
+
+    // Also true for members of library classes, which Decl::isInStdNamespace is not.
+    auto in_std(const Decl *d) -> bool
+    {
+      const DeclContext *dc = d->getDeclContext()->getEnclosingNamespaceContext();
+      while (dc->isNamespace() && !dc->isStdNamespace())
+        dc = dc->getParent()->getEnclosingNamespaceContext();
+      return dc->isStdNamespace();
+    }
+
+    auto std_name(const CXXRecordDecl *r) -> std::string
+    {
+      if (!r || !in_std(r))
+        return {};
+      // A class in a namespace of its own, such as filesystem, is not one of those that the model names.
+      const DeclContext *dc = r->getDeclContext()->getEnclosingNamespaceContext();
+      while (dc->isInlineNamespace())
+        dc = dc->getParent()->getEnclosingNamespaceContext();
+      const auto *ns = dyn_cast<NamespaceDecl>(dc);
+      return ns && !ns->isStdNamespace() ? ns->getNameAsString() + "::" + r->getNameAsString() : r->getNameAsString();
+    }
+
+    auto is_view(const CXXRecordDecl *r) -> bool
+    {
+      const std::string n = std_name(r);
+      return n == "basic_string_view" || n == "span";
+    }
+
+    // A span that can change what it refers to: a mutable borrow that is a value. Whoever copies it borrows it.
+    auto is_mutable_span(QualType t) -> bool
+    {
+      const CXXRecordDecl *r = record_of(t.getNonReferenceType());
+      return std_name(r) == "span" &&
+             !cast<ClassTemplateSpecializationDecl>(r)->getTemplateArgs()[0].getAsType().isConstQualified();
+    }
+
+    // The standard library classes the model covers.
+    auto lifetimes_of(const CXXRecordDecl *r) -> std::vector<std::string>;
+
+    auto is_modelled(const CXXRecordDecl *r) -> bool
+    {
+      static const std::set<std::string> names = {"basic_string",
+                                                  "basic_string_view",
+                                                  "span",
+                                                  "vector",
+                                                  "optional",
+                                                  "unique_ptr",
+                                                  "pair",
+                                                  "initializer_list",
+                                                  "nullopt_t",
+                                                  "default_delete",
+                                                  "allocator",
+                                                  "source_location",
+                                                  "strong_ordering",
+                                                  "weak_ordering",
+                                                  "partial_ordering"};
+      return names.count(std_name(r)) != 0;
+    }
+
+    // The type arguments of a class template, with packs flattened.
+    auto type_args(const CXXRecordDecl *r) -> std::vector<QualType>
+    {
+      std::vector<QualType> types;
+      const auto add = [&](const TemplateArgument &a) {
+        if (a.getKind() == TemplateArgument::Type)
+          types.push_back(a.getAsType());
+      };
+      if (const auto *spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(r))
+        for (const auto &arg : spec->getTemplateArgs().asArray())
+        {
+          if (arg.getKind() != TemplateArgument::Pack)
+            add(arg);
+          else
+            llvm::for_each(arg.pack_elements(), add);
+        }
+      return types;
+    }
+
+    // Library classes whose types do not show the rules for using them, or that are positions in something else.
+    auto has_hidden_rules(const std::string &name) -> bool
+    {
+      static const std::set<std::string> names = {
+          "mutex", "timed_mutex", "recursive_mutex", "recursive_timed_mutex", "shared_mutex", "shared_timed_mutex",
+          "condition_variable", "condition_variable_any", "latch", "barrier", "counting_semaphore", "once_flag",
+          "thread", "jthread", "bitset", "coroutine_handle", "stop_token", "stop_source", "stop_callback",
+          // These tell a constructor to call another one.
+          "piecewise_construct_t", "allocator_arg_t"};
+      const StringRef n = name;
+      return names.count(name) != 0 || n.ends_with("_distribution") || n.starts_with("in_place") ||
+             n.contains("iterator") || n.ends_with("_iter");
+    }
+
+    // True when nothing inside a library type is a pointer or a reference, except what is in `shown`: the types
+    // that its template arguments show. Such an object cannot borrow anything behind the checker's back.
+    auto is_plain(QualType t, const std::set<const Type *> &shown, std::set<const Type *> &seen) -> bool
+    {
+      t = t.getCanonicalType().getUnqualifiedType();
+      if (shown.count(t.getTypePtr()) || !seen.insert(t.getTypePtr()).second)
+        return true;
+      const auto plain = [&](QualType x) { return is_plain(x, shown, seen); };
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return plain(a->getElementType());
+      if (const auto *a = dyn_cast<AtomicType>(t.getTypePtr()))
+        return plain(a->getValueType());
+      if (t->isNullPtrType())
+        return false;
+      if (t->isBuiltinType() || t->isEnumeralType())
+        return true;
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || !r->hasDefinition() || r->isUnion() || r->isLambda() || r->isPolymorphic() ||
+          !lifetimes_of(r).empty() || !r->getASTContext().getSourceManager().isInSystemHeader(r->getLocation()))
+        return false;
+      if (is_modelled(r))
+      {
+        const std::string n = std_name(r);
+        if (is_view(r) || n == "initializer_list" || n == "source_location")
+          return false;
+        return n == "allocator" || n == "default_delete" || llvm::all_of(type_args(r), plain);
+      }
+      return llvm::all_of(r->bases(),
+                          [&](const CXXBaseSpecifier &b) { return !b.isVirtual() && plain(b.getType()); }) &&
+             llvm::all_of(r->fields(), [&](const FieldDecl *f) {
+               // An atomic is mutable inside, but its functions that change it are not const.
+               const bool atomic = StringRef(r->getName()).starts_with("__atomic");
+               return (atomic || !f->isMutable()) && plain(f->getType());
+             });
+    }
+
+    // A library class outside the model that can be used by assuming the worst about every call, because it cannot
+    // hold a borrow that its template arguments do not show.
+    auto is_owner(const CXXRecordDecl *r) -> bool
+    {
+      const std::string n = std_name(r);
+      if (n.empty() || is_modelled(r) || has_hidden_rules(n) || !r->hasDefinition() ||
+          !r->getASTContext().getSourceManager().isInSystemHeader(r->getLocation()))
+        return false;
+      static std::map<const CXXRecordDecl *, bool> known; // Cleared with each translation unit.
+      static unsigned of = 0;
+      if (std::exchange(of, unit_number()) != unit_number())
+        known.clear();
+      const auto [it, added] = known.emplace(r, false);
+      if (!added)
+        return it->second;
+      // These point to constants, or to memory that they own.
+      static const std::set<std::string> owners = {"filesystem::path", "filesystem::directory_entry", "error_code",
+                                                   "__thread_id", "error_condition"};
+      std::set<const Type *> shown;
+      for (const QualType t : type_args(r))
+        shown.insert(t.getCanonicalType().getUnqualifiedType().getTypePtr());
+      std::set<const Type *> seen;
+      const bool owner = owners.count(n) || is_plain(r->getASTContext().getCanonicalTagType(r), shown, seen);
+      return known[r] = owner;
+    }
+
+    auto is_function_pointer(QualType t) -> bool
+    {
+      return t.getNonReferenceType()->isFunctionPointerType();
+    }
+
+    // The library classes that Strict code can use.
+    auto is_known(const CXXRecordDecl *r) -> bool
+    {
+      return is_modelled(r) || is_owner(r);
+    }
+
+    auto lifetimes_of(const CXXRecordDecl *r) -> std::vector<std::string>
+    {
+      std::vector<std::string> names;
+      const CXXRecordDecl *p = pattern_of(r);
+      if (p->hasAttrs())
+        for (const auto *a : p->specific_attrs<AnnotateAttr>())
+        {
+          StringRef text = a->getAnnotation();
+          if (text.consume_front("au::lifetime:"))
+            names.push_back(text.str());
+        }
+      return names;
+    }
+
+    auto param_slot(const NamedDecl *param) -> std::string
+    {
+      return "<" + param->getNameAsString() + ">";
+    }
+
+    auto type_params(const CXXRecordDecl *r) -> const TemplateParameterList *
+    {
+      const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r);
+      return spec ? spec->getSpecializedTemplate()->getTemplateParameters() : nullptr;
+    }
+
+    auto slots_of(QualType t) -> std::vector<std::string>;
+
+    // True when an allocator holds a borrow, for example of an arena. That it names the element type means nothing.
+    auto allocator_borrows(QualType allocator, QualType element) -> bool
+    {
+      const CXXRecordDecl *r = record_of(allocator);
+      if (!r || !lifetimes_of(r).empty())
+        return r != nullptr;
+      if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
+        for (const auto &arg : spec->getTemplateArgs().asArray())
+          if (arg.getKind() == TemplateArgument::Type &&
+              arg.getAsType().getCanonicalType() != element.getCanonicalType() && !slots_of(arg.getAsType()).empty())
+            return true;
+      return false;
+    }
+
+    // True for the allocator, traits and deleter parameters of a library class.
+    auto is_policy(const CXXRecordDecl *r, unsigned i) -> bool
+    {
+      return i > 0 && is_modelled(r) && std_name(r) != "pair";
+    }
+
+    // The slots of a type: the separate places where a value of it can hold borrows.
+    //   a pointer or a view      one, named ""
+    //   AU_LIFETIME(a) class     one per lifetime, named "a"
+    //   a lambda                 one for everything it captured, named "[]"
+    //   a class template         one per type parameter whose argument holds borrows, named "<T>"
+    // References are not included; what they refer to is tracked apart, as `outer`.
+    auto slots_of(QualType t) -> std::vector<std::string>
+    {
+      t = t.getNonReferenceType().getCanonicalType();
+      if (is_function_pointer(t))
+        return {}; // Functions are never gone.
+      if (t->isPointerType() || t->isNullPtrType())
+        return {""};
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return slots_of(a->getElementType()).empty() ? std::vector<std::string>{} : std::vector<std::string>{""};
+      const CXXRecordDecl *r = record_of(t);
+      if (!r)
+        return {};
+      if (is_view(r))
+        return {""};
+      if (r->isLambda())
+        return r->captures().empty() ? std::vector<std::string>{} : std::vector<std::string>{"[]"};
+      // These name a type but never hold a value of it.
+      if (const std::string n = std_name(r); n == "allocator" || n == "default_delete" || n == "char_traits")
+        return {};
+      std::vector<std::string> names = lifetimes_of(r);
+      if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
+      {
+        const TemplateParameterList *params = type_params(r);
+        const auto &args = spec->getTemplateArgs();
+        for (unsigned i = 0; i < args.size() && i < params->size(); ++i)
+          if (args[i].getKind() == TemplateArgument::Pack)
+          {
+            if (llvm::any_of(args[i].pack_elements(), [](const TemplateArgument &a) {
+                  return a.getKind() == TemplateArgument::Type && !slots_of(a.getAsType()).empty();
+                }))
+              names.push_back(param_slot(params->getParam(i)));
+          }
+          else if (args[i].getKind() == TemplateArgument::Type &&
+                   (is_policy(r, i) ? allocator_borrows(args[i].getAsType(), args[0].getAsType())
+                                    : !slots_of(args[i].getAsType()).empty()))
+            names.push_back(param_slot(params->getParam(i)));
+      }
+      return names;
+    }
+
+    // True when destroying the value runs code that may use its borrows.
+    auto drop_uses(QualType t) -> bool
+    {
+      t = t.getCanonicalType();
+      if (slots_of(t).empty())
+        return false;
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return drop_uses(a->getElementType());
+      const CXXRecordDecl *r = record_of(t);
+      if (!r)
+        return false;
+      if (r->isLambda())
+        return llvm::any_of(r->fields(), [](const FieldDecl *f) {
+          return !f->getType()->isReferenceType() && drop_uses(f->getType());
+        });
+      if (!is_modelled(r))
+        return !r->hasTrivialDestructor();
+      if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
+        for (unsigned i = 0; i < spec->getTemplateArgs().size(); ++i)
+          if (const auto &arg = spec->getTemplateArgs()[i]; arg.getKind() == TemplateArgument::Type)
+            // Memory goes back to a borrowed allocator, even when the elements need nothing.
+            if (is_policy(r, i) ? allocator_borrows(arg.getAsType(), spec->getTemplateArgs()[0].getAsType())
+                                : drop_uses(arg.getAsType()))
+              return true;
+      return false;
+    }
+
+    auto is_unique(QualType t) -> bool
+    {
+      return std_name(record_of(t.getNonReferenceType().getCanonicalType())) == "unique_ptr";
+    }
+
+    // A value that has to be checked before it is used, because it may be empty.
+    auto may_be_empty(QualType t) -> bool
+    {
+      return is_unique(t) || is_function_pointer(t);
+    }
+
+    // Library functions that are only defined for some positions or for objects that are not empty. A hardened
+    // library stops the program otherwise.
+    auto has_precondition(const std::string &cls, const std::string &name) -> bool
+    {
+      static const std::set<std::string> elements = {"operator[]",    "front",   "back",  "pop_back", "remove_prefix",
+                                                     "remove_suffix", "subspan", "first", "last"};
+      return cls == "optional" ? name == "operator*" || name == "operator->" : elements.count(name) != 0;
+    }
+
+    // True when moving from a value leaves nothing in it. A class of this project may keep what it had.
+    auto moved_out(QualType t) -> bool
+    {
+      const std::string n = std_name(record_of(t.getCanonicalType()));
+      return n == "vector" || n == "unique_ptr" || n == "basic_string";
+    }
+
+    // The type arguments that say what a library class holds, leaving out allocators and the like.
+    auto elements_of(const CXXRecordDecl *r) -> std::vector<QualType>
+    {
+      std::vector<QualType> types;
+      if (r && !is_modelled(r))
+      {
+        for (const QualType t : type_args(r))
+          types.push_back(t.getCanonicalType());
+        return types;
+      }
+      if (const auto *spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(r))
+        for (unsigned i = 0; i < spec->getTemplateArgs().size(); ++i)
+          if (const auto &arg = spec->getTemplateArgs()[i]; arg.getKind() == TemplateArgument::Type && !is_policy(r, i))
+            types.push_back(arg.getAsType().getCanonicalType());
+      return types;
+    }
+
+    // Calls `see` for a type and, for library classes, everything it holds.
+    auto each_held(QualType t, const std::function<void(QualType)> &see) -> void
+    {
+      t = t.getNonReferenceType().getCanonicalType();
+      see(t);
+      if (const CXXRecordDecl *r = record_of(t); r && in_std(r))
+        for (const QualType e : elements_of(r))
+          each_held(e, see);
+    }
+
+    auto user_class(QualType t) -> const CXXRecordDecl *
+    {
+      const CXXRecordDecl *r = record_of(t);
+      return r && !in_std(r) && r->hasDefinition() ? r->getDefinition() : nullptr;
+    }
+
+    auto derives(const CXXRecordDecl *derived, const CXXRecordDecl *base) -> bool
+    {
+      return derived && base && derived->hasDefinition() && base->hasDefinition() &&
+             (derived->getCanonicalDecl() == base->getCanonicalDecl() || derived->isDerivedFrom(base));
+    }
+
+    // True when an object of type `t` can own, somewhere inside it, an object of type `s`. A tree node can own
+    // another tree node. A string cannot own a string.
+    auto owns(QualType t, QualType s, std::set<const Type *> &seen) -> bool
+    {
+      t = t.getCanonicalType().getUnqualifiedType();
+      if (!seen.insert(t.getTypePtr()).second)
+        return false;
+      const auto inside = [&](QualType x) {
+        x = x.getCanonicalType().getUnqualifiedType();
+        return x == s || derives(record_of(s), record_of(x)) || owns(x, s, seen);
+      };
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return inside(a->getElementType());
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || is_view(r))
+        return false;
+      if (llvm::any_of(type_args(r), inside))
+        return true;
+      if (in_std(r) || !r->hasDefinition())
+        return false;
+      for (const CXXBaseSpecifier &b : r->getDefinition()->bases())
+        if (inside(b.getType()))
+          return true;
+      for (const FieldDecl *f : r->getDefinition()->fields())
+        if (const QualType x = f->getType(); inside(x->isPointerType() ? x->getPointeeType() : x))
+          return true;
+      return false;
+    }
+
+    // True when assigning a whole value of this type replaces every borrow it held. An operator= that somebody
+    // wrote may keep some.
+    auto assigns_whole(QualType t, std::set<const Type *> &seen) -> bool
+    {
+      t = t.getCanonicalType().getUnqualifiedType();
+      if (!seen.insert(t.getTypePtr()).second)
+        return true;
+      const auto whole = [&](QualType x) { return assigns_whole(x, seen); };
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return whole(a->getElementType());
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || r->isLambda())
+        return true;
+      if (in_std(r))
+        return llvm::all_of(elements_of(r), whole);
+      if (!r->hasDefinition())
+        return false;
+      for (const CXXMethodDecl *m : r->methods())
+        if ((m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator()) && m->isUserProvided())
+          return false;
+      return llvm::all_of(r->bases(), [&](const CXXBaseSpecifier &b) { return whole(b.getType()); }) &&
+             llvm::all_of(r->fields(), [&](const FieldDecl *f) { return whole(f->getType()); });
+    }
+
+    auto assigns_whole(QualType t) -> bool
+    {
+      std::set<const Type *> seen;
+      return assigns_whole(t, seen);
+    }
+
+    // True when making a `t` with no arguments leaves something in it without a value.
+    auto leaves_unset(QualType t) -> bool
+    {
+      t = t.getCanonicalType();
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return leaves_unset(a->getElementType());
+      const CXXRecordDecl *r = record_of(t);
+      if (!r)
+        return !t->isReferenceType();
+      // Strict code cannot use what is in a union, so whoever does answers for it.
+      if (is_modelled(r) || !r->hasDefinition() || r->isUnion() || r->hasUserProvidedDefaultConstructor())
+        return false;
+      return llvm::any_of(r->bases(), [](const CXXBaseSpecifier &b) { return leaves_unset(b.getType()); }) ||
+             llvm::any_of(r->fields(), [](const FieldDecl *f) {
+               return !f->isUnnamedBitField() && !f->hasInClassInitializer() && leaves_unset(f->getType());
+             });
+    }
+
+    // True when a statement has a `case` that belongs to a switch outside it.
+    auto has_case(const Stmt *s) -> bool
+    {
+      if (!s || isa<SwitchStmt>(s) || isa<Expr>(s))
+        return false;
+      return isa<SwitchCase>(s) || llvm::any_of(s->children(), [](const Stmt *c) { return has_case(c); });
+    }
+
+    // Whether evaluating `e` makes something that has to be destroyed.
+    auto makes_owner(const Stmt *s) -> bool
+    {
+      if (!s || isa<CompoundStmt>(s))
+        return false; // A block cleans up after itself.
+      if (const auto *d = dyn_cast<CXXDefaultArgExpr>(s))
+        return makes_owner(d->getExpr());
+      if (const auto *d = dyn_cast<CXXDefaultInitExpr>(s))
+        return makes_owner(d->getExpr());
+      if (const auto *e = dyn_cast<Expr>(s); e && e->isPRValue())
+        if (const auto *r = e->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+            r && r->hasDefinition() && !r->hasTrivialDestructor())
+          return true;
+      return llvm::any_of(s->children(), [](const Stmt *c) { return makes_owner(c); });
+    }
+
+    // Finds the statement expressions `({ ... })` that can be checked. One can return in the middle of a larger
+    // expression, and then it is not defined which other parts have run, and compilers have failed to destroy those
+    // that had. So nothing else in the expression may need to be destroyed. Returns whether there is one in `s`.
+    auto find_blocks(const Stmt *s, std::set<const StmtExpr *> &good, std::set<const StmtExpr *> &bad) -> bool
+    {
+      if (!s)
+        return false;
+      if (const auto *b = dyn_cast<StmtExpr>(s))
+      {
+        find_blocks(b->getSubStmt(), good, bad);
+        good.insert(b);
+        return true;
+      }
+      bool any = false;
+      for (const Stmt *c : s->children())
+      {
+        std::set<const StmtExpr *> inside;
+        if (!find_blocks(c, inside, bad))
+        {
+          good.insert(inside.begin(), inside.end());
+          continue;
+        }
+        any = true;
+        const bool alone = !isa<Expr>(s) || llvm::none_of(s->children(), [&](const Stmt *other) {
+          return other != c && makes_owner(other);
+        });
+        (alone ? good : bad).insert(inside.begin(), inside.end());
+      }
+      return any && isa<Expr>(s);
+    }
+
+    // True for a call to a function that never returns.
+    auto never_returns(const Stmt *s) -> bool
+    {
+      if (const auto *a = dyn_cast_or_null<AttributedStmt>(s))
+        return never_returns(a->getSubStmt());
+      if (const auto *c = dyn_cast_or_null<CompoundStmt>(s))
+        return !c->body_empty() && never_returns(c->body_back());
+      const auto *e = dyn_cast_or_null<Expr>(s);
+      const auto *call = e ? dyn_cast<CallExpr>(e->IgnoreParenImpCasts()->IgnoreImplicit()) : nullptr;
+      return call && call->getDirectCallee() && call->getDirectCallee()->isNoReturn();
+    }
+
+    // Every lambda type inside a type, also behind a reference or a pointer.
+    auto lambdas_in(QualType t, std::set<const CXXRecordDecl *> &out, std::set<const Type *> &seen) -> void
+    {
+      t = t.getCanonicalType().getUnqualifiedType();
+      if (!seen.insert(t.getTypePtr()).second)
+        return;
+      const auto look = [&](QualType x) { lambdas_in(x, out, seen); };
+      if (t->isReferenceType() || t->isPointerType())
+        return look(t->getPointeeType());
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return look(a->getElementType());
+      const CXXRecordDecl *r = record_of(t);
+      if (!r)
+        return;
+      if (r->isLambda())
+        out.insert(r);
+      for (const QualType x : type_args(r))
+        look(x);
+      if (in_std(r) || !r->hasDefinition())
+        return;
+      for (const CXXBaseSpecifier &b : r->bases())
+        look(b.getType());
+      for (const FieldDecl *f : r->fields())
+        look(f->getType());
+    }
+
+    auto lambdas_in(QualType t) -> std::set<const CXXRecordDecl *>
+    {
+      std::set<const CXXRecordDecl *> out;
+      std::set<const Type *> seen;
+      lambdas_in(t, out, seen);
+      return out;
+    }
+
+    // True when a value of type `t` can have a lambda inside it.
+    auto holds_lambda(QualType t) -> bool
+    {
+      return !lambdas_in(t).empty();
+    }
+
+    // True when `t` is, or has among its template arguments, a pointer that allows writing. Strict code may hold
+    // one but not follow it, so it must not hand one to code that would.
+    auto holds_raw(QualType t) -> bool
+    {
+      t = t.getNonReferenceType().getCanonicalType();
+      if (t->isPointerType())
+        return !t->getPointeeType()->isFunctionType() &&
+               (!t->getPointeeType().isConstQualified() || holds_raw(t->getPointeeType()));
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return holds_raw(a->getElementType());
+      return llvm::any_of(type_args(record_of(t)), [](QualType x) { return holds_raw(x); });
+    }
+
+    // Where the borrows in a type come from, as lifetime names.
+    struct Shape
+    {
+      std::string outer; // For a reference: the lifetime of what it refers to.
+      std::map<std::string, std::set<std::string>> slots;
+    };
+
+    // Names the checker uses itself, or that would mean something else.
+    auto reserved(const std::string &lifetime) -> bool
+    {
+      return lifetime == "self" || lifetime == "static";
+    }
+
+    auto is_name(StringRef s) -> bool
+    {
+      return !s.empty() && (llvm::isAlpha(s[0]) || s[0] == '_') &&
+             llvm::all_of(s, [](char c) { return llvm::isAlnum(c) || c == '_'; });
+    }
+
+    // Peels AU_IN(...) and one layer of sugar at a time, so annotations inside typedefs are found too.
+    auto peel(QualType &t) -> std::string
+    {
+      std::string name;
+      while (true)
+      {
+        if (const auto *a = dyn_cast<AttributedType>(t.getTypePtr()))
+        {
+          const auto *attr = dyn_cast_or_null<AnnotateTypeAttr>(a->getAttr());
+          if (attr && attr->getAnnotation() == "au::in" && attr->args_size() == 1 && name.empty())
+            if (const auto *s = dyn_cast<StringLiteral>((*attr->args_begin())->IgnoreParenImpCasts()))
+              name = is_name(s->getString()) ? s->getString().str() : "?" + s->getString().str();
+          t = a->getModifiedType();
+          continue;
+        }
+        if (isa<TemplateSpecializationType, TemplateTypeParmType, ReferenceType, PointerType>(t.getTypePtr()))
+          return name;
+        const QualType next = t->getLocallyUnqualifiedSingleStepDesugaredType();
+        if (next.getTypePtr() == t.getTypePtr())
+          return name;
+        t = next;
+      }
+    }
+
+    // True when AU_IN is written on `t`, or on what it refers to.
+    auto is_annotated(QualType t) -> bool
+    {
+      if (!peel(t).empty())
+        return true;
+      const auto *ref = dyn_cast<ReferenceType>(t.getTypePtr());
+      return ref && is_annotated(ref->getPointeeTypeAsWritten());
+    }
+
+    auto mutable_target(QualType t) -> bool
+    {
+      return t->isReferenceType() && !t->getPointeeType().isConstQualified();
+    }
+
+    // Reads the shape of `written`, the type in the source, whose instantiated form is `actual`.
+    // `fallback` names what has no annotation. It is asked for "outer" and "slot".
+    auto shape_of(QualType written, QualType actual, const std::function<std::string(const char *)> &fallback) -> Shape
+    {
+      Shape shape;
+      std::string name = peel(written);
+      if (actual->isReferenceType())
+      {
+        shape.outer = name.empty() ? fallback("outer") : name;
+        actual = actual->getPointeeType();
+        if (const auto *ref = dyn_cast<ReferenceType>(written.getTypePtr()))
+        {
+          written = ref->getPointeeTypeAsWritten();
+          name = peel(written);
+        }
+        else
+          name.clear();
+      }
+
+      const auto slots = slots_of(actual);
+      if (slots.empty())
+        return shape;
+
+      if (const auto *param = dyn_cast<TemplateTypeParmType>(written.getTypePtr()); param && name.empty())
+      {
+        // Whatever T borrows, every other T in the signature borrows the same.
+        const std::string t = param->getDecl() ? param_slot(param->getDecl()) : "<?>";
+        for (const auto &s : slots)
+          shape.slots[s] = {t};
+        return shape;
+      }
+
+      std::map<std::string, std::set<std::string>> from_args;
+      if (const auto *spec = dyn_cast<TemplateSpecializationType>(written.getTypePtr()))
+        if (const CXXRecordDecl *r = record_of(actual); r && type_params(r))
+        {
+          const auto &args = cast<ClassTemplateSpecializationDecl>(r)->getTemplateArgs();
+          const auto written_args = spec->template_arguments();
+          for (unsigned i = 0; i < written_args.size() && i < args.size(); ++i)
+            if (written_args[i].getKind() == TemplateArgument::Type && args[i].getKind() == TemplateArgument::Type)
+            {
+              const Shape inner = shape_of(written_args[i].getAsType(), args[i].getAsType(), fallback);
+              for (const auto &[_, names] : inner.slots)
+                from_args[param_slot(type_params(r)->getParam(i))].insert(names.begin(), names.end());
+            }
+        }
+
+      for (const auto &s : slots)
+        if (!name.empty())
+          shape.slots[s] = {name};
+        else if (from_args.count(s))
+          shape.slots[s] = from_args[s];
+        else
+          shape.slots[s] = {fallback("slot")};
+      return shape;
+    }
+
+    // ---- Signatures -------------------------------------------------------------------------------
+
+    struct Signature
+    {
+      std::vector<Shape> params;
+      Shape self; // For methods and constructors.
+      Shape result;
+      std::string problem;         // Not empty when the result needs an annotation it does not have.
+      bool implied_static = false; // Nobody wrote that the result is valid for the whole program.
+      std::string needs;           // What it hands to other threads.
+
+      // For comparing two declarations of one function.
+      auto text() const -> std::string
+      {
+        std::string out;
+        const auto put = [&](const Shape &s) {
+          out += "(" + s.outer + ")";
+          for (const auto &[slot, names] : s.slots)
+          {
+            out += slot + "=";
+            for (const auto &n : names)
+              out += n + ",";
+          }
+          out += ";";
+        };
+        for (const auto &p : params)
+          put(p);
+        put(result);
+        return out + needs;
+      }
+    };
+
+    // Where a result without an annotation borrows from.
+    auto result_from(Signature &sig, QualType result, const std::set<std::string> &borrowed, unsigned params)
+        -> std::string
+    {
+      if (params == 1 && borrowed.size() == 1)
+        return *borrowed.begin();
+      // Strict code cannot use what a raw pointer leads to. The body is held to this like to an annotation.
+      if (borrowed.empty() && result->isPointerType() && holds_raw(result))
+      {
+        sig.implied_static = true;
+        return "static";
+      }
+      sig.problem = borrowed.empty() ? "the result is a borrow, but nothing is passed in to borrow from. "
+                                       "Write AU_IN(static) if it is valid for the whole program"
+                                     : "the result could borrow from more than one place. Say which with AU_IN";
+      return "?";
+    }
+
+    // The signature behind a function pointer. A type has no annotations, so every parameter is on its own.
+    auto signature_of(const FunctionProtoType *f) -> Signature
+    {
+      Signature sig;
+      std::set<std::string> borrowed;
+      unsigned borrowed_params = 0;
+      for (unsigned i = 0; i < f->getNumParams(); ++i)
+      {
+        const std::string id = "#" + std::to_string(i + 1);
+        const QualType t = f->getParamType(i).getCanonicalType();
+        sig.params.push_back(shape_of(t, t, [&](const char *part) { return id + (*part == 'o' ? "&" : ""); }));
+        const Shape &p = sig.params.back();
+        if (!p.outer.empty())
+          borrowed.insert(p.outer);
+        for (const auto &[_, names] : p.slots)
+          borrowed.insert(names.begin(), names.end());
+        borrowed_params += !p.outer.empty() || !p.slots.empty();
+      }
+      const QualType r = f->getReturnType().getCanonicalType();
+      sig.result = shape_of(r, r, [&](const char *) { return result_from(sig, r, borrowed, borrowed_params); });
+      return sig;
+    }
+
+    // `written` is the declaration to read, `actual` the function being called or checked.
+    auto signature_of(const FunctionDecl *written, const FunctionDecl *actual) -> Signature
+    {
+      Signature sig;
+      sig.needs = needs_of(actual).text() + (caller_promise(actual) ? "trusted;" : "") + terminated_text(actual);
+      std::set<std::string> borrowed;
+      unsigned borrowed_params = 0;
+      for (unsigned i = 0; i < actual->getNumParams(); ++i)
+      {
+        const std::string id = "#" + std::to_string(i + 1);
+        QualType w = actual->getParamDecl(i)->getType();
+        if (const auto index = written_index(written, actual, i))
+          w = written->getParamDecl(*index)->getType();
+        // Every parameter that a pack turned into has the lifetime that was written once.
+        if (const auto *pack = w->getAs<PackExpansionType>())
+          w = is_annotated(pack->getPattern()) ? pack->getPattern() : actual->getParamDecl(i)->getType();
+        sig.params.push_back(shape_of(w, actual->getParamDecl(i)->getType(),
+                                      [&](const char *part) { return id + (*part == 'o' ? "&" : ""); }));
+        const Shape &p = sig.params.back();
+        const auto before = borrowed.size();
+        if (!p.outer.empty())
+          borrowed.insert(p.outer);
+        for (const auto &[_, names] : p.slots)
+          borrowed.insert(names.begin(), names.end());
+        borrowed_params += borrowed.size() != before || !p.outer.empty() || !p.slots.empty();
+      }
+
+      const auto *method = dyn_cast<CXXMethodDecl>(actual);
+      const bool has_self = method && !method->isStatic();
+      if (has_self)
+      {
+        sig.self.outer = "self";
+        for (const auto &s : slots_of(method->getFunctionObjectParameterType()))
+          sig.self.slots[s] = {s};
+      }
+
+      sig.result = shape_of(written->getReturnType(), actual->getReturnType(), [&](const char *) -> std::string {
+        if (has_self)
+          return "self";
+        return result_from(sig, actual->getReturnType(), borrowed, borrowed_params);
+      });
+
+      // A result can only borrow from something that came in. Otherwise a misspelled name would mean "nothing".
+      std::set<std::string> known = borrowed;
+      known.insert({"static", "?", "<?>"});
+      if (has_self)
+      {
+        known.insert("self");
+        for (const auto &[slot, _] : sig.self.slots)
+          known.insert(slot);
+      }
+      const auto look = [&](const std::string &n) {
+        if (!n.empty() && !known.count(n) && sig.problem.empty() && n[0] != '<')
+          sig.problem = "nothing that is passed in has the lifetime '" + n + "'";
+      };
+      look(sig.result.outer);
+      for (const auto &[_, names] : sig.result.slots)
+        for (const auto &n : names)
+          look(n);
+      const bool makes = isa<CXXConstructorDecl>(actual);
+      const auto param_name = [&](const std::string &n) {
+        if (n.size() > 1 && n[0] == '?')
+          sig.problem = "'" + n.substr(1) + "' is not a name, so it cannot be a lifetime";
+        else if (makes && n == "self")
+          sig.problem = "a constructor cannot give out a borrow of the object it makes";
+      };
+      for (const Shape &p : sig.params)
+      {
+        param_name(p.outer);
+        for (const auto &[_, names] : p.slots)
+          for (const auto &n : names)
+            param_name(n);
+      }
+      return sig;
+    }
+
+    // ---- State ------------------------------------------------------------------------------------
+
+    struct Root
+    {
+      std::string name;
+      QualType type; // Without the reference.
+      bool is_ref = false;
+      bool can_move = true;
+      SourceLocation loc;
+    };
+
+    // Part of a variable. For a reference variable, `deref` is always set: a reference is only ever used
+    // for what it refers to.
+    struct Place
+    {
+      const Root *root = nullptr;
+      bool deref = false;
+      std::vector<const FieldDecl *> path;
+
+      auto operator<(const Place &o) const -> bool
+      {
+        return std::tie(root, deref, path) < std::tie(o.root, o.deref, o.path);
+      }
+    };
+
+    auto overlaps(const Place &a, const Place &b) -> bool
+    {
+      if (a.root != b.root || a.deref != b.deref)
+        return false;
+      const auto n = std::min(a.path.size(), b.path.size());
+      return std::equal(a.path.begin(), a.path.begin() + n, b.path.begin());
+    }
+
+    // True when `inner` is `outer` or a part of it.
+    auto within_place(const Place &inner, const Place &outer) -> bool
+    {
+      return overlaps(inner, outer) && inner.path.size() >= outer.path.size();
+    }
+
+    // True for a view or pointer that can never lead to itself, because what it leads to is a plain number.
+    auto never_self(QualType t) -> bool
+    {
+      t = t.getNonReferenceType().getCanonicalType();
+      QualType to;
+      if (t->isPointerType())
+        to = t->getPointeeType();
+      else if (const CXXRecordDecl *r = record_of(t); r && is_view(r))
+        to = cast<ClassTemplateSpecializationDecl>(r)->getTemplateArgs()[0].getAsType();
+      return !to.isNull() && to->isArithmeticType();
+    }
+
+    struct Loan
+    {
+      Place place;
+      bool mut;
+      SourceLocation loc;
+
+      // Held by a lambda that changes what it captured. Whoever holds the lambda can make that change by calling
+      // it, even through a const reference. So such a lambda is always borrowed mutably, and never copied.
+      bool captured = false;
+      bool keeps = false; // The lambda may also leave there what it is called with.
+    };
+
+    enum class EndedBy
+    {
+      Write,
+      Read,
+      MutableBorrow,
+      SharedBorrow,
+      Move,
+      Death,
+    };
+
+    struct Ended
+    {
+      EndedBy how;
+      SourceLocation loc;
+      int call; // The call whose arguments ended it, or -1.
+    };
+
+    struct Value
+    {
+      Ids outer; // For a glvalue: the borrows it was reached through.
+      Slots slots;
+      bool full = false; // A unique_ptr or function pointer that is known not to be empty.
+    };
+
+    struct State
+    {
+      bool reachable = true;
+      std::map<const Root *, Value> values;
+      std::set<int> made; // The loans made on this path. Others cannot end on it.
+      std::map<int, Ended> ended;
+      std::map<Place, SourceLocation> moved;
+      std::set<Place> full; // Every unique_ptr and function pointer known not to be empty.
+    };
+
+    auto join(State &a, const State &b) -> void
+    {
+      if (!b.reachable)
+        return;
+      if (!a.reachable)
+      {
+        a = b;
+        return;
+      }
+      for (const auto &[root, v] : b.values)
+      {
+        Value &to = a.values[root];
+        add(to.outer, v.outer);
+        for (const auto &[s, ids] : v.slots)
+          add(to.slots[s], ids);
+      }
+      a.made.insert(b.made.begin(), b.made.end());
+      a.ended.insert(b.ended.begin(), b.ended.end());
+      a.moved.insert(b.moved.begin(), b.moved.end());
+      std::erase_if(a.full, [&](const Place &p) { return !b.full.count(p); });
+    }
+
+    // The result of an expression.
+    struct Result
+    {
+      Value value;
+      std::optional<Place> place; // Set when it names a known place.
+      bool glvalue = false;
+
+      // For a field of an AU_LIFETIME class: which slot of the class each slot of the field is.
+      std::map<std::string, std::set<std::string>> field_slots;
+
+      // Set for `v[i]` and the like. Looking an element up does not change the container, so the borrow
+      // starts shared, and becomes mutable only if the element is then used mutably.
+      std::optional<Place> upgrade;
+      int upgrade_loan = -1;
+      bool read_only = false;      // The container is const, even though the element's type is not.
+      bool must_be_static = false; // A field that is AU_IN(static), or something in it.
+      bool part = false;           // A base of what `place` names, so assigning to it does not replace the whole.
+    };
+
+    struct Access
+    {
+      Place place;
+      bool write;
+      SourceLocation loc;
+    };
+
+    struct Mentions;
+
+    // What checking the body of a lambda found out.
+    struct LambdaFacts
+    {
+      bool done = false;
+      std::set<const VarDecl *> written;
+      bool self_written = false;
+      std::set<unsigned> keeps_outer; // Parameters that something captured, or another parameter, may go on to borrow.
+      std::set<unsigned> keeps_slots; // Parameters whose borrows are kept there.
+      std::set<std::string> found;
+      std::vector<Diagnostic>
+          diagnostics; // Reported again at each use, because a loop throws away what its first rounds report.
+      bool running = false;
+    };
+
+    struct Lambdas
+    {
+      std::map<const CXXRecordDecl *, const LambdaExpr *> written;
+      std::map<const CXXMethodDecl *, LambdaFacts> facts;
+    };
+
+    // ---- The checker ------------------------------------------------------------------------------
+
+    class Checker
+    {
+  public:
+      auto run_constant(const Expr *init, QualType t, bool is_field) -> void;
+
+      Checker(Unit &unit, const FunctionDecl *f, Lambdas &lambdas)
+          : m_unit(unit), m_ctx(unit.ctx), m_f(f), m_all_lambdas(lambdas)
+      {
+      }
+
+      auto run() -> void;
+
+      auto check_field_type(QualType t, SourceLocation loc) -> bool
+      {
+        return check_type(t, loc);
+      }
+
+  private:
+      Unit &m_unit;
+      ASTContext &m_ctx;
+      const FunctionDecl *m_f;
+      Lambdas &m_all_lambdas;
+      Signature m_sig;
+
+      State m_state;
+      std::vector<Loan> m_loans;
+      std::vector<std::unique_ptr<Root>> m_roots;
+      std::map<const VarDecl *, const Root *> m_vars;
+      const Root *m_this = nullptr;
+      std::vector<std::vector<const Root *>> m_scopes;
+      std::vector<const Root *> m_temporaries;
+      std::map<std::string, int> m_regions;
+      Ids m_lambda_regions;         // What a lambda passed in by the caller holds.
+      Ids m_keeping_regions;        // The same, for lambdas that keep what they are called with.
+      const Root *m_kept = nullptr; // Stands for everything such lambdas can change.
+      const VarDecl *m_declaring = nullptr;
+      std::vector<std::string> m_region_names;
+      std::vector<Access> m_log;
+
+      // A loop or a switch, which `break` and `continue` leave.
+      struct Breaks
+      {
+        std::vector<State> states;
+        size_t scopes; // How many scopes are open around it.
+        bool loop = false;
+        std::vector<State> continues;
+        size_t body_scopes = 0; // How many scopes are open around a loop's body.
+      };
+
+      std::vector<Breaks *> m_breaks;
+
+      std::set<const StmtExpr *> m_blocks;     // Those that can be checked where they are.
+      std::set<const StmtExpr *> m_bad_blocks; // Those with something next to them that has to be destroyed.
+      unsigned m_in_block = 0;                 // How many are being evaluated.
+
+      // What a range-based for goes through, by the hidden iterator variable that Clang declares.
+      struct Range
+      {
+        const Root *root;
+        bool view; // Holds a copy of a view, instead of a borrow of a container.
+        bool mut;
+        const Root *over = nullptr; // For an iterator from someone's begin(): what it goes through.
+      };
+
+      std::map<const VarDecl *, Range> m_ranges;
+      std::set<int> m_reported;
+
+      // While checking the body of a lambda.
+      const LambdaExpr *m_lambda = nullptr;
+      std::vector<const Root *> m_captures;
+      std::set<const Stmt *> m_visited; // Every expression that was evaluated.
+      Ids m_escaped;                    // What the body leaves in something that outlives the call.
+      std::set<const Root *> m_written; // Every variable borrowed mutably or written, directly.
+      int m_call = -1;
+      int m_calls = 0;
+
+      // ---- Reporting
+
+      auto unsupported(const Stmt *s, const std::string &what) -> void
+      {
+        m_unit.error(s->getBeginLoc(), "unsupported",
+                     what +
+                         " cannot be checked, so Strict does not accept it. Use a trusted block, or another profile");
+      }
+
+      auto describe(const Place &p) -> std::string
+      {
+        std::string s = p.root->name;
+        for (const auto *f : p.path)
+          s += "." + f->getNameAsString();
+        return s;
+      }
+
+      auto region(const std::string &name) -> int
+      {
+        const auto [it, added] = m_regions.emplace(name, 0);
+        if (added)
+        {
+          m_region_names.push_back(name);
+          it->second = -static_cast<int>(m_region_names.size());
+        }
+        return it->second;
+      }
+
+      auto region_text(int id) -> std::string
+      {
+        const std::string &n = m_region_names[-id - 1];
+        if (n == "<captures>")
+          return "what this lambda captured";
+        if (n == "<closure>")
+          return "the lambda";
+        if (n == "self")
+          return "the object";
+        if (n[0] != '#')
+          return "lifetime '" + n + "'";
+        const unsigned i = std::stoul(n.substr(1)) - 1;
+        const std::string name = m_f->getParamDecl(i)->getNameAsString();
+        return n.back() == '&' ? "parameter '" + name + "'" : "what parameter '" + name + "' borrows";
+      }
+
+      auto region_ids(const std::set<std::string> &names) -> Ids
+      {
+        Ids ids;
+        for (const auto &n : names)
+          if (n != "static" && !n.empty())
+            ids.insert(region(n));
+        return ids;
+      }
+
+      // The error at the centre of it all: something is used after a borrow it holds has ended.
+      auto alive(const Ids &ids, SourceLocation loc) -> void
+      {
+        for (const int id : ids)
+        {
+          const auto it = id >= 0 ? m_state.ended.find(id) : m_state.ended.end();
+          if (it == m_state.ended.end() || !m_reported.insert(id).second)
+            continue;
+          const Loan &loan = m_loans[id];
+          const Ended &end = it->second;
+          const std::string what = "'" + describe(loan.place) + "'";
+          std::vector<Note> notes = {m_unit.note(loan.loc, what + " is borrowed here")};
+          if (end.how == EndedBy::Death)
+          {
+            notes.push_back(m_unit.note(end.loc, what + " is gone after this"));
+            m_unit.error(loc, "dangling-borrow", "this uses a borrow of " + what + ", which no longer exists", notes);
+            continue;
+          }
+          if (end.call >= 0 && end.call == m_call)
+          {
+            m_unit.error(loc, "conflicting-borrow",
+                         what + " is passed twice to one call, and at least one of them can change it", notes);
+            continue;
+          }
+          const char *how = "changed";
+          if (end.how == EndedBy::Read)
+            how = "read";
+          else if (end.how == EndedBy::MutableBorrow)
+            how = "borrowed mutably, and may have changed,";
+          else if (end.how == EndedBy::SharedBorrow)
+            how = "borrowed again";
+          else if (end.how == EndedBy::Move)
+            how = "moved from";
+          notes.push_back(m_unit.note(end.loc, what + " is " + how + " here"));
+          m_unit.error(loc, "invalidated-borrow",
+                       "this uses a borrow of " + what + " that ended when " + what + " was " + how + " in between",
+                       notes);
+        }
+      }
+
+      // Nothing borrowed here is valid for the whole program: what is has no borrow at all.
+      auto only_static(const Ids &ids, const std::string &what, SourceLocation loc) -> void
+      {
+        if (!ids.empty())
+          m_unit.error(loc, "lifetime-mismatch", what + " has to be valid for the whole program, and this is not");
+      }
+
+      auto alive(const Value &v, SourceLocation loc) -> void
+      {
+        alive(v.outer, loc);
+        for (const auto &[_, ids] : v.slots)
+          alive(ids, loc);
+      }
+
+      // ---- Places
+
+      auto new_root(std::string name, QualType type, bool is_ref, SourceLocation loc) -> const Root *
+      {
+        m_roots.push_back(
+            std::make_unique<Root>(Root{std::move(name), type.getNonReferenceType(), is_ref, !is_ref, loc}));
+        return m_roots.back().get();
+      }
+
+      auto same_type(QualType a, QualType b) -> bool
+      {
+        return m_ctx.hasSameUnqualifiedType(a.getNonReferenceType(), b.getNonReferenceType());
+      }
+
+      // Converts slots between types. When the types differ, every slot gets everything.
+      auto fit(const Slots &from, QualType from_type, QualType to_type) -> Slots
+      {
+        Slots to;
+        const bool same = same_type(from_type, to_type);
+        const Ids all = all_of(from);
+        for (const auto &s : slots_of(to_type))
+          to[s] = same && from.count(s) ? from.at(s) : all;
+        return to;
+      }
+
+      // What a variable holds. For a reference, that includes what is held by everything it may refer to.
+      auto contents(const Root *root) -> Slots
+      {
+        Slots slots = m_state.values[root].slots;
+        if (root->is_ref)
+          for (const int id : m_state.values[root].outer)
+            if (id >= 0 && m_loans[id].place.root != root)
+              for (const auto &[s, ids] :
+                   fit(contents(m_loans[id].place.root), m_loans[id].place.root->type, root->type))
+                add(slots[s], ids);
+        return slots;
+      }
+
+      auto store(const Root *root, const Slots &slots, QualType type) -> void
+      {
+        for (const auto &[s, ids] : fit(slots, type, root->type))
+          add(m_state.values[root].slots[s], ids);
+        if (root->is_ref)
+          store_through(m_state.values[root].outer, slots, type, root);
+      }
+
+      auto store_through(const Ids &outer, const Slots &slots, QualType type, const Root *from) -> void
+      {
+        for (const int id : outer)
+          if (id >= 0 && m_loans[id].place.root != from)
+            store(m_loans[id].place.root, slots, type);
+      }
+
+      auto end_loans(const Place &p, bool write, EndedBy how, SourceLocation loc, int except = -1) -> void
+      {
+        for (const int i : m_state.made)
+          if (i != except && (write || m_loans[i].mut) && overlaps(p, m_loans[i].place))
+            m_state.ended.emplace(i, Ended{how, loc, m_call});
+      }
+
+      auto access(const Place &p, bool write, EndedBy how, SourceLocation loc, bool log = true, int except = -1) -> void
+      {
+        for (const auto &[moved, where] : m_state.moved)
+          if (overlaps(p, moved))
+          {
+            m_unit.error(loc, "use-after-move", "'" + describe(moved) + "' is used after it was moved from",
+                         {m_unit.note(where, "it is moved from here")});
+            m_state.moved.erase(moved);
+            break;
+          }
+        if (write)
+        {
+          m_written.insert(p.root);
+          std::erase_if(m_state.full, [&](const Place &f) { return overlaps(f, p); });
+        }
+        if (p.deref)
+          alive(m_state.values[p.root].outer, loc);
+        end_loans(p, write, how, loc, except);
+        if (log)
+          log_access(p, write, loc);
+      }
+
+      // For the unsequenced check, an access through a reference is also an access to what it refers to.
+      auto log_access(const Place &p, bool write, SourceLocation loc) -> void
+      {
+        m_log.push_back({p, write, loc});
+        if (p.deref)
+          log_through(m_state.values[p.root].outer, write, loc, p.root);
+      }
+
+      auto log_through(const Ids &outer, bool write, SourceLocation loc, const Root *from) -> void
+      {
+        for (const int id : outer)
+          if (id >= 0 && m_loans[id].place.root != from)
+            log_access(m_loans[id].place, write, loc);
+      }
+
+      auto lend(const Place &p, bool mut, SourceLocation loc) -> int
+      {
+        m_loans.push_back({p, mut, loc});
+        const int id = static_cast<int>(m_loans.size()) - 1;
+        m_state.made.insert(id);
+        return id;
+      }
+
+      // Turns the shared borrow behind `v[i]` into a mutable one.
+      auto make_mutable(Result &r, SourceLocation loc) -> void
+      {
+        if (r.read_only)
+          m_unit.error(loc, "mutable-from-shared",
+                       "this changes something reached through a const object or a shared borrow");
+        if (!r.upgrade)
+          return;
+        const bool full = m_state.full.count(*r.upgrade) != 0;
+        access(*r.upgrade, true, EndedBy::MutableBorrow, loc, false, r.upgrade_loan);
+        if (full) // Changing what a unique_ptr owns does not make it empty.
+          m_state.full.insert(*r.upgrade);
+        r.value.outer.erase(r.upgrade_loan);
+        m_state.ended.emplace(r.upgrade_loan, Ended{EndedBy::MutableBorrow, loc, m_call});
+        r.value.outer.insert(lend(*r.upgrade, true, loc));
+        r.upgrade.reset();
+      }
+
+      // True when `ids` includes what a lambda needs to change something. In a template, the lambda came from
+      // the caller, and may be such a one.
+      auto can_change(const Ids &ids) -> bool
+      {
+        return std::any_of(ids.begin(), ids.end(),
+                           [&](int id) { return id >= 0 ? m_loans[id].captured : m_lambda_regions.count(id) != 0; });
+      }
+
+      // Copying such a lambda would give two ways to make the change.
+      auto forbid_copy(const Expr *e, const Slots &slots) -> void
+      {
+        if (e->isLValue() && can_change(all_of(slots)))
+          m_unit.error(
+              e->getExprLoc(), "copied-lambda",
+              "this copies something that can change what it borrows, such as a lambda or a span. Move it, or pass "
+              "a reference");
+      }
+
+      // From here on, these borrows are held by something that can change what they lead to, wherever it goes.
+      auto mark_mutable(const Ids &ids) -> void
+      {
+        for (const int id : ids)
+          if (id < 0)
+            m_lambda_regions.insert(id);
+          else
+            m_loans[id].captured = true;
+      }
+
+      // Copying a span that can change what it refers to borrows the original until the copy is gone.
+      auto reborrow(Result &r, bool mut, SourceLocation loc) -> Ids
+      {
+        Ids ids = borrow(r, mut, loc, true);
+        add(ids, all_of(r.value.slots));
+        mark_mutable(ids);
+        return ids;
+      }
+
+      // `exact`: a shared borrow stays shared, because what is done with it is known.
+      auto borrow(Result &r, bool mut, SourceLocation loc, bool exact = false) -> Ids
+      {
+        if (mut && r.must_be_static)
+          m_unit.error(loc, "unsupported", "a mutable borrow of something that must stay AU_IN(static)");
+        if (mut)
+          make_mutable(r, loc);
+        else
+          mut = !exact && can_change(all_of(r.value.slots));
+        if (!r.place)
+        {
+          alive(r.value.outer, loc);
+          log_through(r.value.outer, mut, loc, nullptr);
+          return r.value.outer;
+        }
+        access(*r.place, mut, mut ? EndedBy::MutableBorrow : EndedBy::SharedBorrow, loc);
+        Ids ids = r.value.outer;
+        ids.insert(lend(*r.place, mut, loc));
+        return ids;
+      }
+
+      auto known_full(const Result &r) const -> bool
+      {
+        return r.value.full || (r.place && m_state.full.count(*r.place));
+      }
+
+      // Reads the value of an expression.
+      auto load(Result r, SourceLocation loc) -> Value
+      {
+        if (r.place)
+          access(*r.place, false, EndedBy::Read, loc);
+        else if (r.glvalue)
+        {
+          alive(r.value.outer, loc);
+          log_through(r.value.outer, false, loc, nullptr);
+        }
+        for (const auto &[_, ids] : r.value.slots)
+          alive(ids, loc);
+        const bool full = known_full(r);
+        return {{}, std::move(r.value.slots), full};
+      }
+
+      // `held` is the type that is assigned to, when destroying its old value could run code.
+      auto assign(Result &r, const Value &v, QualType type, SourceLocation loc, QualType held = {}) -> void
+      {
+        if (r.must_be_static)
+          only_static(all_of(v.slots), "this field", loc);
+        if (!held.isNull() && drop_uses(held) && !(r.place && m_state.moved.count(*r.place) && moved_out(held)))
+          alive(all_of(r.value.slots), loc);
+        make_mutable(r, loc);
+        if (!r.place)
+        {
+          alive(r.value.outer, loc);
+          log_through(r.value.outer, true, loc, nullptr);
+          store_through(r.value.outer, v.slots, type, nullptr);
+          return;
+        }
+        const Root *root = r.place->root;
+        const bool whole = !root->is_ref && r.place->path.empty() && !r.part;
+        if (!r.part) // A new value makes what was moved from whole again.
+          std::erase_if(m_state.moved, [&](const auto &m) { return within_place(m.first, *r.place); });
+        access(*r.place, true, EndedBy::Write, loc);
+        if (whole && assigns_whole(root->type))
+          m_state.values[root].slots = fit(v.slots, type, root->type);
+        else if (r.field_slots.empty())
+          store(root, v.slots, type);
+        else
+          store_field(root, r.field_slots, v.slots);
+        if (v.full && !r.part)
+          m_state.full.insert(*r.place);
+      }
+
+      // Stores into a field, given which slot of its class each slot of the field is.
+      auto store_field(const Root *root, const std::map<std::string, std::set<std::string>> &field, const Slots &slots)
+          -> void
+      {
+        const Ids all = all_of(slots);
+        Slots named;
+        for (const auto &s : slots_of(root->type))
+          named[s];
+        for (const auto &[s, names] : field)
+          for (const auto &n : names)
+            add(named[n], slots.count(s) ? slots.at(s) : all);
+        store(root, named, root->type);
+      }
+
+      // What was moved from behind a borrow needs a new value before the borrow ends.
+      auto whole_again(const Root *root, SourceLocation loc) -> void
+      {
+        for (const auto &[place, where] : m_state.moved)
+          if (place.root == root)
+          {
+            m_unit.error(loc, "move-from-borrow",
+                         "'" + describe(place) +
+                             "' was moved from and did not get a new value. This leaves a hole in "
+                             "something that is owned elsewhere",
+                         {m_unit.note(where, "it is moved from here")});
+            break;
+          }
+        std::erase_if(m_state.moved, [&](const auto &m) { return m.first.root == root; });
+      }
+
+      auto die(const Root *root, SourceLocation loc) -> void
+      {
+        const Place place{root, false, {}};
+        if (root->is_ref && !root->can_move)
+          whole_again(root, loc);
+        if (!root->is_ref && !(m_state.moved.count(place) && moved_out(root->type)) && drop_uses(root->type))
+          alive(Value{{}, m_state.values[root].slots}, loc);
+        end_loans(place, true, EndedBy::Death, loc);
+        std::erase_if(m_state.moved, [&](const auto &m) { return within_place(m.first, place); });
+        std::erase_if(m_state.full, [&](const Place &f) { return f.root == root; });
+      }
+
+      // What calling a lambda, now or behind a call that takes it, may leave in what it captured.
+      auto flow(const Ids &lambda, const Ids &given, bool from_outside) -> void
+      {
+        for (const int id : lambda)
+        {
+          if (id < 0)
+          {
+            if (from_outside ? m_keeping_regions.count(id) : m_lambda_regions.count(id))
+              add(m_state.values[m_kept].slots[""], given);
+            continue;
+          }
+          if (!m_loans[id].captured || (from_outside && !m_loans[id].keeps))
+            continue;
+          // The lambda's own borrow of a string_view, say, is not something that string_view can go on to hold.
+          Ids kept = given;
+          if (m_loans[id].place.path.empty() && never_self(m_loans[id].place.root->type))
+            std::erase_if(kept,
+                          [&](int other) { return other >= 0 && m_loans[other].place.root == m_loans[id].place.root; });
+          store_through({id}, {{"", kept}}, m_ctx.VoidPtrTy, nullptr);
+        }
+      }
+
+      // A lambda made by a call holds borrows like one made here.
+      auto returns_lambda(QualType t, const Result &r) -> void
+      {
+        if (!holds_lambda(t))
+          return;
+        const bool keeping = keeps(t);
+        Ids ids = r.value.outer;
+        add(ids, all_of(r.value.slots));
+        for (const int id : ids)
+          if (id >= 0 && m_loans[id].mut)
+          {
+            m_loans[id].captured = true;
+            m_loans[id].keeps |= keeping;
+          }
+      }
+
+      auto end_temporaries(size_t from, SourceLocation loc) -> void
+      {
+        while (m_temporaries.size() > from)
+        {
+          die(m_temporaries.back(), loc);
+          m_temporaries.pop_back();
+        }
+      }
+
+      // ---- Types
+
+      auto check_type(QualType t, SourceLocation loc, bool top = true) -> bool;
+      auto check_deleter(QualType t, SourceLocation loc) -> bool;
+
+      // ---- Expressions
+
+      auto eval(const Expr *e) -> Result;
+      auto eval_block(const StmtExpr *e) -> Result;
+      auto eval_cast(const CastExpr *e) -> Result;
+      auto eval_unary(const UnaryOperator *e) -> Result;
+      auto eval_binary(const BinaryOperator *e) -> Result;
+      auto eval_member(const MemberExpr *e) -> Result;
+      auto eval_field(Result base, const FieldDecl *field, const Expr *at) -> Result;
+      auto eval_construct(const CXXConstructExpr *e) -> Result;
+      auto taken_by(const CXXRecordDecl *r, ArrayRef<const Expr *> args, std::vector<Result> &values) -> Ids;
+      auto eval_init_list(const InitListExpr *e) -> Result;
+      auto eval_operator(const CXXOperatorCallExpr *e) -> Result;
+      auto eval_move(const Expr *arg, SourceLocation loc) -> Result;
+      auto eval_lambda(const LambdaExpr *e) -> Result;
+      auto call_lambda(const CXXMethodDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                       const Expr *at) -> Result;
+      auto run_lambda(const LambdaExpr *e) -> void;
+      auto check_skipped() -> void;
+      auto facts(const CXXMethodDecl *op) -> const LambdaFacts &;
+      auto keeps(QualType t) -> bool;
+      auto use_lambda_type(QualType t) -> void;
+      auto note_lambdas(QualType t, const Ids &ids) -> void;
+      auto handed(QualType to, ArrayRef<const Expr *> args, SourceLocation loc) -> void;
+      auto check_before_ready(const Expr *e, const std::set<const FieldDecl *> &ready) -> void;
+      auto check_abstract_this(const Stmt *s) -> void;
+      auto declare_params() -> bool;
+      auto eval_object(const Expr *e, bool arrow) -> Result;
+      auto hidden_rule(const FunctionDecl *f, const Expr *object, ArrayRef<const Expr *> args, const Expr *at)
+          -> std::string;
+      auto eval_library(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                        const Expr *at) -> Result;
+      auto eval_std(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args, const Expr *at)
+          -> Result;
+      auto eval_call(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args, const Expr *at)
+          -> Result;
+      auto eval_args(ArrayRef<const Expr *> exprs, std::vector<Result> &out) -> void;
+
+      auto eval_function(const FunctionDecl *f, const Expr *at) -> Result;
+      auto call_pointer(const CallExpr *e) -> Result;
+      auto pass(const Signature &sig, const std::vector<QualType> &types, QualType result, const CXXMethodDecl *method,
+                const Expr *object, bool arrow, ArrayRef<const Expr *> args, const Expr *at, Result out) -> Result;
+      auto address_of(const Expr *e, SourceLocation loc) -> Result;
+      auto eval_subscript(const ArraySubscriptExpr *e) -> Result;
+      auto forbid_strings(ArrayRef<const Expr *> args, SourceLocation loc) -> void;
+
+      // Code whose signature Strict can rely on.
+      auto relied_on(const FunctionDecl *f) -> bool
+      {
+        const FunctionDecl *def = nullptr;
+        f->isDefined(def);
+        const auto good = [&](const FunctionDecl *d) {
+          const Profile p = m_unit.profile_of(d);
+          return p == Profile::Strict || p == Profile::Trusted;
+        };
+        if (trusted_reason(f))
+          return true;
+        // Where a C function or a compiler builtin is defined, nothing was checked.
+        if (!def && (f->isExternC() || f->getBuiltinID() != 0))
+          return m_unit.profile_of(f) == Profile::Trusted && f->getBuiltinID() == 0;
+        return good(f) && (!def || good(def));
+      }
+
+      // True when somebody vouches for a function: it is Trusted, or all it does is one trusted statement.
+      auto vouched(const FunctionDecl *f, bool whole) -> bool
+      {
+        const FunctionDecl *def = nullptr;
+        if (!f->isDefined(def))
+          pattern_of(f)->isDefined(def); // A template that this file never needed.
+        if (trusted_reason(f) || m_unit.profile_of(def ? def : f) == Profile::Trusted)
+          return true;
+        const auto *body = def ? dyn_cast_or_null<CompoundStmt>(pattern_of(def)->getBody()) : nullptr;
+        if (!body && def)
+          body = dyn_cast_or_null<CompoundStmt>(def->getBody());
+        if (!body || (whole && body->size() != 1))
+          return false;
+        const std::function<bool(const Stmt *)> says = [&](const Stmt *s) {
+          if (!s || isa<Expr>(s))
+            return false;
+          const auto *a = dyn_cast<AttributedStmt>(s);
+          return (a && reason_in(a->getAttrs(), m_ctx.getSourceManager())) ||
+                 (!whole && llvm::any_of(s->children(), says));
+        };
+        return llvm::any_of(body->body(), says);
+      }
+
+      // Whether what an operator-> returns can be followed: a pointer into the object that is never null, and that
+      // only allows writing if the object does. So every `return` gives an address, or is trusted.
+      auto follows(const FunctionDecl *f) -> bool
+      {
+        const auto *method = dyn_cast<CXXMethodDecl>(f);
+        const auto *to = f->getReturnType()->getAs<PointerType>();
+        const auto *written = pattern_of(f)->getReturnType()->getAs<PointerType>();
+        if (QualType t = pattern_of(f)->getReturnType(); !method || !to || !written || !peel(t).empty())
+          return false;
+        if (!to->getPointeeType()->isObjectType() || (method->isConst() && !to->getPointeeType().isConstQualified()))
+          return false;
+        if (trusted_reason(f))
+          return true;
+        const FunctionDecl *def = nullptr;
+        if (!f->isDefined(def))
+          return false;
+        if (m_unit.profile_of(def) == Profile::Trusted)
+          return true;
+        const std::function<bool(const Stmt *)> good = [&](const Stmt *s) {
+          if (!s || isa<LambdaExpr>(s))
+            return true;
+          if (const auto *a = dyn_cast<AttributedStmt>(s); a && reason_in(a->getAttrs(), m_ctx.getSourceManager()))
+            return true;
+          if (const auto *r = dyn_cast<ReturnStmt>(s))
+          {
+            const auto *u =
+                r->getRetValue() ? dyn_cast<UnaryOperator>(r->getRetValue()->IgnoreParenImpCasts()) : nullptr;
+            return u && u->getOpcode() == UO_AddrOf;
+          }
+          return llvm::all_of(s->children(), good);
+        };
+        return good(def->getBody());
+      }
+
+      // `*this`, as a place.
+      auto this_object() -> Result
+      {
+        Result r;
+        r.place = Place{m_this, true, {}};
+        r.glvalue = true;
+        r.value = m_state.values[m_this];
+        return r;
+      }
+
+      // A borrow of what an assignment reads from, which has to last until the assignment is done.
+      auto hold(Result &r, const Expr *e) -> Ids
+      {
+        if (!r.glvalue)
+          return {};
+        Ids ids = r.value.outer;
+        if (r.place)
+          ids.insert(lend(*r.place, false, e->getExprLoc()));
+        return ids;
+      }
+
+      // `node = node.child`: the assignment destroys what it is still reading from.
+      auto check_overlap(const Result &to, const Expr *target, const Ids &from, const Expr *source) -> void
+      {
+        std::set<const Type *> seen;
+        if (from.empty() || !owns(target->getType(), source->getType().getCanonicalType().getUnqualifiedType(), seen))
+          return;
+        const auto within = [&](const Place &p) {
+          return llvm::any_of(from, [&](int id) { return id >= 0 && overlaps(p, m_loans[id].place); });
+        };
+        if ((to.place && within(*to.place)) || llvm::any_of(to.value.outer, [&](int id) {
+              return id >= 0 ? within(m_loans[id].place) : from.count(id) != 0;
+            }))
+          m_unit.error(source->getExprLoc(), "conflicting-borrow",
+                       "this may be a part of what is being replaced. Move it into a variable of its own first");
+      }
+
+      auto rvalue(const Expr *e) -> Value
+      {
+        return load(eval(e), e->getExprLoc());
+      }
+
+      // Evaluates operands whose order C++ leaves open.
+      template<typename F> auto unordered(size_t n, const Stmt *at, F &&each) -> void
+      {
+        std::vector<size_t> starts;
+        for (size_t i = 0; i < n; ++i)
+        {
+          starts.push_back(m_log.size());
+          each(i);
+        }
+        starts.push_back(m_log.size());
+        for (size_t i = 0; i < n; ++i)
+          for (size_t a = starts[i]; a < starts[i + 1]; ++a)
+            for (size_t b = starts[i + 1]; b < m_log.size(); ++b)
+              if ((m_log[a].write || m_log[b].write) && overlaps(m_log[a].place, m_log[b].place))
+              {
+                m_unit.error(at->getBeginLoc(), "unsequenced",
+                             "'" + describe(m_log[a].place) +
+                                 "' is changed and used in one expression, and C++ does not say which comes first");
+                return;
+              }
+      }
+
+      // ---- Statements
+
+      auto visit(const Stmt *s) -> void;
+      auto visit_compound(const CompoundStmt *s, bool specs) -> void;
+      auto visit_switch(const SwitchStmt *s) -> void;
+      auto visit_range_for(const CXXForRangeStmt *s) -> void;
+      auto visit_own_range(const CXXForRangeStmt *s) -> void;
+      auto visit_trusted(const Stmt *s, SourceLocation loc, const std::string &reason) -> void;
+      auto visit_spec(const Stmt *s) -> void;
+      auto places_in(const Mentions &mentions) -> std::vector<std::pair<Place, bool>>;
+      auto touch(const Mentions &mentions, SourceLocation loc) -> void;
+      auto declare_trusted(const VarDecl *v, const std::string &reason) -> void;
+      auto declare(const VarDecl *v) -> void;
+      auto leave(const Expr *value, SourceLocation loc) -> void;
+      auto within(const Ids &ids, const Ids &allowed, const std::string &what, SourceLocation loc) -> void;
+
+      enum class Test
+      {
+        Either,
+        Always,
+        Never,
+      };
+
+      struct Loop
+      {
+        const Stmt *stmt;
+        std::function<Test()> test; // Walks the condition, and says how it can come out.
+        const Stmt *body;
+        const Expr *next = nullptr;
+        bool body_first = false;
+        const VarDecl *variable = nullptr; // Of a range-based for.
+      };
+
+      auto visit_loop(const Loop &loop) -> void;
+      auto visit_round(const Loop &loop, Breaks &breaks) -> void;
+      auto test(const Expr *condition) -> Test;
+
+      // What holds after a condition was true, and after it was false.
+      struct Split
+      {
+        State yes;
+        State no;
+      };
+
+      auto split(const Expr *e) -> Split;
+      auto decide(const Expr *condition) -> Split;
+      auto null_test(const Expr *e) -> std::optional<std::pair<Place, bool>>;
+      std::optional<State> m_else; // From test(): what holds when the condition is false.
+      auto range_element(const Expr *e) -> std::optional<Result>;
+
+      // Leaves scopes early: what they declare dies on this path only.
+      auto leave_scopes(size_t keep, SourceLocation loc) -> void
+      {
+        for (size_t i = m_scopes.size(); i > keep; --i)
+          for (auto root = m_scopes[i - 1].rbegin(); root != m_scopes[i - 1].rend(); ++root)
+            die(*root, loc);
+      }
+
+      // Forgets variables that are gone, and borrows that nothing holds any more. Without this, a borrow that
+      // ended on one path would seem to have ended for a variable that holds it only on another.
+      // Only valid between statements, when no unfinished expression can hold a borrow.
+      auto prune(State &state) -> void
+      {
+        if (!state.reachable || m_in_block != 0) // The expression around a block is not finished.
+          return;
+        std::set<const Root *> live;
+        std::vector<const Root *> todo(m_temporaries.begin(), m_temporaries.end());
+        for (const auto &scope : m_scopes)
+          todo.insert(todo.end(), scope.begin(), scope.end());
+        if (m_this)
+          todo.push_back(m_this);
+        if (m_kept)
+          todo.push_back(m_kept);
+        todo.insert(todo.end(), m_captures.begin(), m_captures.end());
+        Ids held;
+        while (!todo.empty())
+        {
+          const Root *root = todo.back();
+          todo.pop_back();
+          const auto it = live.insert(root).second ? state.values.find(root) : state.values.end();
+          if (it == state.values.end())
+            continue;
+          Ids ids = it->second.outer;
+          add(ids, all_of(it->second.slots));
+          for (const int id : ids)
+            if (id >= 0 && held.insert(id).second)
+              todo.push_back(m_loans[id].place.root);
+        }
+        std::erase_if(state.values, [&](const auto &v) { return !live.count(v.first); });
+        std::erase_if(state.moved, [&](const auto &m) { return !live.count(m.first.root); });
+        std::erase_if(state.full, [&](const Place &f) { return !live.count(f.root); });
+        std::erase_if(state.ended, [&](const auto &e) { return !held.count(e.first); });
+        std::erase_if(state.made, [&](int id) { return !held.count(id); });
+      }
+
+      // Joins another path into this one, between statements.
+      auto merge(State other) -> void
+      {
+        prune(other);
+        prune(m_state);
+        join(m_state, other);
+      }
+
+      auto full(const Expr *e) -> Value
+      {
+        const auto from = m_temporaries.size();
+        Value v = rvalue(e);
+        end_temporaries(from, e->getEndLoc());
+        return v;
+      }
+
+      auto open_scope() -> void
+      {
+        m_scopes.emplace_back();
+      }
+
+      auto close_scope(SourceLocation loc) -> void
+      {
+        if (m_state.reachable)
+          for (auto it = m_scopes.back().rbegin(); it != m_scopes.back().rend(); ++it)
+            die(*it, loc);
+        m_scopes.pop_back();
+      }
+    };
+
+    // ---- Types ------------------------------------------------------------------------------------
+
+    auto Checker::check_type(QualType t, SourceLocation loc, bool top) -> bool
+    {
+      const auto bad = [&](const std::string &rule, const std::string &text) {
+        m_unit.error(loc, rule, text);
+        return false;
+      };
+      t = t.getCanonicalType();
+      if (t.isVolatileQualified())
+        return bad("unsupported", "volatile cannot be checked, so Strict does not accept it");
+      if (t->isReferenceType())
+      {
+        if (!top)
+          return bad("unsupported", "a reference inside a template argument is not supported yet");
+        return check_type(t->getPointeeType(), loc, false);
+      }
+      if (t->isPointerType())
+      {
+        const QualType p = t->getPointeeType();
+        if (const auto *f = p->getAs<FunctionProtoType>(); f && !f->isVariadic())
+          return true; // What it takes and returns is checked where it is called.
+        if (p->isFunctionType())
+          return bad("unsupported", "pointers to functions with variable arguments are not supported yet");
+        return p->isVoidType() || check_type(p, loc, false);
+      }
+      if (t->isBuiltinType() || t->isEnumeralType())
+        return true;
+      if (const auto *a = m_ctx.getAsConstantArrayType(t))
+        return check_type(a->getElementType(), loc, false);
+      const CXXRecordDecl *r = record_of(t);
+      if (!r)
+        return bad("unsupported", "the type '" + t.getAsString(m_ctx.getPrintingPolicy()) + "' is not supported yet");
+      if (r->isUnion())
+        return bad("banned", "unions are not allowed in Strict");
+      const Profile p = m_unit.profile_of(r);
+      if (std_name(r) == "initializer_list")
+        return bad("unsupported",
+                   "a std::initializer_list borrows a list that is gone soon. It can only be a parameter");
+      for (const auto &name : lifetimes_of(r))
+        if (reserved(name) || !is_name(name))
+          return bad("missing-lifetime", "a lifetime cannot be named '" + name + "'");
+      if (p != Profile::System && !r->isLambda() && r->hasDefinition())
+        if (const auto slots = slots_of(t); !slots.empty())
+        {
+          // The library, and code the compiler writes, copies objects without looking at signatures.
+          for (const CXXMethodDecl *m : r->methods())
+          {
+            const auto *ctor = dyn_cast<CXXConstructorDecl>(m);
+            if (!m->isUserProvided() || !(ctor ? ctor->isCopyOrMoveConstructor()
+                                               : m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator()))
+              continue;
+            const std::string outer = signature_of(pattern_of(m), m).params[0].outer;
+            if (reserved(outer) || llvm::is_contained(slots, outer))
+              return bad("unsupported",
+                         "copying '" + r->getNameAsString() +
+                             "' borrows the object it was copied from, which library code would not notice");
+            if (slots.size() > 1)
+              return bad("unsupported", "'" + r->getNameAsString() +
+                                            "' has more than one lifetime and its own way of "
+                                            "copying them");
+          }
+        }
+      if (p == Profile::System)
+      {
+        if (!is_known(r))
+          return bad("unknown-library", "'" + r->getQualifiedNameAsString() +
+                                            "' is not in the validator's model of the standard library" +
+                                            (!in_std(r)                      ? ""
+                                             : has_hidden_rules(std_name(r)) ? ", and its type does not show the rules "
+                                                                               "for using it"
+                                                                             : ", and it may point to something that "
+                                                                               "its type does not show"));
+      }
+      else if (p != Profile::Strict && p != Profile::Trusted && !trusted_reason(r))
+        return bad("unchecked-call", "'" + r->getQualifiedNameAsString() + "' is defined in a " +
+                                         std::string(profile_name(p)) + " file, so Strict cannot rely on it");
+      if (p != Profile::System && r->hasDefinition())
+        for (const CXXBaseSpecifier &b : r->bases())
+        {
+          if (b.isVirtual())
+            return bad("unsupported", "virtual base classes are not supported yet");
+          if (!slots_of(b.getType()).empty())
+            return bad("unsupported", "a base class that holds borrows is not supported yet");
+          if (!check_type(b.getType(), loc, false))
+            return false;
+        }
+      if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
+      {
+        const auto &args = spec->getTemplateArgs();
+        for (unsigned i = 0; i < args.size(); ++i)
+        {
+          if (args[i].getKind() == TemplateArgument::Pack)
+          {
+            for (const auto &a : args[i].pack_elements())
+              if (a.getKind() == TemplateArgument::Type && !check_type(a.getAsType(), loc, false))
+                return false;
+            continue;
+          }
+          if (args[i].getKind() != TemplateArgument::Type)
+            continue;
+          // Allocators, traits and deleters: the defaults are part of the model, others are not.
+          if (is_policy(r, i))
+          {
+            const std::string n = std_name(record_of(args[i].getAsType()));
+            if (n == "allocator" || n == "char_traits" || n == "default_delete")
+              continue;
+            if (std_name(r) == "unique_ptr")
+            {
+              if (!check_deleter(args[i].getAsType(), loc))
+                return false;
+              continue;
+            }
+            if (std_name(r) != "vector")
+              return bad("unknown-library", "custom traits are not in the model yet");
+            if (!check_type(args[i].getAsType(), loc, false))
+              return false;
+            for (const CXXMethodDecl *m : record_of(args[i].getAsType())->methods())
+              if (m->getDeclName().isIdentifier() && m->getName() == "allocate" && !vouched(m, false))
+                return bad("unsupported",
+                           "the library writes to the memory an allocator returns, so allocate() must be "
+                           "Trusted, or say why it is right in a trusted block");
+            continue;
+          }
+          const QualType arg = args[i].getAsType();
+          if (std_name(r) == "span" && !arg.isConstQualified())
+          {
+            if (!top)
+              return bad("unsupported", "a span of something that is not const is a mutable borrow. It can only be a "
+                                        "variable, a parameter or a result");
+            if (!slots_of(arg).empty())
+              return bad("unsupported", "a span that can change borrows is not supported yet");
+          }
+          if (!check_type(arg, loc, false))
+            return false;
+        }
+      }
+      return true;
+    }
+
+    // What a unique_ptr calls when it lets go of its object.
+    auto Checker::check_deleter(QualType t, SourceLocation loc) -> bool
+    {
+      const auto bad = [&](const std::string &text) {
+        m_unit.error(loc, "unsupported", text);
+        return false;
+      };
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || t->isReferenceType() || !r->hasDefinition() || r->isLambda() || in_std(r))
+        return bad("a deleter has to be a class of its own");
+      if (!check_type(t, loc, false))
+        return false;
+      if (r->getNumBases() != 0 || !r->lookup(&m_ctx.Idents.get("pointer")).empty())
+        return bad("a deleter with a base class, or with a pointer type of its own, is not supported yet");
+      const CXXMethodDecl *call = nullptr;
+      for (const CXXMethodDecl *m : r->methods())
+        if (m->getOverloadedOperator() == OO_Call)
+        {
+          if (call)
+            return bad("a deleter with more than one operator() is not supported yet");
+          call = m;
+        }
+      if (!call || !vouched(call, false))
+        return bad("a deleter destroys an object that the library hands it, so its operator() must be Trusted, or say "
+                   "why it is right in a trusted block");
+      return true;
+    }
+
+    // ---- Expressions ------------------------------------------------------------------------------
+
+    auto Checker::eval(const Expr *e) -> Result
+    {
+      if (!m_state.reachable)
+        return {};
+      m_visited.insert(e);
+      e = e->IgnoreParens();
+      m_visited.insert(e);
+
+      if (isa<IntegerLiteral, CXXBoolLiteralExpr, CharacterLiteral, FloatingLiteral, UnaryExprOrTypeTraitExpr,
+              TypeTraitExpr, SizeOfPackExpr, CXXScalarValueInitExpr, ImplicitValueInitExpr>(e))
+        return {{{}, fit({}, e->getType(), e->getType())}, {}, false, {}, {}, -1, false};
+      if (isa<CXXNullPtrLiteralExpr>(e))
+        return {{{}, {{"", {}}}}, {}, false, {}, {}, -1, false};
+      if (isa<StringLiteral>(e))
+        return {{}, {}, true, {}, {}, -1, false};
+
+      if (auto element = range_element(e))
+        return std::move(*element);
+      if (const auto *c = dyn_cast<ConstantExpr>(e))
+        return eval(c->getSubExpr());
+      if (const auto *c = dyn_cast<SubstNonTypeTemplateParmExpr>(e))
+        return eval(c->getReplacement());
+      if (const auto *c = dyn_cast<ExprWithCleanups>(e))
+        return eval(c->getSubExpr());
+      if (const auto *c = dyn_cast<CXXBindTemporaryExpr>(e))
+        return eval(c->getSubExpr());
+      if (const auto *c = dyn_cast<StmtExpr>(e))
+        return eval_block(c);
+      if (const auto *c = dyn_cast<CXXDefaultArgExpr>(e))
+        return eval(c->getExpr());
+      if (const auto *c = dyn_cast<CastExpr>(e))
+        return eval_cast(c);
+      if (const auto *c = dyn_cast<UnaryOperator>(e))
+        return eval_unary(c);
+      if (const auto *c = dyn_cast<BinaryOperator>(e))
+        return eval_binary(c);
+      if (const auto *c = dyn_cast<MemberExpr>(e))
+        return eval_member(c);
+      if (const auto *c = dyn_cast<CXXConstructExpr>(e))
+        return eval_construct(c);
+      if (const auto *c = dyn_cast<InitListExpr>(e))
+        return eval_init_list(c);
+      if (const auto *c = dyn_cast<CXXStdInitializerListExpr>(e))
+        return eval(c->getSubExpr());
+
+      if (isa<SourceLocExpr>(e))
+        return {{{}, fit({}, e->getType(), e->getType())}, {}, false, {}, {}, -1, false};
+      if (const auto *c = dyn_cast<CXXRewrittenBinaryOperator>(e))
+        return eval(c->getSemanticForm());
+      if (const auto *c = dyn_cast<ArraySubscriptExpr>(e))
+        return eval_subscript(c);
+      if (isa<CXXThisExpr>(e))
+      {
+        Result r = this_object();
+        Ids ids = borrow(r, !m_this->type.isConstQualified(), e->getExprLoc());
+        add(ids, all_of(r.value.slots));
+        return {{{}, {{"", ids}}}, {}, false, {}, {}, -1, false};
+      }
+      if (const auto *c = dyn_cast<DeclRefExpr>(e))
+      {
+        if (isa<EnumConstantDecl>(c->getDecl()))
+          return {};
+        if (const auto *f = dyn_cast<FunctionDecl>(c->getDecl()))
+          return eval_function(f, e);
+        const auto *v = dyn_cast<VarDecl>(c->getDecl());
+        if (!v)
+        {
+          unsupported(e, "this name");
+          return {};
+        }
+        if (v->hasGlobalStorage())
+        {
+          use_lambda_type(v->getType());
+          if (!v->getType().getNonReferenceType().isConstQualified() || v->getType()->isReferenceType())
+            m_unit.error(e->getExprLoc(), "mutable-global",
+                         "'" + v->getNameAsString() +
+                             "' is a global that can change. Strict code may not use it directly");
+          m_unit.use_global(v, e->getExprLoc());
+          return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false};
+        }
+        const auto it = m_vars.find(v);
+        if (v == m_declaring)
+        {
+          m_unit.error(e->getExprLoc(), "uninitialized",
+                       "'" + v->getNameAsString() + "' is used in its own initial value");
+          return {};
+        }
+        if (it == m_vars.end() && m_lambda && v->isUsableInConstantExpressions(m_ctx))
+          return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false}; // Used without a capture.
+        if (it == m_vars.end())
+        {
+          unsupported(e, "the variable '" + v->getNameAsString() + "'");
+          return {};
+        }
+        const Root *root = it->second;
+        Result r;
+        r.place = Place{root, root->is_ref, {}};
+        r.glvalue = true;
+        r.value.slots = contents(root);
+        if (root->is_ref)
+          r.value.outer = m_state.values[root].outer;
+        return r;
+      }
+
+      if (const auto *c = dyn_cast<MaterializeTemporaryExpr>(e))
+      {
+        const Value v = rvalue(c->getSubExpr());
+        const Root *root = new_root("a temporary", c->getType(), false, e->getExprLoc());
+        m_state.values[root].slots = fit(v.slots, c->getSubExpr()->getType(), c->getType());
+        if (v.full)
+          m_state.full.insert(Place{root, false, {}});
+        if (c->getExtendingDecl())
+          m_scopes.back().push_back(root);
+        else
+          m_temporaries.push_back(root);
+        Result r;
+        r.place = Place{root, false, {}};
+        r.glvalue = true;
+        r.value.slots = m_state.values[root].slots;
+        return r;
+      }
+
+      if (const auto *c = dyn_cast<ConditionalOperator>(e))
+      {
+        const Split way = split(c->getCond());
+        m_state = way.yes;
+        Result a = eval(c->getTrueExpr());
+        const bool a_full = known_full(a);
+        if (!a.glvalue)
+          a.value = load(a, c->getTrueExpr()->getExprLoc());
+        else
+        {
+          // Which place it names is only known at run time, so borrow both.
+          const bool mut = !c->getType().isConstQualified();
+          a.value.outer = borrow(a, mut, e->getExprLoc());
+        }
+        State after_a = m_state;
+        m_state = way.no;
+        Result b = eval(c->getFalseExpr());
+        const bool b_full = known_full(b);
+        if (!b.glvalue)
+          b.value = load(b, c->getFalseExpr()->getExprLoc());
+        else
+          b.value.outer = borrow(b, !c->getType().isConstQualified(), e->getExprLoc());
+        join(m_state, after_a);
+        Result r;
+        r.glvalue = a.glvalue;
+        r.value = a.value;
+        r.value.full = a_full && b_full;
+        add(r.value.outer, b.value.outer);
+        for (const auto &[s, ids] : b.value.slots)
+          add(r.value.slots[s], ids);
+        return r;
+      }
+
+      if (const auto *c = dyn_cast<CXXOperatorCallExpr>(e))
+        return eval_operator(c);
+      if (const auto *c = dyn_cast<CXXMemberCallExpr>(e))
+      {
+        const auto *callee = dyn_cast<MemberExpr>(c->getCallee()->IgnoreParens());
+        if (!callee || !c->getMethodDecl())
+        {
+          unsupported(e, "a call through a pointer to member");
+          return {};
+        }
+        return eval_call(c->getMethodDecl(), callee->getBase(), callee->isArrow(),
+                         ArrayRef<const Expr *>(c->getArgs(), c->getNumArgs()), e);
+      }
+      if (const auto *c = dyn_cast<CallExpr>(e))
+      {
+        const FunctionDecl *f = c->getDirectCallee();
+        if (!f)
+          return call_pointer(c);
+        if (in_std(f) && c->getNumArgs() == 1)
+        {
+          const std::string name = f->getNameAsString();
+          if (name == "move" || (name == "forward" && e->isXValue()))
+            return eval_move(c->getArg(0), c->getExprLoc());
+          if (name == "forward")
+            return eval(c->getArg(0));
+          if (name == "as_const")
+          {
+            Result r = eval(c->getArg(0));
+            r.read_only = true;
+            r.upgrade.reset();
+            return r;
+          }
+        }
+        if (const auto *through = dyn_cast<MemberExpr>(c->getCallee()->IgnoreParenImpCasts()))
+          eval(through->getBase()); // A static function needs no object, but this still runs.
+        return eval_call(f, nullptr, false, ArrayRef<const Expr *>(c->getArgs(), c->getNumArgs()), e);
+      }
+
+      if (const auto *c = dyn_cast<LambdaExpr>(e))
+        return eval_lambda(c);
+
+      unsupported(e, std::string("this expression (") + e->getStmtClassName() + ")");
+      return {};
+    }
+
+    auto Checker::address_of(const Expr *e, SourceLocation loc) -> Result
+    {
+      Result r = eval(e);
+      Ids ids = borrow(r, !e->getType().isConstQualified(), loc);
+      for (const auto &[_, inner] : r.value.slots)
+        add(ids, inner);
+      return {{{}, {{"", ids}}}, {}, false, {}, {}, -1, false};
+    }
+
+    auto Checker::eval_cast(const CastExpr *e) -> Result
+    {
+      const Expr *sub = e->getSubExpr();
+      m_unit.need_arithmetic(e);
+      if (e->getCastKind() != CK_LValueToRValue && e->getType()->isEnumeralType() && !in_enum_range(e, m_ctx))
+        m_unit.error(
+            e->getExprLoc(), "enum-range",
+            "nothing checks that the enum can hold this value. Give the enum a fixed type, as in enum E : int");
+      if (isa<CXXReinterpretCastExpr, CXXConstCastExpr, CXXDynamicCastExpr>(e))
+      {
+        m_unit.error(e->getExprLoc(), "banned",
+                     std::string(cast<CXXNamedCastExpr>(e)->getCastName()) + " is not allowed in Strict");
+        return {};
+      }
+      const CastKind kind = e->getCastKind();
+      const bool to_void = kind == CK_BitCast && e->getType()->isVoidPointerType();
+      const bool safe = isa<CXXStaticCastExpr>(e) && (to_void || kind == CK_NoOp || kind == CK_DerivedToBase);
+      if (isa<ExplicitCastExpr>(e) && !safe &&
+          (e->isGLValue() ||
+           (e->getType()->isPointerType() && !isa<CXXNullPtrLiteralExpr>(sub->IgnoreParenImpCasts()))))
+      {
+        m_unit.error(e->getExprLoc(), "banned", "casts between references or pointers are not allowed in Strict");
+        return {};
+      }
+
+      if (isa<ExplicitCastExpr>(e) && e->isXValue() && sub->isLValue())
+      {
+        // static_cast<T &&>(x) is std::move(x) in other words.
+        if (kind == CK_NoOp)
+          return eval_move(sub, e->getExprLoc());
+        m_unit.error(e->getExprLoc(), "banned", "this moves a part of an object. Use std::move on the whole of it");
+        return {};
+      }
+
+      switch (e->getCastKind())
+      {
+      case CK_LValueToRValue: {
+        Value v = rvalue(sub);
+        return {std::move(v), {}, false, {}, {}, -1, false};
+      }
+      case CK_NoOp:
+        if (const auto *u = dyn_cast<UnaryOperator>(sub->IgnoreParens());
+            u && u->getOpcode() == UO_AddrOf && e->getType()->isPointerType() && !is_function_pointer(e->getType()) &&
+            e->getType()->getPointeeType().isConstQualified())
+        {
+          // `const T *p = &x` only ever borrows for reading.
+          Result r = eval(u->getSubExpr());
+          Ids ids = borrow(r, false, e->getExprLoc());
+          add(ids, all_of(r.value.slots));
+          return {{{}, {{"", ids}}}, {}, false, {}, {}, -1, false};
+        }
+        return eval(sub);
+      case CK_FunctionToPointerDecay:
+        return eval(sub);
+      case CK_ArrayToPointerDecay:
+        if (isa<StringLiteral, PredefinedExpr>(sub->IgnoreParens()))
+          return {{{}, {{"", {}}}}, {}, false, {}, {}, -1, false};
+        return address_of(sub, e->getExprLoc());
+      case CK_BitCast:
+        if (to_void)
+          return eval(sub);
+        break;
+      case CK_NullToPointer:
+        rvalue(sub);
+        return {{{}, {{"", {}}}}, {}, false, {}, {}, -1, false};
+      case CK_UserDefinedConversion:
+      case CK_ConstructorConversion:
+        return eval(sub);
+      case CK_UncheckedDerivedToBase:
+      case CK_DerivedToBase:
+        // Library classes are built from base classes; that is not visible in the model.
+        if (record_of(sub->getType()) && in_std(record_of(sub->getType())))
+          return eval(sub);
+        {
+          const bool pointer = e->getType()->isPointerType();
+          const QualType from = pointer ? sub->getType()->getPointeeType() : sub->getType();
+          const QualType to = pointer ? e->getType()->getPointeeType() : e->getType();
+          if (!check_type(from, e->getExprLoc(), false))
+            return {};
+          const CXXRecordDecl *base = record_of(to);
+          if (!slots_of(from).empty() && (!base || base->isPolymorphic()))
+          {
+            m_unit.error(e->getExprLoc(), "unsupported",
+                         "a class that holds borrows cannot be used through a base class with virtual functions yet, "
+                         "because the borrows would be forgotten");
+            return {};
+          }
+          Result r = eval(sub);
+          if (!pointer)
+          {
+            r.value.slots.clear();
+            r.field_slots.clear();
+            r.part = true;
+          }
+          return r;
+        }
+      case CK_ToVoid:
+        load(eval(sub), e->getExprLoc());
+        return {};
+      case CK_IntegralCast:
+      case CK_IntegralToBoolean:
+      case CK_IntegralToFloating:
+      case CK_FloatingToIntegral:
+      case CK_FloatingToBoolean:
+      case CK_FloatingCast:
+      case CK_BooleanToSignedIntegral:
+      case CK_PointerToBoolean:
+        rvalue(sub);
+        return {};
+      default:
+        break;
+      }
+      unsupported(e, std::string("this conversion (") + e->getCastKindName() + ")");
+      return {};
+    }
+
+    auto Checker::eval_unary(const UnaryOperator *e) -> Result
+    {
+      if (e->getOpcode() == UO_Deref && isa<CXXThisExpr>(e->getSubExpr()->IgnoreParenImpCasts()))
+        return eval_object(e->getSubExpr(), true);
+      m_unit.need_arithmetic(e);
+      const Expr *sub = e->getSubExpr();
+      const auto loc = e->getExprLoc();
+      switch (e->getOpcode())
+      {
+      case UO_Deref:
+        rvalue(sub);
+        m_unit.error(loc, "raw-pointer", "Strict code may not dereference a raw pointer");
+        return {{}, {}, true, {}, {}, -1, false};
+      case UO_AddrOf:
+        if (sub->getType()->isFunctionType())
+          return eval(sub);
+        return address_of(sub, loc);
+      case UO_PreInc:
+      case UO_PreDec:
+      case UO_PostInc:
+      case UO_PostDec: {
+        if (sub->getType()->isPointerType())
+          m_unit.error(loc, "raw-pointer", "pointer arithmetic is not allowed in Strict");
+        Result r = eval(sub);
+        load(r, loc);
+        assign(r, {}, sub->getType(), loc);
+        return e->isGLValue() ? r : Result{};
+      }
+      case UO_Plus:
+      case UO_Minus:
+      case UO_Not:
+      case UO_LNot:
+        rvalue(sub);
+        return {};
+      default:
+        unsupported(e, "this operator");
+        return {};
+      }
+    }
+
+    auto Checker::eval_binary(const BinaryOperator *e) -> Result
+    {
+      const Expr *lhs = e->getLHS();
+      const Expr *rhs = e->getRHS();
+      const auto loc = e->getExprLoc();
+      m_unit.need_arithmetic(e);
+
+      if (e->getOpcode() == BO_Comma)
+      {
+        load(eval(lhs), loc);
+        return eval(rhs);
+      }
+      if (e->isLogicalOp())
+      {
+        Split way = split(e);
+        m_state = std::move(way.yes);
+        join(m_state, way.no);
+        return {};
+      }
+      if (e->isPtrMemOp())
+      {
+        unsupported(e, "this operator");
+        return {};
+      }
+      if (e->isEqualityOp() && lhs->getType()->isPointerType())
+      {
+        // Comparing addresses, as in `this != &other`, reads neither object.
+        unordered(2, e, [&](size_t i) {
+          const Expr *side = (i == 0 ? lhs : rhs)->IgnoreParenImpCasts();
+          const auto *u = dyn_cast<UnaryOperator>(side);
+          if (isa<CXXThisExpr>(side))
+            return;
+          if (u && u->getOpcode() == UO_AddrOf)
+            alive(eval(u->getSubExpr()).value.outer, loc);
+          else
+            rvalue(i == 0 ? lhs : rhs);
+        });
+        return {};
+      }
+      if ((lhs->getType()->isPointerType() || rhs->getType()->isPointerType()) &&
+          (e->isAdditiveOp() || e->isCompoundAssignmentOp()))
+        m_unit.error(loc, "raw-pointer", "pointer arithmetic is not allowed in Strict");
+      if (e->isAssignmentOp())
+      {
+        // C++17 evaluates the right side first.
+        const Value v = rvalue(rhs);
+        Result to = eval(lhs);
+        if (e->isCompoundAssignmentOp())
+          load(to, loc);
+        assign(to, v, rhs->getType(), loc);
+        to.upgrade.reset();
+        return to;
+      }
+      if (e->isShiftOp())
+      {
+        rvalue(lhs);
+        rvalue(rhs);
+        return {};
+      }
+      unordered(2, e, [&](size_t i) { rvalue(i == 0 ? lhs : rhs); });
+      return {};
+    }
+
+    // An element of an array. Nothing checks the index when the program runs, so it has to be checked here.
+    auto Checker::eval_subscript(const ArraySubscriptExpr *e) -> Result
+    {
+      const auto loc = e->getExprLoc();
+      const auto *decay = dyn_cast<ImplicitCastExpr>(e->getBase()->IgnoreParens());
+      const auto *array = decay && decay->getCastKind() == CK_ArrayToPointerDecay
+                              ? m_ctx.getAsConstantArrayType(decay->getSubExpr()->getType())
+                              : nullptr;
+      if (!array)
+      {
+        rvalue(e->getBase());
+        rvalue(e->getIdx());
+        m_unit.error(loc, "raw-pointer", "Strict code may not dereference a raw pointer");
+        return {{}, {}, true, {}, {}, -1, false};
+      }
+      Expr::EvalResult index;
+      if (!e->getIdx()->EvaluateAsInt(index, m_ctx))
+      {
+        rvalue(e->getIdx());
+        m_unit.error(loc, "bounds",
+                     "nothing checks this index. Use a container, a range-based for or a constant index");
+      }
+      else if (index.Val.getInt().isNegative() ||
+               index.Val.getInt().getExtValue() >= static_cast<int64_t>(array->getZExtSize()))
+        m_unit.error(loc, "bounds", "this index is outside the array");
+      Result r = eval(decay->getSubExpr());
+      const Ids inside = all_of(r.value.slots);
+      r.value.slots.clear();
+      for (const auto &slot : slots_of(e->getType()))
+        r.value.slots[slot] = inside;
+      r.field_slots.clear();
+      r.part = true;
+      return r;
+    }
+
+    // The library reads a char pointer up to its null, and trusts any length given with it. Only a literal, and
+    // what c_str() returns, are known to be right.
+    auto Checker::forbid_strings(ArrayRef<const Expr *> args, SourceLocation loc) -> void
+    {
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        if (!args[i]->getType()->isPointerType() && !args[i]->getType()->isArrayType())
+          continue;
+        const Expr *a = args[i]->IgnoreParenImpCasts();
+        const bool sized =
+            i + 1 < args.size() && !isa<CXXDefaultArgExpr>(args[i + 1]) && args[i + 1]->getType()->isIntegerType();
+        const auto pointer = [&](size_t at) {
+          return at < args.size() && (args[at]->getType()->isPointerType() || args[at]->getType()->isArrayType()) &&
+                 !isa<CXXDefaultArgExpr>(args[at]);
+        };
+        if (pointer(i + 1) || (i > 0 && pointer(i - 1)))
+        {
+          m_unit.error(loc, "raw-pointer", "nothing checks that these two pointers belong to one string");
+          return;
+        }
+        if (sized || !is_terminated(a))
+          m_unit.error(loc, "raw-pointer",
+                       sized ? "nothing checks that the pointer has this many elements"
+                             : "the library would read through this pointer, which may be null or not null-terminated");
+      }
+    }
+
+    // The object of a member access or a method call.
+    auto Checker::eval_object(const Expr *e, bool arrow) -> Result
+    {
+      if (!arrow)
+        return eval(e);
+      const Expr *base = e->IgnoreParenImpCasts();
+      if (isa<CXXThisExpr>(base))
+      {
+        return this_object();
+      }
+      if (const auto *op = dyn_cast<CXXOperatorCallExpr>(base); op && op->getOperator() == OO_Arrow)
+      {
+        // The object, unless the pointer cannot be trusted.
+        Result r = eval(op);
+        if (r.glvalue)
+          return r;
+        m_unit.error(e->getExprLoc(), "raw-pointer",
+                     "this operator-> gives a pointer that may be null, or that could change something const. Every "
+                     "return in it must give the address of something, or be trusted");
+        return {{}, {}, true, {}, {}, -1, false};
+      }
+      else
+        rvalue(e);
+      m_unit.error(e->getExprLoc(), "raw-pointer", "Strict code may not dereference a raw pointer");
+      return {{}, {}, true, {}, {}, -1, false};
+    }
+
+    auto Checker::eval_member(const MemberExpr *e) -> Result
+    {
+      const auto *field = dyn_cast<FieldDecl>(e->getMemberDecl());
+      if (!field)
+      {
+        eval(e->getBase()); // It has no use, but it runs.
+        if (const auto *v = dyn_cast<VarDecl>(e->getMemberDecl()); v && v->getType().isConstQualified())
+        {
+          m_unit.use_global(v, e->getExprLoc());
+          return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false};
+        }
+        if (isa<EnumConstantDecl>(e->getMemberDecl()))
+          return {};
+        unsupported(e, "this member");
+        return {};
+      }
+      return eval_field(eval_object(e->getBase(), e->isArrow()), field, e);
+    }
+
+    auto Checker::eval_field(Result r, const FieldDecl *field, const Expr *at) -> Result
+    {
+      r.value.full = false;
+      if (field->getParent()->isUnion())
+        m_unit.error(at->getExprLoc(), "banned", "nothing checks which member of a union is in use");
+      if (field->isMutable())
+        m_unit.error(at->getExprLoc(), "banned", "a mutable field can change behind a shared borrow");
+      const Shape shape =
+          shape_of(pattern_of(field)->getType(), field->getType(), [](const char *) { return std::string(); });
+      const Slots owner = std::move(r.value.slots);
+      const auto look = [&](const std::set<std::string> &names) {
+        Ids ids;
+        for (const auto &n : names)
+          if (const auto it = owner.find(n); it != owner.end())
+            add(ids, it->second);
+          else if (n != "static")
+            for (const auto &[_, all] : owner) // An unannotated field: assume it may hold any of them.
+              add(ids, all);
+        return ids;
+      };
+      r.value.slots.clear();
+      for (const auto &[s, names] : shape.slots)
+        r.value.slots[s] = look(names);
+
+      r.must_be_static = shape.outer == "static";
+      for (const auto &[_, names] : shape.slots)
+        r.must_be_static |= names.count("static") != 0;
+
+      if (field->getType()->isReferenceType())
+      {
+        // Following a shared reference. What it refers to outlives the object it was found in.
+        load(Result{{r.value.outer, {}}, r.place, true, {}, {}, -1, false}, at->getExprLoc());
+        Result out;
+        out.glvalue = true;
+        out.read_only = true;
+        out.value.outer = look({shape.outer});
+        out.value.slots = std::move(r.value.slots);
+        return out;
+      }
+      const bool direct = r.place && r.place->path.empty();
+      if (r.place)
+        r.place->path.push_back(field);
+      r.field_slots.clear();
+      if (direct && !lifetimes_of(cast<CXXRecordDecl>(field->getParent())).empty())
+        r.field_slots = shape.slots;
+      return r;
+    }
+
+    auto Checker::eval_init_list(const InitListExpr *e) -> Result
+    {
+      if (e->isSyntacticForm() && e->getSemanticForm())
+        e = e->getSemanticForm();
+      const QualType t = e->getType();
+      Result out;
+      for (const auto &s : slots_of(t))
+        out.value.slots[s];
+      if (e->isTransparent() || t->isScalarType())
+        return e->getNumInits() == 1 ? Result{rvalue(e->getInit(0)), {}, false, {}, {}, -1, false} : out;
+
+      const CXXRecordDecl *r = record_of(t);
+      if (t->isArrayType())
+      {
+        // Only the storage behind an initializer_list.
+        for (const Expr *i : e->inits())
+          for (const auto &[_, ids] : rvalue(i).slots)
+            add(out.value.slots[""], ids);
+        return out;
+      }
+      if (r && in_std(r) && is_known(r) && e->getNumInits() == 0)
+        return out;
+      if (!r || r->isUnion() || r->getNumBases() != 0)
+      {
+        unsupported(e, "this initializer");
+        return out;
+      }
+      unsigned i = 0;
+      for (const FieldDecl *f : r->fields())
+      {
+        if (i >= e->getNumInits())
+          break;
+        if (f->isUnnamedBitField()) // It has no initializer.
+          continue;
+        const Expr *init = e->getInit(i++);
+        const Shape shape =
+            shape_of(pattern_of(f)->getType(), f->getType(), [](const char *) { return std::string(); });
+        const auto put = [&](const std::set<std::string> &names, const Ids &ids) {
+          for (const auto &n : names)
+            if (n == "static")
+              only_static(ids, "this field", init->getExprLoc());
+            else if (out.value.slots.count(n))
+              add(out.value.slots[n], ids);
+            else
+              for (auto &[_, slot] : out.value.slots)
+                add(slot, ids);
+        };
+        if (isa<CXXDefaultInitExpr>(init))
+          continue; // Checked with the class.
+        Result v = eval(init);
+        if (f->getType()->isReferenceType())
+          put({shape.outer}, borrow(v, mutable_target(f->getType()), init->getExprLoc()));
+        else
+          v.value = load(v, init->getExprLoc());
+        const Slots fitted = fit(v.value.slots, init->getType(), f->getType());
+        for (const auto &[s, ids] : fitted)
+          put(shape.slots.at(s), ids);
+      }
+      return out;
+    }
+
+    // True when a library type that holds borrows may end up borrowing the argument itself. A view made from a
+    // string borrows the string, and the conversion can happen inside the library, as in pair<int, string_view>.
+    // `at` is the element a pair makes from it, or -1. A copy only borrows what the original does.
+    static auto converts(const Expr *arg, const CXXRecordDecl *r, int at = -1) -> bool
+    {
+      const QualType t = arg->getType().getCanonicalType().getUnqualifiedType();
+      const CXXRecordDecl *from = record_of(t);
+      if (!arg->isGLValue() || std_name(from) == "nullopt_t" || t->isNullPtrType())
+        return false;
+      if (is_view(r))
+        return t->isArrayType() || (from && !is_view(from));
+      const auto elements = elements_of(r);
+      for (size_t i = 0; i < elements.size(); ++i)
+        if ((at < 0 || static_cast<size_t>(at) == i) && elements[i].getUnqualifiedType() == t)
+          return false;
+      if (from && from->getCanonicalDecl() == r->getCanonicalDecl())
+        return false;
+      if (t->isArrayType() || (from && !is_view(from)))
+        return true;
+      // A number, a pointer or a view. A class of this project may borrow the variable that holds it.
+      bool may = false;
+      for (const QualType e : elements)
+        each_held(e, [&](QualType x) { may |= user_class(x) && !slots_of(x).empty(); });
+      return may;
+    }
+
+    // Checks what is handed to the library to make or change a `to`. It follows pointers, and calls constructors,
+    // that the checker does not see.
+    auto Checker::handed(QualType to, ArrayRef<const Expr *> args, SourceLocation loc) -> void
+    {
+      to = to.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+      const CXXRecordDecl *r = record_of(to);
+      if (!r)
+        return;
+      const auto pointer = [&](const Expr *a) {
+        return !isa<CXXDefaultArgExpr>(a) && (a->getType()->isPointerType() || a->getType()->isArrayType()) &&
+               !isa<CXXNullPtrLiteralExpr>(a->IgnoreParenImpCasts());
+      };
+      const auto refuse = [&](const Expr *a, const std::string &why) {
+        m_unit.error(a->getExprLoc(), "raw-pointer", why);
+      };
+
+      // Conversions between library classes happen one element at a time.
+      bool has_string = false;
+      std::vector<QualType> owned;
+      std::vector<QualType> owners;
+      const auto own_deleter = [](QualType x) {
+        const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(record_of(x));
+        return spec && std_name(record_of(spec->getTemplateArgs()[1].getAsType())) != "default_delete";
+      };
+      each_held(to, [&](QualType x) {
+        const std::string n = std_name(record_of(x));
+        has_string |= n == "basic_string" || n == "basic_string_view" || n == "filesystem::path";
+        if (n == "unique_ptr")
+        {
+          owned.push_back(elements_of(record_of(x))[0].getUnqualifiedType());
+          owners.push_back(x.getUnqualifiedType());
+        }
+      });
+      for (const Expr *a : args)
+      {
+        const QualType from = a->getType().getCanonicalType().getUnqualifiedType();
+        if (from == to || !record_of(from))
+          continue;
+        each_held(from, [&](QualType x) {
+          if (x->isPointerType() && (has_string || !owned.empty()))
+            refuse(a, "the library would follow a pointer inside this");
+          if (std_name(record_of(x)) != "unique_ptr")
+            return;
+          const QualType had = elements_of(record_of(x))[0].getUnqualifiedType();
+          for (const QualType now : owners)
+            if (now != x.getUnqualifiedType() && (own_deleter(now) || own_deleter(x)))
+              return m_unit.error(a->getExprLoc(), "banned", "this would be deleted by another deleter");
+          for (const QualType now : owned)
+            if (now != had)
+              if (const CXXRecordDecl *base = record_of(now);
+                  !base || !base->hasDefinition() || !base->getDestructor() || !base->getDestructor()->isVirtual())
+                m_unit.error(a->getExprLoc(), "banned",
+                             "this would be deleted as another type, whose destructor is not virtual");
+        });
+      }
+
+      const std::string name = std_name(r);
+      if (const CXXRecordDecl *user = user_class(to))
+      {
+        for (const CXXConstructorDecl *c : user->ctors())
+          for (const ParmVarDecl *p : c->parameters())
+            if (args.size() == 1 && c->getNumParams() >= 1 && p->getType()->isLValueReferenceType() &&
+                mutable_target(p->getType()) && args[0]->isLValue() && !args[0]->getType().isConstQualified())
+              return unsupported(args[0], "a constructor that may change its argument, called by the library,");
+        for (const Expr *a : args)
+          if (pointer(a) && holds_raw(a->getType()))
+            refuse(a, "the library would hand this pointer to a constructor that nobody checked it for");
+      }
+      else if (name == "basic_string" || name == "basic_string_view" || name == "filesystem::path")
+        forbid_strings(args, loc);
+      else if (!is_modelled(r))
+      {
+        for (const Expr *a : args)
+          if (pointer(a))
+            refuse(a, "the library may follow this pointer");
+      }
+      else if (name == "span")
+      {
+        for (const Expr *a : args)
+          if (pointer(a) && !a->getType()->isArrayType())
+            refuse(a, "nothing checks that the pointer has this many elements");
+      }
+      else if (name == "vector")
+      {
+        for (const Expr *a : args)
+          if (pointer(a) &&
+              a->getType().getCanonicalType().getUnqualifiedType() != elements_of(r)[0].getUnqualifiedType())
+            refuse(a, "the library would read through this pointer, and nothing checks where it ends");
+      }
+      else if (name == "unique_ptr")
+      {
+        for (const Expr *a : args)
+          if (pointer(a))
+            refuse(a, "nothing says who owns this pointer. Use make_unique");
+      }
+      else if (name == "optional" && std_name(args.empty() ? nullptr : record_of(args[0]->getType())) != "optional" &&
+               std_name(args.empty() ? nullptr : record_of(args[0]->getType())) != "nullopt_t")
+        handed(elements_of(r)[0], args, loc);
+      else if (name == "pair" && args.size() == 2)
+        for (size_t i = 0; i < 2; ++i)
+          handed(elements_of(r)[i], args[i], loc);
+    }
+
+    // What a library object made from, or assigned from, `args` goes on to hold.
+    auto Checker::taken_by(const CXXRecordDecl *r, ArrayRef<const Expr *> args, std::vector<Result> &values) -> Ids
+    {
+      const QualType r_type = m_ctx.getCanonicalTagType(r);
+      eval_args(args, values);
+      Ids all;
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        if (isa<CXXDefaultArgExpr>(args[i]))
+          continue;
+        forbid_copy(args[i], values[i].value.slots);
+        if (!slots_of(r_type).empty() &&
+            converts(args[i], r, std_name(r) == "pair" && args.size() == 2 ? static_cast<int>(i) : -1))
+          add(all, borrow(values[i], false, args[i]->getExprLoc()));
+        for (const auto &[_, ids] : load(values[i], args[i]->getExprLoc()).slots)
+          add(all, ids);
+      }
+      return all;
+    }
+
+    auto Checker::eval_construct(const CXXConstructExpr *e) -> Result
+    {
+      const CXXConstructorDecl *ctor = e->getConstructor();
+      const CXXRecordDecl *r = record_of(e->getType());
+      const auto args = ArrayRef<const Expr *>(e->getArgs(), e->getNumArgs());
+      Result out;
+      for (const auto &s : slots_of(e->getType()))
+        out.value.slots[s];
+
+      if (!check_type(e->getType(), e->getExprLoc()))
+        return out;
+
+      if (r && r->isLambda() && args.empty())
+        use_lambda_type(e->getType());
+      if (args.empty() && !e->requiresZeroInitialization() && !ctor->isUserProvided() && leaves_unset(e->getType()))
+        m_unit.error(e->getExprLoc(), "uninitialized",
+                     "this leaves a member without a value. Write {}, or give the member an initial value");
+      if (ctor->isInheritingConstructor() || ctor->getInheritedConstructor())
+      {
+        unsupported(e, "an inherited constructor");
+        return out;
+      }
+
+      // Copying or moving a whole value, when the compiler wrote the constructor or the model covers it.
+      const bool simple = is_known(r) || !ctor->isUserProvided();
+      if (simple && ctor->isCopyOrMoveConstructor() && !args.empty())
+      {
+        Result from = eval(args[0]);
+        if (is_mutable_span(e->getType()) && args[0]->isLValue() && from.place)
+        {
+          out.value.slots[""] = reborrow(from, true, args[0]->getExprLoc());
+          return out;
+        }
+        forbid_copy(args[0], from.value.slots);
+        return {load(std::move(from), args[0]->getExprLoc()), {}, false, {}, {}, -1, false};
+      }
+      if (simple && args.empty())
+        return out;
+
+      if (is_modelled(r))
+      {
+        // A span of a fixed size made from something with another size.
+        if (std_name(r) == "span")
+          if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r);
+              spec && spec->getTemplateArgs()[1].getAsIntegral().getExtValue() != -1)
+            m_unit.need_hardening(ctor, e->getExprLoc());
+        handed(e->getType(), args, e->getExprLoc());
+        if (const bool changes = is_mutable_span(e->getType());
+            std_name(r) == "span" &&
+            (changes || llvm::any_of(args, [](const Expr *a) { return is_mutable_span(a->getType()); })))
+        {
+          // Its elements have to be stored somewhere that the checker knows.
+          const QualType from = args[0]->getType().getNonReferenceType();
+          const CXXRecordDecl *c = record_of(from);
+          const std::string n = std_name(c);
+          if (args.size() != 1 ||
+              !(from->isArrayType() || n == "vector" || n == "array" || n == "basic_string" || is_mutable_span(from)))
+          {
+            unsupported(e, "a span made from this");
+            return out;
+          }
+          Result source = eval(args[0]);
+          if (!source.glvalue)
+          {
+            unsupported(e, "a span made from this");
+            return out;
+          }
+          // What a span leads to outlives a span that is about to go.
+          if (is_mutable_span(from) && !args[0]->isLValue())
+            out.value.slots[""] = all_of(load(source, args[0]->getExprLoc()).slots);
+          else
+            out.value.slots[""] = reborrow(source, changes, args[0]->getExprLoc());
+          return out;
+        }
+        for (const Expr *a : args)
+          if (out.value.slots.empty() && !slots_of(a->getType()).empty() && !a->getType()->isPointerType() &&
+              !a->getType()->isArrayType() && !a->getType()->isNullPtrType() && !is_view(record_of(a->getType())) &&
+              std_name(record_of(a->getType())) != "initializer_list")
+            unsupported(e, "a conversion that forgets the borrows its argument holds");
+        std::vector<Result> values;
+        const Ids all = taken_by(r, args, values);
+        out.value.full = is_unique(e->getType()) && args.size() == 1 && known_full(values[0]);
+        for (auto &[_, ids] : out.value.slots)
+          ids = all;
+        return out;
+      }
+      Result made = eval_call(ctor, nullptr, false, args, e);
+      made.glvalue = false;
+      return made;
+    }
+
+    auto Checker::eval_move(const Expr *arg, SourceLocation loc) -> Result
+    {
+      Result r = eval(arg);
+      if (!r.place && r.glvalue && !r.read_only && !arg->getType().isConstQualified())
+      {
+        // Moving out of what a call returned, as in std::move(result.unwrap()). When that is part of a local
+        // variable, the whole variable counts as moved from.
+        make_mutable(r, loc);
+        std::set<const Root *> owners;
+        bool local = !r.value.outer.empty();
+        for (const int id : r.value.outer)
+          if (id < 0 || !m_loans[id].mut || m_loans[id].place.deref || !m_loans[id].place.root->can_move)
+            local = false;
+          else
+            owners.insert(m_loans[id].place.root);
+        if (local)
+        {
+          load(r, loc);
+          for (const Root *root : owners)
+          {
+            access(Place{root, false, {}}, true, EndedBy::Move, loc);
+            m_state.moved[Place{root, false, {}}] = loc;
+          }
+          Result out;
+          out.glvalue = true;
+          out.value.slots = r.value.slots;
+          for (const Root *root : owners)
+            out.value.outer.insert(lend(Place{root, false, {}}, true, loc));
+          return out;
+        }
+      }
+      // What is borrowed mutably can be moved from, if it gets a new value before the borrow ends. A function that
+      // is called on an object the caller gives up, as in std::move(x).f(), can keep what it takes.
+      const auto *method = dyn_cast<CXXMethodDecl>(m_f);
+      const bool given_up =
+          r.place && r.place->root == m_this && !m_lambda && method && method->getRefQualifier() == RQ_RValue;
+      const bool lent = r.place && r.place->deref && (r.place->root == m_this || !r.place->root->can_move) && !given_up;
+      if (!r.place || (lent && (m_lambda || r.read_only || r.part || r.must_be_static)) ||
+          (r.place->root == m_this && m_lambda))
+      {
+        m_unit.error(loc, "move-from-borrow",
+                     "only a variable, a parameter or a member of one can be moved from. This would leave a "
+                     "hole in something that is owned elsewhere");
+        return r;
+      }
+      const Place place = *r.place;
+      if (r.place->root->type.isConstQualified() || arg->getType().isConstQualified())
+        m_unit.error(loc, "move-const", "'" + describe(place) + "' is const, so this would silently copy it");
+      const bool full = known_full(r);
+      load(r, loc);
+      access(place, true, EndedBy::Move, loc);
+      // A lent object can get its new value one field at a time.
+      const CXXRecordDecl *type = user_class(arg->getType());
+      if (lent && type && !type->isUnion() && type->getNumBases() == 0 && !type->isLambda())
+        for (const FieldDecl *f : type->fields())
+        {
+          Place part = place;
+          part.path.push_back(f);
+          m_state.moved[part] = loc;
+        }
+      else
+        m_state.moved[place] = loc;
+      Result out;
+      out.value.full = full;
+      out.glvalue = true;
+      out.value.slots = r.value.slots;
+      // The storage is still this variable's, so a reference made from the result must not outlive it.
+      out.value.outer = {lend(place, true, loc)};
+      return out;
+    }
+
+    auto Checker::eval_operator(const CXXOperatorCallExpr *e) -> Result
+    {
+      const FunctionDecl *f = e->getDirectCallee();
+      const auto args = ArrayRef<const Expr *>(e->getArgs(), e->getNumArgs());
+      const auto *method = dyn_cast_or_null<CXXMethodDecl>(f);
+      if (!f)
+      {
+        unsupported(e, "this operator");
+        return {};
+      }
+      if (e->getOperator() == OO_Equal && std_name(record_of(args[0]->getType())) == "initializer_list")
+      {
+        unsupported(e, "changing a std::initializer_list");
+        return {};
+      }
+      if (e->getOperator() == OO_Equal && method &&
+          (!method->isUserProvided() ||
+           (is_known(record_of(args[0]->getType())) && same_type(args[0]->getType(), args[1]->getType()))))
+      {
+        // Whole-value assignment. C++17 evaluates the right side first.
+        Result from = eval(args[1]);
+        forbid_copy(args[1], from.value.slots);
+        const Value v = load(from, args[1]->getExprLoc());
+        const Ids source = hold(from, args[1]);
+        Result to = eval(args[0]);
+        alive(source, e->getExprLoc());
+        alive(v, e->getExprLoc());
+        check_overlap(to, args[0], source, args[1]);
+        assign(to, v, args[1]->getType(), e->getExprLoc(), args[0]->getType());
+        to.upgrade.reset();
+        return to;
+      }
+      if (const CXXRecordDecl *r = record_of(args[0]->getType());
+          e->getOperator() == OO_Equal && method && is_modelled(r))
+      {
+        // A library object given a new value of another type, such as a string assigned a literal.
+        handed(args[0]->getType(), args.drop_front(), e->getExprLoc());
+        std::vector<Result> values;
+        Value v{{}, {{"", taken_by(r, args[1], values)}}};
+        v.full = is_unique(args[0]->getType()) && known_full(values[0]);
+        const Ids from = hold(values[0], args[1]);
+        Result to = eval(args[0]);
+        alive(from, e->getExprLoc());
+        alive(v, e->getExprLoc());
+        check_overlap(to, args[0], from, args[1]);
+        assign(to, v, args[1]->getType(), e->getExprLoc(), args[0]->getType());
+        to.upgrade.reset();
+        return to;
+      }
+      if (method && !method->isStatic())
+        return eval_call(f, args[0], false, args.drop_front(), e);
+      return eval_call(f, nullptr, false, args, e);
+    }
+
+    // Arguments run in an order C++ does not specify.
+    auto Checker::eval_args(ArrayRef<const Expr *> exprs, std::vector<Result> &out) -> void
+    {
+      if (exprs.empty())
+        return;
+      unordered(exprs.size(), exprs[0], [&](size_t i) {
+        Result r = eval(exprs[i]);
+        if (!r.glvalue)
+          r.value = load(r, exprs[i]->getExprLoc());
+        out.push_back(std::move(r));
+      });
+    }
+
+    // ---- The standard library model ---------------------------------------------------------------
+
+    enum class Gives
+    {
+      Nothing,  // A plain value.
+      Self,     // A borrow of the object, holding what the object holds.
+      Contents, // What the object holds. For a view, that is a borrow of what it views.
+    };
+
+    struct Model
+    {
+      Gives gives = Gives::Nothing;
+      bool element = false; // Looks something up without changing the object, even when it is not const.
+      bool stores = false;  // Keeps what the arguments hold.
+    };
+
+    auto model_of(const std::string &cls, const std::string &name) -> std::optional<Model>
+    {
+      const Model reads{};
+      const Model stores{Gives::Nothing, false, true};
+      const Model element{Gives::Self, true, false};
+      const Model contents{Gives::Contents, true, false};
+      static const std::map<std::string, std::map<std::string, Model>> models = {
+          {"basic_string",
+           {{"size", reads},
+            {"length", reads},
+            {"empty", reads},
+            {"capacity", reads},
+            {"clear", reads},
+            {"reserve", reads},
+            {"push_back", reads},
+            {"pop_back", reads},
+            {"append", reads},
+            {"assign", reads},
+            {"operator+=", {Gives::Self, false, false}},
+            {"resize", reads},
+            {"starts_with", reads},
+            {"ends_with", reads},
+            {"find", reads},
+            {"compare", reads},
+            {"operator[]", element},
+            {"at", element},
+            {"front", element},
+            {"back", element},
+            {"c_str", element},
+            {"data", element},
+            {"substr", reads},
+            {"operator basic_string_view", element}}},
+          {"basic_string_view",
+           {{"size", reads},
+            {"length", reads},
+            {"empty", reads},
+            {"starts_with", reads},
+            {"ends_with", reads},
+            {"find", reads},
+            {"compare", reads},
+            {"substr", contents},
+            {"operator[]", contents},
+            {"at", contents},
+            {"front", contents},
+            {"back", contents},
+            {"data", contents},
+            {"remove_prefix", reads},
+            {"remove_suffix", reads}}},
+          {"span",
+           {{"size", reads},
+            {"empty", reads},
+            {"subspan", contents},
+            {"first", contents},
+            {"last", contents},
+            {"operator[]", contents},
+            {"front", contents},
+            {"back", contents},
+            {"data", contents}}},
+          {"vector",
+           {{"size", reads},
+            {"empty", reads},
+            {"capacity", reads},
+            {"clear", reads},
+            {"reserve", reads},
+            {"pop_back", reads},
+            {"push_back", stores},
+            {"resize", stores},
+            {"assign", stores},
+            {"operator[]", element},
+            {"at", element},
+            {"front", element},
+            {"back", element},
+            {"data", element}}},
+          {"optional",
+           {{"has_value", reads},
+            {"operator bool", reads},
+            {"reset", reads},
+            {"value", element},
+            {"operator*", element},
+            {"operator->", element},
+            {"value_or", {Gives::Contents, false, false}}}},
+          {"source_location", {{"line", reads}, {"column", reads}, {"file_name", reads}, {"function_name", reads}}},
+          {"unique_ptr", {{"operator bool", reads}, {"reset", reads}, {"operator*", element}, {"operator->", element}}},
+      };
+      const auto c = models.find(cls);
+      if (c == models.end())
+        return std::nullopt;
+      const auto m = c->second.find(name);
+      return m == c->second.end() ? std::nullopt : std::optional(m->second);
+    }
+
+    auto Checker::eval_std(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                           const Expr *at) -> Result
+    {
+      const auto loc = at->getExprLoc();
+      Result out;
+      out.glvalue = at->isGLValue();
+      for (const auto &s : slots_of(at->getType()))
+        out.value.slots[s];
+
+      const auto unknown = [&] { return eval_library(f, object, arrow, args, at); };
+
+      if (const auto *m = dyn_cast<CXXMethodDecl>(f);
+          m && m->isStatic() && std_name(m->getParent()) == "source_location")
+        return out;
+      if (!object)
+      {
+        const auto ordering = [](const Expr *a) {
+          return StringRef(std_name(record_of(a->getType()))).ends_with("_ordering");
+        };
+        if (llvm::any_of(args, ordering))
+        {
+          for (const Expr *a : args)
+            if (ordering(a)) // Anything else is a literal 0.
+              rvalue(a);
+          return out;
+        }
+        // Free functions: comparisons and make_unique.
+        static const std::set<std::string> reads = {"operator==", "operator!=", "operator<",  "operator>",
+                                                    "operator<=", "operator>=", "operator<=>"};
+        const std::string name = f->getNameAsString();
+        const bool makes = name == "make_unique";
+        if ((name == "min" || name == "max") && args.size() == 2 && at->isGLValue())
+        {
+          std::vector<Result> values;
+          eval_args(args, values);
+          for (size_t i = 0; i < 2; ++i)
+          {
+            const Slots slots = values[i].value.slots;
+            add(out.value.outer, borrow(values[i], false, args[i]->getExprLoc()));
+            for (auto &[slot, ids] : out.value.slots)
+              add(ids, all_of(slots));
+          }
+          out.read_only = true;
+          return out;
+        }
+        if (!makes && !reads.count(name))
+          return unknown();
+        for (const Expr *a : args)
+          if (const CXXRecordDecl *r = record_of(a->getType()); reads.count(name) && r && !is_modelled(r))
+            return unknown();
+        if (reads.count(name))
+          for (const Expr *a : args)
+            if (record_of(a->getType()))
+            {
+              forbid_strings(args, loc);
+              break;
+            }
+        if (makes && (!check_type(at->getType(), loc) || !slots_of(at->getType()).empty()))
+        {
+          if (!slots_of(at->getType()).empty())
+            unsupported(at, "make_unique of a type that holds borrows");
+          return out;
+        }
+        if (makes && !args.empty())
+        {
+          const auto *made = cast<ClassTemplateSpecializationDecl>(record_of(at->getType()));
+          const CXXRecordDecl *r = record_of(made->getTemplateArgs()[0].getAsType());
+          if (r && is_modelled(r))
+            handed(made->getTemplateArgs()[0].getAsType(), args, loc);
+          if (r && !is_modelled(r))
+          {
+            unsupported(at, "make_unique calling a constructor with arguments");
+            return out;
+          }
+        }
+        std::vector<Result> values;
+        eval_args(args, values);
+        for (size_t i = 0; i < args.size(); ++i)
+          load(values[i], args[i]->getExprLoc());
+        out.value.full = makes;
+        return out;
+      }
+
+      // Library classes inherit their methods from bases, so go by the type of the object itself.
+      const Expr *written = object->IgnoreParenImpCasts();
+      QualType type = written->getType();
+      if (arrow && type->isPointerType())
+        type = type->getPointeeType();
+      if (const CXXRecordDecl *r = record_of(type); !r || !is_modelled(r))
+        type = object->getType();
+      const CXXRecordDecl *r = record_of(type);
+      const std::string cls = std_name(r);
+      std::string name = f->getNameAsString();
+      if (isa<CXXConversionDecl>(f))
+        name = f->getReturnType()->isBooleanType() ? "operator bool" : "operator basic_string_view";
+      const auto model = model_of(cls, name);
+      if (!check_type(type, loc))
+        return out;
+      if (!model)
+        return unknown();
+
+      if (cls == "basic_string" || cls == "basic_string_view")
+        forbid_strings(args, loc);
+      if (cls == "vector")
+        handed(type, args, loc);
+      if (cls == "optional" && name == "value_or")
+        handed(elements_of(r)[0], args, loc);
+      if (cls == "unique_ptr" && name == "reset" && !args.empty() && !isa<CXXDefaultArgExpr>(args[0]) &&
+          !isa<CXXNullPtrLiteralExpr>(args[0]->IgnoreParenImpCasts()))
+        m_unit.error(loc, "raw-pointer", "nothing says who owns this pointer. Assign a unique_ptr instead");
+
+      const auto *method = cast<CXXMethodDecl>(f);
+      std::vector<Result> values;
+      Result self;
+      std::vector<const Expr *> all = {object};
+      all.insert(all.end(), args.begin(), args.end());
+      unordered(all.size(), at, [&](size_t i) {
+        Result v = i == 0 ? eval_object(object, arrow) : eval(all[i]);
+        if (!v.glvalue)
+          v.value = load(v, all[i]->getExprLoc());
+        if (i == 0)
+          self = std::move(v);
+        else
+          values.push_back(std::move(v));
+      });
+
+      if (has_precondition(cls, name))
+        m_unit.need_hardening(f, loc);
+      if (cls == "unique_ptr" && (name == "operator*" || name == "operator->") && !known_full(self))
+      {
+        m_unit.error(
+            loc, "maybe-empty",
+            self.place ? "'" + describe(*self.place) +
+                             "' may be empty, and the library may not notice. Check it first, as in if (p)"
+                       : std::string("this unique_ptr may be empty, and the library may not notice. Give it a name, as "
+                                     "in const auto &p = ..., and check that first"));
+        if (self.place)
+          m_state.full.insert(*self.place); // Once is enough.
+      }
+
+      const int outer_call = m_call;
+      m_call = m_calls++;
+      std::vector<Value> held;
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        // Everything in the model takes its arguments by value or by const reference.
+        if (model->stores)
+          forbid_copy(args[i], values[i].value.slots);
+        Value v;
+        if (values[i].glvalue)
+          v.outer = borrow(values[i], false, args[i]->getExprLoc());
+        v.slots = values[i].value.slots;
+        held.push_back(std::move(v));
+      }
+
+      // A span lets its elements be changed even when it is const itself.
+      const bool wide = is_mutable_span(type);
+      const bool part = wide && !out.glvalue && is_mutable_span(at->getType());
+      const bool lookup = model->element || (wide && !part && model->gives == Gives::Contents);
+      const bool changes = part || (!method->isConst() && !model->element);
+      out.must_be_static = self.must_be_static;
+      Value me;
+      me.slots = self.value.slots;
+      std::optional<Place> upgrade = self.upgrade;
+      int upgrade_loan = self.upgrade_loan;
+      const std::optional<Place> place = self.place;
+      me.outer = borrow(self, changes, loc, wide);
+      if (wide)
+        add(me.outer, all_of(me.slots));
+      if (place && lookup)
+      {
+        upgrade = place;
+        upgrade_loan = static_cast<int>(m_loans.size()) - 1;
+      }
+      for (const auto &v : held)
+        alive(v, loc);
+      alive(me, loc);
+      m_call = outer_call;
+
+      if (model->stores)
+      {
+        Ids ids;
+        for (const auto &v : held)
+          add(ids, all_of(v.slots));
+        Slots s;
+        for (const auto &n : slots_of(type))
+          s[n] = ids;
+        if (self.place)
+          store(self.place->root, s, type);
+        else
+          store_through(self.value.outer, s, type, nullptr);
+        for (const auto &n : slots_of(type))
+          add(me.slots[n], ids);
+      }
+
+      const Ids inside = all_of(me.slots);
+      if (part)
+      {
+        mark_mutable(me.outer);
+        out.value.slots[""] = me.outer;
+        return out;
+      }
+      switch (wide && lookup ? Gives::Self : model->gives)
+      {
+      case Gives::Nothing:
+        break;
+      case Gives::Self:
+        if (out.glvalue || name == "operator->")
+        {
+          out.glvalue = true;
+          out.value.outer = me.outer;
+          QualType what = name == "operator->" ? f->getReturnType()->getPointeeType() : at->getType();
+          out.value.slots.clear();
+          for (const auto &s : slots_of(what))
+            out.value.slots[s] = inside;
+          if (changes)
+            break;
+          out.upgrade = upgrade;
+          out.upgrade_loan = upgrade_loan;
+          out.read_only = !wide && (self.read_only || type.isConstQualified());
+        }
+        else
+          for (auto &[_, ids] : out.value.slots)
+          {
+            ids = me.outer;
+            add(ids, inside);
+          }
+        break;
+      case Gives::Contents:
+        if (out.glvalue)
+        {
+          out.value.outer = inside;
+          out.read_only = true;
+        }
+        for (auto &[_, ids] : out.value.slots)
+        {
+          ids = inside;
+          for (size_t i = 0; i < held.size(); ++i)
+          {
+            add(ids, all_of(held[i].slots));
+            if (converts(args[i], r))
+              add(ids, held[i].outer);
+          }
+        }
+        break;
+      }
+      return out;
+    }
+
+    // ---- Calls ------------------------------------------------------------------------------------
+
+    // Why a library function outside the model cannot be used by assuming the worst about it. Empty if it can.
+    auto Checker::hidden_rule(const FunctionDecl *f, const Expr *object, ArrayRef<const Expr *> args, const Expr *at)
+        -> std::string
+    {
+      const std::string name = f->getNameAsString();
+      const std::string full = f->getQualifiedNameAsString();
+      const auto *method = dyn_cast<CXXMethodDecl>(f);
+      const bool is_ctor = isa<CXXConstructorDecl>(f);
+      const QualType given = is_ctor ? at->getType() : f->getReturnType();
+      const CXXRecordDecl *self = object ? record_of(object->IgnoreParenImpCasts()->getType()) : nullptr;
+      if (object && (!self || !in_std(self)))
+        self = record_of(object->getType());
+
+      static const std::set<std::string> rules = {"unreachable",   "assume_aligned",
+                                                  "clamp",         "bit_ceil",
+                                                  "gcd",           "lcm",
+                                                  "saturate_div",  "div_sat",
+                                                  "div",           "ldiv",
+                                                  "lldiv",         "imaxdiv",
+                                                  "abs",           "launder",
+                                                  "apply",         "invoke",
+                                                  "invoke_r",      "visit",
+                                                  "get_if",        "lock",
+                                                  "try_lock",      "call_once",
+                                                  "is_sorted",     "accumulate",
+                                                  "advance",       "construct_at",
+                                                  "set_terminate", "set_new_handler",
+                                                  "setlocale",     "global",
+                                                  "release",       "swap_ranges"};
+      // Only an array is known to check these in a hardened library.
+      static const std::set<std::string> elements = {"operator[]", "front",     "back",      "pop_front",
+                                                     "pop_back",   "operator*", "operator->"};
+      const StringRef n = name;
+      if (rules.count(name) || n.starts_with("emplace") || n.starts_with("destroy") ||
+          n.starts_with("uninitialized_") || n.starts_with("start_lifetime") || n.ends_with("_for_overwrite") ||
+          StringRef(full).contains("::ranges::") || f->isVariadic())
+        return "it has rules its type does not show";
+      if (object && std_name(self) != "array" && elements.count(name))
+        return "nothing is known to check that there is such an element";
+      if (is_ctor && cast<CXXConstructorDecl>(f)->isInheritingConstructor())
+        return "it is an inherited constructor";
+
+      if (name == "bit_cast")
+        for (const QualType t : {given, args[0]->getType()})
+          if (const QualType c = t.getCanonicalType(); !c->isArithmeticType() || c->isBooleanType())
+            return "only numbers can be reinterpreted";
+
+      // The order of an atomic operation. Some are not allowed, and nothing checks that.
+      std::vector<std::string> orders;
+      for (size_t i = 0; i < args.size(); ++i)
+        if (const auto *e = args[i]->getType()->getAsCanonical<EnumType>();
+            e && e->getDecl()->getNameAsString() == "memory_order")
+        {
+          Expr::EvalResult v;
+          if (args[i]->isValueDependent() || !args[i]->EvaluateAsInt(v, m_ctx))
+            return "the memory order is not a constant";
+          orders.push_back(std::to_string(v.Val.getInt().getExtValue())); // relaxed, consume, acquire, release, ...
+        }
+      const auto bad_order = [&](const std::set<std::string> &bad) {
+        return !orders.empty() && bad.count(orders.back()) != 0;
+      };
+      const bool swaps = n.starts_with("compare_exchange");
+      if (((name == "load" || name == "wait" || name == "test" || (swaps && orders.size() > 1)) &&
+           bad_order({"3", "4"})) ||
+          ((name == "store" || name == "clear") && bad_order({"1", "2", "4"})))
+        return "this memory order is not allowed here";
+
+      if (is_mutable_span(given) || (object && is_mutable_span(object->IgnoreParenImpCasts()->getType())) ||
+          llvm::any_of(args, [](const Expr *a) { return is_mutable_span(a->getType()); }))
+        return "it uses a span that can change something";
+      if (given->isRValueReferenceType())
+        return "it returns an rvalue reference";
+      if (given->isPointerType() && given->getPointeeType()->isFunctionType())
+        return "it returns a function";
+      bool changes = method && object && !method->isConst();
+      for (const ParmVarDecl *p : f->parameters())
+        changes |= mutable_target(p->getType());
+      if (!is_ctor && !changes && (mutable_target(given) || (holds_raw(given) && !slots_of(given).empty())))
+        return "it gives a way to change something that was only lent for reading";
+
+      // What the library would build or convert, by code that nobody has looked at.
+      static const std::set<std::string> converts_nothing = {"get",       "swap",       "size",      "empty",
+                                                             "to_string", "operator()", "operator[]"};
+      std::vector<QualType> made = {given.getNonReferenceType().getCanonicalType().getUnqualifiedType()};
+      if (object)
+        made.push_back(object->getType()->isPointerType() ? object->getType()->getPointeeType() : object->getType());
+      for (size_t i = 0; i < args.size() && i < f->getNumParams(); ++i)
+        if (mutable_target(f->getParamDecl(i)->getType()) && args[i]->isLValue())
+          made.push_back(args[i]->getType().getCanonicalType().getUnqualifiedType());
+      std::vector<QualType> parts;
+      bool risky = false;
+      bool strings = false;
+      for (const QualType m : made)
+      {
+        parts.push_back(m);
+        if (record_of(m) && in_std(record_of(m)))
+          for (const QualType e : elements_of(record_of(m)))
+            parts.push_back(e);
+        each_held(m, [&](QualType x) {
+          risky |= user_class(x) != nullptr || is_unique(x);
+          const std::string c = std_name(record_of(x));
+          strings |= c == "basic_string" || c == "basic_string_view" || c == "filesystem::path";
+        });
+      }
+      const bool compares = f->isOverloadedOperator() && (n.starts_with("operator<") || n.starts_with("operator>") ||
+                                                          n == "operator==" || n == "operator!=");
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        const Expr *a = args[i];
+        if (isa<CXXDefaultArgExpr>(a))
+          continue;
+        const QualType t = a->getType().getCanonicalType().getUnqualifiedType();
+        const Expr *plain = a->IgnoreParenImpCasts();
+        const auto *call = dyn_cast<CXXMemberCallExpr>(plain);
+        const bool literal =
+            isa<StringLiteral>(plain) || (call && call->getMethodDecl() && in_std(call->getMethodDecl()) &&
+                                          call->getMethodDecl()->getNameAsString() == "c_str");
+        if (t->isPointerType() || t->isArrayType())
+        {
+          if (!literal)
+            return "it takes a pointer";
+          if (i + 1 < args.size() && !isa<CXXDefaultArgExpr>(args[i + 1]) && args[i + 1]->getType()->isIntegerType())
+            return "nothing checks that the pointer has this many elements";
+          if (!strings)
+            return "it takes a pointer";
+          continue;
+        }
+        if (t->isNullPtrType() && (strings || !risky))
+          return "it takes a null pointer";
+        if (t->isNullPtrType())
+          continue; // An empty unique_ptr.
+        const CXXRecordDecl *r = record_of(t);
+        if (r && !in_std(r) && (r->isLambda() || llvm::any_of(r->methods(), [](const CXXMethodDecl *m) {
+                                  return m->getOverloadedOperator() == OO_Call;
+                                })))
+          return "it would call something that it is given";
+        bool users = false;
+        bool pointers = false;
+        each_held(t, [&](QualType x) {
+          users |= user_class(x) != nullptr;
+          pointers |= x->isPointerType();
+        });
+        if (compares && users)
+          return "it would compare objects of this project's classes";
+        const bool same = llvm::any_of(parts, [&](QualType x) { return m_ctx.hasSameUnqualifiedType(x, t); });
+        if (!same && !converts_nothing.count(name) && (risky || users || (strings && pointers)))
+          return "it would convert what it is given";
+      }
+      return {};
+    }
+
+    // A library function outside the model. Its body is trusted, like all of the library. What it does with
+    // borrows is not known, so assume the worst that its type allows: the result borrows from every argument, and
+    // whatever it can change may have changed, and may go on to hold what the other arguments hold.
+    auto Checker::eval_library(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                               const Expr *at) -> Result
+    {
+      const auto loc = at->getExprLoc();
+      const bool is_ctor = isa<CXXConstructorDecl>(f);
+      Result out;
+      out.glvalue = at->isGLValue();
+      for (const auto &s : slots_of(at->getType()))
+        out.value.slots[s];
+      if (const std::string why = hidden_rule(f, object, args, at); !why.empty())
+      {
+        m_unit.error(loc, "unknown-library",
+                     "'" + f->getQualifiedNameAsString() +
+                         "' is not in the validator's model of the standard library, and " + why +
+                         ". Call it from a trusted block");
+        return out;
+      }
+      m_unit.need_library_arithmetic(f, loc);
+      if (!at->getType()->isVoidType() && !check_type(at->getType(), loc))
+        return out;
+
+      std::vector<const Expr *> all;
+      if (object)
+        all.push_back(object);
+      for (const Expr *a : args)
+        all.push_back(a);
+      for (const Expr *a : all)
+        if (!isa<StringLiteral>(a->IgnoreParenImpCasts()) && !isa<CXXDefaultArgExpr>(a) &&
+            !check_type(a->getType(), loc))
+          return out;
+      std::vector<Result> values;
+      if (!all.empty())
+        unordered(all.size(), at, [&](size_t i) {
+          Result v;
+          if (!isa<CXXDefaultArgExpr>(all[i]))
+            v = object && i == 0 ? eval_object(object, arrow) : eval(all[i]);
+          if (!v.glvalue)
+            v.value = load(v, all[i]->getExprLoc());
+          values.push_back(std::move(v));
+        });
+
+      const size_t shift = object ? 1 : 0;
+      const auto *method = dyn_cast<CXXMethodDecl>(f);
+      const auto by_ref = [&](size_t i) {
+        return (object && i == 0) ||
+               (i - shift < f->getNumParams() && f->getParamDecl(i - shift)->getType()->isReferenceType());
+      };
+      // Looks something up without changing the object, even when it is not const.
+      static const std::set<std::string> elements = {"operator[]", "front", "back"};
+      const bool in_array = object && std_name(record_of(object->IgnoreParenImpCasts()->getType())) == "array";
+      const bool element = out.glvalue && ((in_array && elements.count(f->getNameAsString())) ||
+                                           (!object && f->getNameAsString() == "get"));
+      const auto changes = [&](size_t i) {
+        if (element)
+          return false;
+        return object && i == 0
+                   ? !method->isConst()
+                   : i - shift < f->getNumParams() && mutable_target(f->getParamDecl(i - shift)->getType());
+      };
+      if (in_array && element)
+        m_unit.need_hardening(f, loc);
+
+      std::optional<Place> upgrade;
+      int upgrade_loan = -1;
+      const int outer_call = m_call;
+      m_call = m_calls++;
+      std::vector<Value> held;
+      bool plain = !out.glvalue && out.value.slots.empty();
+      for (size_t i = 0; i < all.size(); ++i)
+      {
+        Value v;
+        if (!isa<CXXDefaultArgExpr>(all[i]))
+        {
+          forbid_copy(all[i], values[i].value.slots);
+          if (by_ref(i) && values[i].glvalue)
+          {
+            if (element && i == 0)
+            {
+              upgrade = values[i].upgrade;
+              upgrade_loan = values[i].upgrade_loan;
+            }
+            v.outer = borrow(values[i], changes(i), all[i]->getExprLoc());
+            if (element && i == 0 && values[i].place)
+            {
+              upgrade = values[i].place;
+              upgrade_loan = static_cast<int>(m_loans.size()) - 1;
+            }
+            plain &= !changes(i) && !record_of(all[i]->getType());
+          }
+          out.must_be_static |= values[i].must_be_static;
+        }
+        v.slots = values[i].value.slots;
+        plain &= v.slots.empty() && !record_of(all[i]->getType());
+        held.push_back(std::move(v));
+      }
+      for (const auto &v : held)
+        alive(v, loc);
+      m_call = outer_call;
+
+      const auto taken = [&](size_t i, QualType into) {
+        Ids ids = all_of(held[i].slots);
+        if (const CXXRecordDecl *r = record_of(into); r ? converts(all[i], r) : !slots_of(into).empty())
+          add(ids, held[i].outer);
+        return ids;
+      };
+      for (size_t i = 0; i < all.size(); ++i)
+      {
+        QualType t = all[i]->getType().getNonReferenceType();
+        if (object && i == 0 && t->isPointerType())
+          t = t->getPointeeType();
+        const auto slots = slots_of(t);
+        if (!changes(i) || slots.empty() || isa<CXXDefaultArgExpr>(all[i]))
+          continue;
+        Ids ids = all_of(held[i].slots);
+        for (size_t k = 0; k < all.size(); ++k)
+          if (k != i)
+            add(ids, taken(k, t));
+        Slots kept;
+        for (const auto &n : slots)
+          kept[n] = ids;
+        if (!values[i].place)
+          store_through(values[i].value.outer, kept, t, nullptr);
+        else if (values[i].field_slots.empty())
+          store(values[i].place->root, kept, t);
+        else
+          store_field(values[i].place->root, values[i].field_slots, kept);
+        held[i].slots = kept;
+      }
+
+      Ids everything;
+      for (size_t i = 0; i < all.size(); ++i)
+      {
+        add(everything, is_ctor ? taken(i, at->getType()) : all_of(held[i].slots));
+        if (!is_ctor)
+          add(everything, held[i].outer);
+      }
+      if (out.glvalue)
+      {
+        out.value.outer = everything;
+        out.read_only = at->getType().isConstQualified();
+        if (element)
+        {
+          out.upgrade = upgrade;
+          out.upgrade_loan = upgrade_loan;
+          out.read_only |= values[0].read_only;
+        }
+      }
+      for (auto &[_, ids] : out.value.slots)
+        ids = element ? all_of(held[0].slots) : everything;
+      m_unit.results.library[f->getQualifiedNameAsString()] |= !plain;
+      return out;
+    }
+
+    auto Checker::eval_call(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                            const Expr *at) -> Result
+    {
+      const auto loc = at->getExprLoc();
+      const Profile profile = m_unit.profile_of(f);
+      const std::string name = f->getQualifiedNameAsString();
+
+      if (isa<CXXDestructorDecl>(f))
+      {
+        unsupported(at, "calling a destructor by hand");
+        return {};
+      }
+      check_caller(m_unit, f, args, loc);
+      if (const auto *m = dyn_cast<CXXMethodDecl>(f); m && m->getParent()->isLambda())
+        return call_lambda(m, object, arrow, args, at);
+      if (spec_kind(at) != Spec::None)
+      {
+        m_unit.error(loc, "spec", "specifications go at the top of the function, before any other statement");
+        return {};
+      }
+      if (profile == Profile::System && in_std(f))
+        return eval_std(f, object, arrow, args, at);
+
+      Result out;
+      out.glvalue = at->isGLValue();
+      for (const auto &s : slots_of(at->getType()))
+        out.value.slots[s];
+
+      static const std::set<std::string> harmless = {"__builtin_expect",
+                                                     "__builtin_expect_with_probability",
+                                                     "__builtin_is_constant_evaluated",
+                                                     "__builtin_trap",
+                                                     "__builtin_debugtrap",
+                                                     "__builtin_popcount",
+                                                     "__builtin_popcountll",
+                                                     "__builtin_popcountg",
+                                                     "__builtin_bswap16",
+                                                     "__builtin_bswap32",
+                                                     "__builtin_bswap64",
+                                                     "__builtin_add_overflow",
+                                                     "__builtin_sub_overflow",
+                                                     "__builtin_mul_overflow",
+                                                     "__builtin_FILE",
+                                                     "__builtin_LINE",
+                                                     "__builtin_FUNCTION",
+                                                     "__builtin_COLUMN",
+                                                     "__builtin_isnan",
+                                                     "__builtin_isinf",
+                                                     "__builtin_isfinite",
+                                                     "__builtin_signbit",
+                                                     "abort"};
+      if (f->getBuiltinID() != 0 && harmless.count(f->getNameAsString()))
+      {
+        for (const Expr *a : args)
+          rvalue(a);
+        return out;
+      }
+
+      const FunctionDecl *def = nullptr;
+      f->isDefined(def);
+      const Profile def_profile = def ? m_unit.profile_of(def) : profile;
+      if (!relied_on(f))
+      {
+        const bool foreign = !def && (f->isExternC() || f->getBuiltinID() != 0);
+        const Profile p = foreign                                                     ? Profile::System
+                          : profile == Profile::Strict || profile == Profile::Trusted ? def_profile
+                                                                                      : profile;
+        m_unit.error(loc, "unchecked-call",
+                     "'" + name + "' is " +
+                         (p == Profile::System ? std::string("a system function")
+                                               : "in a " + std::string(profile_name(p)) + " file") +
+                         ", so Strict cannot rely on it. Call it from a trusted block");
+        return out;
+      }
+      const auto *method = dyn_cast<CXXMethodDecl>(f);
+      if (f->isVariadic())
+      {
+        unsupported(at, "a call with variable arguments");
+        return out;
+      }
+      if (trusted_reason(f) || profile == Profile::Trusted || def_profile == Profile::Trusted)
+        for (size_t i = 0; i < args.size() && i < f->getNumParams(); ++i)
+          if (holds_raw(f->getParamDecl(i)->getType()) && !isa<CXXNullPtrLiteralExpr>(args[i]->IgnoreParenImpCasts()))
+            m_unit.error(args[i]->getExprLoc(), "raw-pointer",
+                         "'" + name +
+                             "' is trusted code that could write through this pointer. Call it from a trusted "
+                             "block");
+
+      Signature sig = signature_of(pattern_of(f), f);
+      if (!sig.problem.empty())
+      {
+        m_unit.error(loc, "missing-lifetime", "'" + name + "' cannot be called from Strict: " + sig.problem,
+                     {m_unit.note(f->getLocation(), "it is declared here")});
+        return out;
+      }
+      if (sig.implied_static && (trusted_reason(f) || profile == Profile::Trusted || def_profile == Profile::Trusted))
+      {
+        m_unit.error(loc, "missing-lifetime",
+                     "'" + name +
+                         "' is trusted code that does not say where its result comes from. Write AU_IN(static) "
+                         "if it is valid for the whole program",
+                     {m_unit.note(f->getLocation(), "it is declared here")});
+        return out;
+      }
+      if (f->getReturnType()->isRValueReferenceType())
+      {
+        unsupported(at, "a function that returns an rvalue reference");
+        return out;
+      }
+
+      check_threads(m_unit, f, args, loc);
+
+      std::vector<QualType> types;
+      for (const ParmVarDecl *p : f->parameters())
+        types.push_back(p->getType());
+      QualType result = isa<CXXConstructorDecl>(f) ? QualType() : f->getReturnType();
+      if (const auto *op = dyn_cast<CXXOperatorCallExpr>(at); op && op->getOperator() == OO_Arrow && follows(f))
+      {
+        // In `x->m`, nobody sees the pointer. So this is a reference to what it points to.
+        const auto as_reference = [&](QualType t) {
+          return m_ctx.getLValueReferenceType(t->getAs<PointerType>()->getPointeeType());
+        };
+        result = as_reference(f->getReturnType());
+        sig.result = shape_of(as_reference(pattern_of(f)->getReturnType()), result,
+                              [](const char *) { return std::string("self"); });
+        out = {};
+        out.glvalue = true;
+        for (const auto &s : slots_of(result))
+          out.value.slots[s];
+      }
+      return pass(sig, types, result, method, object, arrow, args, at, std::move(out));
+    }
+
+    // Hands the arguments to a function that does with them what its signature says. `result` is null for a
+    // constructor.
+    auto Checker::pass(const Signature &sig, const std::vector<QualType> &types, QualType result,
+                       const CXXMethodDecl *method, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                       const Expr *at, Result out) -> Result
+    {
+      const auto loc = at->getExprLoc();
+      const bool has_self = object != nullptr;
+      std::vector<const Expr *> all;
+      if (has_self)
+        all.push_back(object);
+      all.insert(all.end(), args.begin(), args.end());
+      std::vector<Result> values;
+      if (!all.empty())
+        unordered(all.size(), at, [&](size_t i) {
+          Result v = has_self && i == 0 ? eval_object(object, arrow) : eval(all[i]);
+          if (!v.glvalue)
+            v.value = load(v, all[i]->getExprLoc());
+          values.push_back(std::move(v));
+        });
+
+      // The arguments are ready. Now make the borrows, all at once, and see that they can coexist.
+      const int outer_call = m_call;
+      m_call = m_calls++;
+      std::map<std::string, Ids> env;
+      std::vector<Value> held;
+      const auto bind = [&](Result &r, const Shape &shape, QualType type, QualType from, bool mut, bool by_ref,
+                            SourceLocation where) {
+        Value v;
+        if (by_ref)
+        {
+          v.outer = borrow(r, mut, where);
+          add(env[shape.outer], v.outer);
+        }
+        v.slots = fit(r.value.slots, from, type);
+        for (const auto &[s, names] : shape.slots)
+          for (const auto &n : names)
+            add(env[n], v.slots[s]);
+        held.push_back(std::move(v));
+      };
+
+      const size_t shift = has_self ? 1 : 0;
+      if (has_self)
+        bind(values[0], sig.self, method->getFunctionObjectParameterType(),
+             object->getType()->isPointerType() ? object->getType()->getPointeeType() : object->getType(),
+             !method->isConst(), true, object->getExprLoc());
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        const QualType t = types[i];
+        if (t->isReferenceType() && t->getPointeeType()->isFunctionType())
+          continue; // Checked where it was named, and never gone.
+        if (t->isReferenceType() && !values[i + shift].glvalue)
+        {
+          unsupported(args[i], "this argument");
+          continue;
+        }
+        bind(values[i + shift], sig.params[i], t, args[i]->getType(), mutable_target(t), t->isReferenceType(),
+             args[i]->getExprLoc());
+      }
+      for (const auto &v : held)
+        alive(v, loc);
+      m_call = outer_call;
+
+      if (const auto it = env.find("static"); it != env.end())
+        only_static(it->second, "an argument here", loc);
+
+      // A mutable reference lets the callee replace what the argument holds, with anything of the same lifetime.
+      const auto write_back = [&](Result &r, const Shape &shape, QualType type) {
+        Slots s;
+        for (const auto &[slot, names] : shape.slots)
+          for (const auto &n : names)
+            add(s[slot], env[n]);
+        if (s.empty())
+          return;
+        if (!r.place)
+          store_through(r.value.outer, s, type, nullptr);
+        else if (r.field_slots.empty())
+          store(r.place->root, s, type);
+        else
+          store_field(r.place->root, r.field_slots, s);
+      };
+      // The callee may call any lambda it was given, with anything else it was given.
+      Ids lambdas;
+      Ids everything;
+      for (const auto &v : held)
+      {
+        add(lambdas, v.outer);
+        add(lambdas, all_of(v.slots));
+      }
+      for (const auto &[_, ids] : env)
+        add(everything, ids);
+      flow(lambdas, everything, true);
+
+      if (has_self && !method->isConst())
+        write_back(values[0], sig.self, method->getFunctionObjectParameterType());
+      for (size_t i = 0; i < args.size(); ++i)
+        if (mutable_target(types[i])) // Also after a move: the destructor still runs.
+          write_back(values[i + shift], sig.params[i], types[i]);
+
+      if (result.isNull())
+      {
+        for (auto &[s, ids] : out.value.slots)
+          ids = env[s];
+        return out;
+      }
+      if (!sig.result.outer.empty())
+        out.value.outer = env[sig.result.outer];
+      for (const auto &[s, names] : sig.result.slots)
+        for (const auto &n : names)
+          add(out.value.slots[s], env[n]);
+      if (is_mutable_span(result))
+        mark_mutable(all_of(out.value.slots));
+      returns_lambda(result, out);
+      return out;
+    }
+
+    // A function that is named without being called. Whoever calls it only sees its type, so that has to say as
+    // much as the declaration does.
+    auto Checker::eval_function(const FunctionDecl *f, const Expr *at) -> Result
+    {
+      const auto loc = at->getExprLoc();
+      const std::string name = "'" + f->getQualifiedNameAsString() + "'";
+      Result out;
+      out.value.full = true;
+      if (!check_caller(m_unit, f, {}, loc))
+        return out;
+      const auto *type = f->getType()->getAs<FunctionProtoType>();
+      const auto *method = dyn_cast<CXXMethodDecl>(f);
+      if (!type || type->isVariadic() || (method && !method->isStatic()))
+      {
+        unsupported(at, "a pointer to this function");
+        return out;
+      }
+      const FunctionDecl *def = nullptr;
+      f->isDefined(def);
+      if (in_std(f) || m_unit.profile_of(f) == Profile::System || !relied_on(f))
+      {
+        m_unit.error(loc, "unchecked-call",
+                     name + " is not in a Strict or Trusted file, so Strict cannot rely on what calls it through a "
+                            "pointer");
+        return out;
+      }
+      const Signature sig = signature_of(pattern_of(f), f);
+      if (!sig.problem.empty() || sig.text() != signature_of(type).text())
+        m_unit.error(loc, "annotation-mismatch",
+                     name + (sig.needs.empty()
+                                 ? " has lifetimes that the type of a function pointer cannot say"
+                                 : " needs more of what it gets than the type of a function pointer can say"),
+                     {m_unit.note(f->getLocation(), "it is declared here")});
+      if (trusted_reason(f) || m_unit.profile_of(def ? def : f) == Profile::Trusted)
+      {
+        if (sig.implied_static)
+          m_unit.error(loc, "missing-lifetime",
+                       name + " is trusted code that does not say where its result comes from");
+        for (const ParmVarDecl *p : f->parameters())
+          if (holds_raw(p->getType()))
+          {
+            m_unit.error(loc, "raw-pointer",
+                         name + " is trusted code that could write through a pointer, and calls through a function "
+                                "pointer do not show that");
+            break;
+          }
+      }
+      return out;
+    }
+
+    auto Checker::call_pointer(const CallExpr *e) -> Result
+    {
+      const auto loc = e->getExprLoc();
+      const Expr *callee = e->getCallee()->IgnoreParenImpCasts();
+      if (const auto *u = dyn_cast<UnaryOperator>(callee); u && u->getOpcode() == UO_Deref)
+      {
+        m_visited.insert(u);
+        callee = u->getSubExpr()->IgnoreParenImpCasts(); // (*f)() is f().
+      }
+      Result out;
+      out.glvalue = e->isGLValue();
+      for (const auto &s : slots_of(e->getType()))
+        out.value.slots[s];
+      const auto *type = is_function_pointer(callee->getType())
+                             ? callee->getType()->getPointeeType()->getAs<FunctionProtoType>()
+                             : nullptr;
+      if (!type || type->isVariadic() || type->getReturnType()->isRValueReferenceType())
+      {
+        unsupported(e, "this kind of call");
+        return out;
+      }
+      Result target = eval(callee);
+      const bool full = known_full(target);
+      load(target, loc);
+      if (!full)
+      {
+        m_unit.error(loc, "maybe-empty",
+                     target.place ? "'" + describe(*target.place) + "' may be null. Check it first, as in if (f)"
+                                  : std::string("this function pointer may be null. Give it a name, as in const auto f "
+                                                "= ..., and check that first"));
+        if (target.place)
+          m_state.full.insert(*target.place); // Once is enough.
+      }
+      const Signature sig = signature_of(type);
+      if (!sig.problem.empty())
+      {
+        m_unit.error(loc, "missing-lifetime", "this cannot be called from Strict: " + sig.problem);
+        return out;
+      }
+      std::vector<QualType> types(type->param_type_begin(), type->param_type_end());
+      for (const QualType t : types)
+        if (!check_type(t, loc))
+          return out;
+      if (!type->getReturnType()->isVoidType() && !check_type(type->getReturnType(), loc))
+        return out;
+      return pass(sig, types, type->getReturnType(), nullptr, nullptr, false,
+                  ArrayRef<const Expr *>(e->getArgs(), e->getNumArgs()), e, std::move(out));
+    }
+
+    // ---- Lambdas ----------------------------------------------------------------------------------
+
+    // The body is checked where the lambda is made. What it does with its captures decides how they are borrowed.
+    auto Checker::eval_lambda(const LambdaExpr *e) -> Result
+    {
+      const auto loc = e->getBeginLoc();
+      std::set<const VarDecl *> written;
+      bool self_written = false;
+      const auto check = [&](const CXXMethodDecl *op) {
+        const LambdaFacts &f = facts(op);
+        written.insert(f.written.begin(), f.written.end());
+        self_written = self_written || f.self_written;
+        m_unit.found.insert(f.found.begin(), f.found.end());
+      };
+      const FunctionTemplateDecl *generic = e->getLambdaClass()->getDependentLambdaCallOperator();
+      if (!generic)
+        check(e->getCallOperator());
+      else
+      {
+        // Each use of a generic lambda is its own function. The uses after this point are already known.
+        for (const FunctionDecl *f : generic->specializations())
+          if (f->getBody())
+            check(cast<CXXMethodDecl>(f));
+      }
+      const bool keeping = keeps(e->getType());
+      const auto mark = [&](const Ids &ids) {
+        for (const int id : ids)
+          if (id >= 0 && m_loans[id].mut)
+          {
+            m_loans[id].captured = true;
+            m_loans[id].keeps = keeping;
+          }
+      };
+
+      Ids held;
+      auto init = e->capture_init_begin();
+      for (const LambdaCapture &c : e->captures())
+      {
+        const Expr *from = *init++;
+        if (c.capturesThis() && c.getCaptureKind() == LCK_This)
+        {
+          Result r = this_object();
+          const Ids inside = all_of(r.value.slots);
+          const Ids ids = borrow(r, self_written, loc);
+          mark(ids);
+          add(held, ids);
+          add(held, inside);
+          continue;
+        }
+        if (!c.capturesVariable())
+        {
+          unsupported(e, "a lambda that captures *this or an array of unknown size");
+          continue;
+        }
+        const auto *v = dyn_cast<VarDecl>(c.getCapturedVar());
+        if (v && !check_type(v->getType().getNonReferenceType(), loc))
+          continue;
+        if (v && is_mutable_span(v->getType()))
+        {
+          m_unit.error(loc, "unsupported", "a span that can change something cannot go into a lambda yet");
+          continue;
+        }
+        if (c.getCaptureKind() == LCK_ByCopy)
+        {
+          add(held, all_of(rvalue(from).slots));
+          continue;
+        }
+        Result r = eval(from);
+        const Ids inside = all_of(r.value.slots);
+        const Ids ids = borrow(r, v && written.count(v), loc);
+        mark(ids);
+        add(held, ids);
+        add(held, inside);
+      }
+      // It may run without a call that shows, as in a destructor. So what it can store, count as stored now.
+      flow(held, held, false);
+      Result out;
+      for (const auto &slot : slots_of(e->getType()))
+        out.value.slots[slot] = held;
+      return out;
+    }
+
+    // Checks the body of a lambda, once.
+    auto Checker::facts(const CXXMethodDecl *op) -> const LambdaFacts &
+    {
+      LambdaFacts &f = m_all_lambdas.facts[op]; // A map never moves what it holds.
+      const auto report = [&] {
+        m_unit.found.insert(f.found.begin(), f.found.end());
+        for (const Diagnostic &d : f.diagnostics)
+          m_unit.again(d);
+      };
+      if (f.done)
+      {
+        report();
+        return f;
+      }
+      const auto written = m_all_lambdas.written.find(op->getParent()->getCanonicalDecl());
+      if (f.running || !op->getBody() || vouched(op, true) || written == m_all_lambdas.written.end())
+      {
+        // It is being checked right now, or cannot be. It may keep anything.
+        for (unsigned i = 0; i < op->getNumParams(); ++i)
+        {
+          f.keeps_outer.insert(i);
+          f.keeps_slots.insert(i);
+        }
+        if (!f.running && op->getBody() && relied_on(op) && !vouched(op, true))
+          m_unit.error(op->getLocation(), "unsupported", "this lambda cannot be checked where it is written");
+        return f;
+      }
+
+      f.running = true;
+      auto found = std::exchange(m_unit.found, {});
+      auto seen = std::exchange(m_unit.results.seen, {});
+      auto diagnostics = std::exchange(m_unit.results.diagnostics, {});
+      Checker body(m_unit, op, m_all_lambdas);
+      body.run_lambda(written->second);
+      f.found = std::exchange(m_unit.found, std::move(found));
+      f.diagnostics = std::exchange(m_unit.results.diagnostics, std::move(diagnostics));
+      m_unit.results.seen = std::move(seen);
+
+      for (const auto &[v, root] : body.m_vars)
+        if (body.m_written.count(root))
+          f.written.insert(v);
+      f.self_written = body.m_this && body.m_written.count(body.m_this);
+      f.keeps_outer.clear();
+      f.keeps_slots.clear();
+      for (unsigned i = 0; i < body.m_sig.params.size(); ++i)
+      {
+        const Shape &p = body.m_sig.params[i];
+        const auto kept = [&](const std::string &n) {
+          const auto region = body.m_regions.find(n);
+          return region != body.m_regions.end() && body.m_escaped.count(region->second);
+        };
+        if (kept(p.outer))
+          f.keeps_outer.insert(i);
+        for (const auto &[_, names] : p.slots)
+          if (llvm::any_of(names, kept))
+            f.keeps_slots.insert(i);
+      }
+      f.running = false;
+      f.done = true;
+      report();
+      return f;
+    }
+
+    // True when a lambda inside a type may leave what it is called with in what it captured.
+    auto Checker::keeps(QualType t) -> bool
+    {
+      const auto all = lambdas_in(t);
+      bool may = false;
+      const auto look = [&](const CXXMethodDecl *op) {
+        const LambdaFacts &f = facts(op);
+        may |= !f.keeps_outer.empty() || !f.keeps_slots.empty();
+      };
+      for (const CXXRecordDecl *r : all)
+        if (const FunctionTemplateDecl *generic = r->getDependentLambdaCallOperator())
+        {
+          for (const FunctionDecl *f : generic->specializations())
+            if (f->getBody())
+              look(cast<CXXMethodDecl>(f));
+        }
+        else
+          look(r->getLambdaCallOperator());
+      return may;
+    }
+
+    // A lambda that nobody evaluates here, such as a global or one made from its type. Its body still counts.
+    auto Checker::use_lambda_type(QualType t) -> void
+    {
+      if (holds_lambda(t))
+        static_cast<void>(keeps(t));
+    }
+
+    auto Checker::note_lambdas(QualType t, const Ids &ids) -> void
+    {
+      if (!holds_lambda(t))
+        return;
+      add(m_lambda_regions, ids);
+      if (keeps(t))
+        add(m_keeping_regions, ids);
+    }
+
+    // The body of a lambda. The caller does not see which capture went where, so it assumes that anything may
+    // have. That leaves little to check at the end: nothing local gets out, and nor does the lambda's own storage.
+    auto Checker::run_lambda(const LambdaExpr *e) -> void
+    {
+      m_lambda = e;
+      m_kept = new_root("what a lambda keeps", m_ctx.VoidPtrTy, false, e->getBeginLoc());
+      m_sig = signature_of(pattern_of(m_f), m_f);
+      if (m_f->isVariadic() || !m_f->getReturnType()->isVoidType())
+        if (m_f->isVariadic() || !check_type(m_f->getReturnType(), e->getBeginLoc()))
+          return;
+      if (is_mutable_span(m_f->getReturnType()))
+      {
+        m_unit.error(e->getBeginLoc(), "unsupported", "a lambda cannot return a span that can change something yet");
+        return;
+      }
+      open_scope();
+      const Ids captures = {region("<captures>")};
+      auto from = e->capture_init_begin();
+      for (const LambdaCapture &c : e->captures())
+      {
+        const Expr *init = *from++;
+        if (!c.capturesThis() || !init || !init->getType()->isPointerType())
+          continue;
+        const QualType self = init->getType()->getPointeeType();
+        m_this = new_root("*this", self, true, e->getBeginLoc());
+        m_state.values[m_this].outer = captures;
+        for (const auto &slot : slots_of(self))
+          m_state.values[m_this].slots[slot] = captures;
+        note_lambdas(self, captures);
+      }
+      for (const LambdaCapture &c : e->captures())
+      {
+        const auto *v = c.capturesVariable() ? dyn_cast<VarDecl>(c.getCapturedVar()) : nullptr;
+        if (!v)
+          continue;
+        const bool copy = c.getCaptureKind() == LCK_ByCopy;
+        QualType type = v->getType().getNonReferenceType();
+        if (copy && !e->isMutable())
+          type.addConst();
+        auto root = std::make_unique<Root>(Root{v->getNameAsString(), type, true, false, v->getLocation()});
+        Value &value = m_state.values[root.get()];
+        value.outer = copy ? Ids{region("<closure>")} : captures;
+        for (const auto &slot : slots_of(type))
+          value.slots[slot] = captures;
+        note_lambdas(type, captures);
+        m_vars[v] = root.get();
+        m_captures.push_back(root.get());
+        m_roots.push_back(std::move(root));
+      }
+      if (!declare_params())
+        return;
+      const auto *body = cast<CompoundStmt>(m_f->getBody());
+      find_blocks(body, m_blocks, m_bad_blocks);
+      visit_compound(body, false);
+      if (m_state.reachable)
+        leave(nullptr, body->getRBracLoc());
+      check_skipped();
+    }
+
+    // Looks for anything that runs inside an expression that was checked, but was not checked itself. There should
+    // be nothing. If there is, the checker has a bug, and refusing the code is the safe answer.
+    auto Checker::check_skipped() -> void
+    {
+      if (!m_unit.found.empty())
+        return; // An error can end the checking of an expression early.
+      const std::function<void(const Stmt *)> look = [&](const Stmt *s) {
+        const auto *e = dyn_cast_or_null<Expr>(s);
+        if (!e || m_visited.count(e) ||
+            isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, CXXTypeidExpr, LambdaExpr, CXXDefaultInitExpr,
+                CXXDefaultArgExpr>(e))
+          return;
+        const auto *b = dyn_cast<BinaryOperator>(e);
+        const auto *u = dyn_cast<UnaryOperator>(e);
+        if (isa<CallExpr, StmtExpr, CXXNewExpr, CXXDeleteExpr, CXXThrowExpr, CXXConstCastExpr, CXXReinterpretCastExpr,
+                CStyleCastExpr>(e) ||
+            (b && b->isAssignmentOp()) || (u && (u->isIncrementDecrementOp() || u->getOpcode() == UO_Deref)))
+          return unsupported(e, "this part of an expression");
+        for (const Stmt *c : e->children())
+          look(c);
+      };
+      for (const Stmt *e : m_visited)
+        for (const Stmt *c : e->children())
+          look(c);
+    }
+
+    // The initial value of a global, or of a field where it is declared. No local variable is around.
+    auto Checker::run_constant(const Expr *init, QualType t, bool is_field) -> void
+    {
+      auto found = std::exchange(m_unit.found, {});
+      m_kept = new_root("what a lambda keeps", m_ctx.VoidPtrTy, false, init->getBeginLoc());
+      open_scope();
+      Ids held;
+      if (t->isReferenceType())
+      {
+        Result r = eval(init);
+        held = borrow(r, mutable_target(t), init->getExprLoc());
+        add(held, all_of(r.value.slots));
+      }
+      else
+        held = all_of(fit(rvalue(init).slots, init->getType(), t));
+      end_temporaries(0, init->getEndLoc());
+      // C++ itself makes sure of this for a global with a constant value.
+      if (is_field)
+        only_static(held, "this field", init->getExprLoc());
+      check_skipped();
+      m_unit.found.insert(found.begin(), found.end());
+    }
+
+    auto Checker::call_lambda(const CXXMethodDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                              const Expr *at) -> Result
+    {
+      const auto loc = at->getExprLoc();
+      Result out;
+      out.glvalue = at->isGLValue();
+      for (const auto &s : slots_of(at->getType()))
+        out.value.slots[s];
+      if (f->getOverloadedOperator() != OO_Call || !object || f->isVariadic())
+      {
+        unsupported(at, "this use of a lambda");
+        return out;
+      }
+      if (!relied_on(f))
+      {
+        m_unit.error(loc, "unchecked-call", "this lambda is not written in a Strict or Trusted file");
+        return out;
+      }
+      check_threads(m_unit, f, args, loc);
+      std::vector<const Expr *> all = {object};
+      all.insert(all.end(), args.begin(), args.end());
+      std::vector<Result> values;
+      unordered(all.size(), at, [&](size_t i) {
+        Result v = i == 0 ? eval_object(object, arrow) : eval(all[i]);
+        if (!v.glvalue)
+          v.value = load(v, all[i]->getExprLoc());
+        values.push_back(std::move(v));
+      });
+
+      const int outer_call = m_call;
+      m_call = m_calls++;
+      std::vector<Value> held;
+      const LambdaFacts known = facts(f);
+      Ids stored;  // What the body could leave in anything it can change.
+      Ids inside;  // What the lambda holds.
+      Ids targets; // What it was given to change.
+      Ids passed;
+      Ids given; // What the result could borrow.
+      for (size_t i = 0; i < values.size(); ++i)
+      {
+        const QualType t = i == 0 ? QualType() : f->getParamDecl(i - 1)->getType();
+        Value v;
+        v.slots = values[i].value.slots;
+        if (i == 0 || t->isReferenceType())
+          v.outer = borrow(values[i], i == 0 ? !f->isConst() : mutable_target(t), all[i]->getExprLoc());
+        if (i == 0)
+          add(inside, all_of(v.slots));
+        if (i != 0 && known.keeps_outer.count(static_cast<unsigned>(i - 1)))
+          add(stored, v.outer);
+        if (i == 0 || known.keeps_slots.count(static_cast<unsigned>(i - 1)))
+          add(stored, all_of(v.slots));
+        if (i != 0 && mutable_target(t))
+          add(targets, v.outer);
+        add(passed, all_of(v.slots));
+        add(given, v.outer);
+        held.push_back(std::move(v));
+      }
+      for (const auto &v : held)
+        alive(v, loc);
+      m_call = outer_call;
+
+      add(given, passed);
+      const Slots everything = {{"", stored}};
+      flow(inside, stored, false);
+      flow(passed, given, true);
+      store_through(targets, everything, m_ctx.VoidPtrTy, nullptr);
+      if (!f->isConst())
+      {
+        if (values[0].place)
+          store(values[0].place->root, everything, m_ctx.VoidPtrTy);
+        else
+          store_through(values[0].value.outer, everything, m_ctx.VoidPtrTy, nullptr);
+      }
+      if (out.glvalue)
+        out.value.outer = given;
+      for (auto &[_, ids] : out.value.slots)
+        ids = given;
+      returns_lambda(f->getReturnType(), out);
+      return out;
+    }
+
+    // ---- Statements -------------------------------------------------------------------------------
+
+    auto Checker::declare(const VarDecl *v) -> void
+    {
+      if (v->hasAttrs())
+        if (const auto reason = reason_in(v->getAttrs(), m_ctx.getSourceManager()))
+          return declare_trusted(v, *reason);
+      const QualType t = v->getType();
+      const auto loc = v->getLocation();
+      if (v->isStaticLocal() || v->getTLSKind() != VarDecl::TLS_None)
+      {
+        if (!t.isConstQualified())
+          m_unit.error(loc, "mutable-global", "a static local that can change is a global in disguise");
+        return;
+      }
+      if (isa<DecompositionDecl>(v))
+      {
+        m_unit.error(loc, "unsupported", "structured bindings are not supported yet");
+        return;
+      }
+      if (t->isRValueReferenceType())
+      {
+        m_unit.error(loc, "unsupported", "a local rvalue reference is not supported. Use a value");
+        return;
+      }
+      const bool type_ok = check_type(t, loc);
+      const Root *root = new_root(v->getNameAsString(), t, t->isReferenceType(), loc);
+      const auto known = [&] { m_vars[v] = root; };
+      m_vars.erase(v); // From an earlier round of a loop.
+      m_scopes.back().push_back(root);
+      const Expr *init = v->getInit();
+      if (!type_ok || !init)
+        known();
+      if (!type_ok)
+        return;
+      if (!init)
+      {
+        m_unit.error(loc, "uninitialized", "'" + v->getNameAsString() + "' has no initial value");
+        return;
+      }
+
+      const auto from = m_temporaries.size();
+      const VarDecl *outer = std::exchange(m_declaring, v);
+      Value held;
+      bool full = false;
+      if (root->is_ref)
+      {
+        Result r = eval(init);
+        full = known_full(r);
+        held.outer = borrow(r, mutable_target(t), init->getExprLoc());
+        held.slots = fit(r.value.slots, init->getType(), t);
+      }
+      else
+      {
+        const Value v = rvalue(init);
+        full = v.full;
+        held.slots = fit(v.slots, init->getType(), t);
+      }
+      m_declaring = outer;
+      known();
+      m_state.values[root] = std::move(held);
+      if (full)
+        m_state.full.insert(Place{root, root->is_ref, {}});
+      end_temporaries(from, init->getEndLoc());
+    }
+
+    auto Checker::within(const Ids &ids, const Ids &allowed, const std::string &what, SourceLocation loc) -> void
+    {
+      for (const int id : ids)
+      {
+        if (id >= 0 || allowed.count(id))
+          continue;
+        m_unit.error(loc, "lifetime-mismatch",
+                     what + " borrows from " + region_text(id) + ", which its lifetime does not allow");
+        return;
+      }
+    }
+
+    // `({ ... })`, a GNU extension: a block whose last expression is its value. AU_TRY uses it.
+    auto Checker::eval_block(const StmtExpr *e) -> Result
+    {
+      if (m_bad_blocks.count(e))
+      {
+        m_unit.error(e->getBeginLoc(), "unsupported",
+                     "this can return in the middle of an expression that has made something else that must be "
+                     "destroyed. Move one of them into a variable of its own first");
+        return {};
+      }
+      if (!m_blocks.count(e))
+      {
+        unsupported(e, "a statement expression here");
+        return {};
+      }
+      const std::function<const Stmt *(const Stmt *)> strange = [&](const Stmt *s) -> const Stmt * {
+        if (!s || isa<Expr, DeclStmt, NullStmt, ReturnStmt>(s))
+          return nullptr;
+        if (!isa<CompoundStmt, IfStmt, AttributedStmt>(s))
+          return s;
+        for (const Stmt *c : s->children())
+          if (const Stmt *found = strange(c))
+            return found;
+        return nullptr;
+      };
+      const CompoundStmt *body = e->getSubStmt();
+      if (const Stmt *s = strange(body))
+      {
+        unsupported(s, "this statement inside a statement expression");
+        return {};
+      }
+
+      const Expr *last = nullptr;
+      if (!e->getType()->isVoidType() && !body->body_empty())
+        last = dyn_cast<Expr>(body->body_back());
+      if (!last && !e->getType()->isVoidType())
+      {
+        unsupported(e, "a statement expression without a value at its end");
+        return {};
+      }
+      ++m_in_block;
+      open_scope();
+      for (const Stmt *c : body->body())
+        if (c != last)
+          visit(c);
+      Value value;
+      if (last && m_state.reachable)
+        value = full(last);
+      close_scope(body->getRBracLoc());
+      --m_in_block;
+      if (!m_state.reachable)
+        return {};
+      alive(value, e->getEndLoc()); // It must not borrow from what the block declared.
+      Result r;
+      r.value = std::move(value);
+      return r;
+    }
+
+    // Leaves the function: every local dies, and what goes out must not depend on them.
+    auto Checker::leave(const Expr *value, SourceLocation loc) -> void
+    {
+      if (value && returns_terminated(m_f) && !is_terminated(value))
+        m_unit.error(value->getExprLoc(), "raw-pointer",
+                     "this may be null or not null-terminated, and the function says AU_NULL_TERMINATED");
+      Value result;
+      const QualType t = m_f->getReturnType();
+      if (m_f->isNoReturn())
+        m_unit.error(loc, "missing-return", "this function says that it never returns, and here it does");
+      if (!value && !t->isVoidType() && !m_f->isMain() && !isa<CXXConstructorDecl, CXXDestructorDecl>(m_f))
+        m_unit.error(loc, "missing-return", "this can end without returning a value");
+      const auto from = m_temporaries.size();
+      if (value && !t->isVoidType())
+      {
+        Result r = eval(value);
+        if (t->isReferenceType())
+        {
+          result.outer = borrow(r, mutable_target(t), loc);
+          result.slots = fit(r.value.slots, value->getType(), t);
+        }
+        else
+          result.slots = fit(load(r, loc).slots, value->getType(), t);
+      }
+      else if (value)
+        rvalue(value);
+      end_temporaries(from, loc);
+      if (m_in_block != 0)
+      {
+        // So do the temporaries of the expression around the block, but only on this path.
+        const std::vector<const Root *> all = m_temporaries;
+        end_temporaries(0, loc);
+        m_temporaries = all;
+      }
+      for (auto scope = m_scopes.rbegin(); scope != m_scopes.rend(); ++scope)
+        for (auto root = scope->rbegin(); root != scope->rend(); ++root)
+          die(*root, loc);
+      if (const auto *method = dyn_cast<CXXMethodDecl>(m_f);
+          m_this && !m_lambda && !isa<CXXDestructorDecl>(m_f) && method->getRefQualifier() != RQ_RValue)
+        whole_again(m_this, loc);
+
+      alive(result, loc);
+      const Ids kept_by_lambdas = all_of(m_state.values[m_kept].slots);
+      alive(kept_by_lambdas, loc);
+      if (m_lambda)
+      {
+        add(m_escaped, kept_by_lambdas);
+        // Only a result may borrow from the lambda itself, because the caller accounts for that.
+        const auto kept = [&](const Root *root) {
+          const Ids now = all_of(m_state.values[root].slots);
+          alive(now, loc);
+          add(m_escaped, now);
+          if (now.count(region("<closure>")))
+            m_unit.error(loc, "lifetime-mismatch",
+                         "'" + root->name + "' now borrows from the lambda's own copy of a variable");
+        };
+        for (const Root *root : m_captures)
+          kept(root);
+        if (m_this)
+          kept(m_this);
+        // A parameter starts out with its own borrows, so only what is new there was kept.
+        for (unsigned i = 0; i < m_f->getNumParams(); ++i)
+          if (const ParmVarDecl *p = m_f->getParamDecl(i); mutable_target(p->getType()) && m_vars.count(p))
+          {
+            Ids own;
+            for (const auto &[_, names] : m_sig.params[i].slots)
+              add(own, region_ids(names));
+            const Ids before = m_escaped;
+            kept(m_vars[p]);
+            for (const int id : own)
+              if (!before.count(id))
+                m_escaped.erase(id);
+          }
+        m_state.reachable = false;
+        return;
+      }
+      within(result.outer, region_ids({m_sig.result.outer}), "the result", loc);
+      for (const auto &[s, ids] : result.slots)
+        if (const auto it = m_sig.result.slots.find(s); it != m_sig.result.slots.end())
+          within(ids, region_ids(it->second), "the result", loc);
+
+      // The caller can see through these, so what they hold now must still fit the signature.
+      const auto still_fits = [&](const Root *root, const Shape &shape) {
+        const Slots &now = m_state.values[root].slots;
+        for (const auto &[s, names] : shape.slots)
+          if (const auto it = now.find(s); it != now.end())
+          {
+            alive(it->second, loc);
+            within(it->second, region_ids(names), "'" + root->name + "' now", loc);
+          }
+      };
+      if (m_this)
+        still_fits(m_this, m_sig.self);
+      for (unsigned i = 0; i < m_f->getNumParams(); ++i)
+        if (mutable_target(m_f->getParamDecl(i)->getType()) && m_vars.count(m_f->getParamDecl(i)))
+          still_fits(m_vars[m_f->getParamDecl(i)], m_sig.params[i]);
+      m_state.reachable = false;
+    }
+
+    // True when `s` can jump to somewhere outside itself, other than by returning.
+    auto jumps_out(const Stmt *s, bool in_loop = false, bool in_switch = false) -> bool
+    {
+      if (!s || isa<LambdaExpr>(s))
+        return false;
+      if (isa<GotoStmt, IndirectGotoStmt>(s) || (isa<BreakStmt>(s) && !in_loop && !in_switch) ||
+          (isa<ContinueStmt>(s) && !in_loop))
+        return true;
+      in_loop = in_loop || isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt>(s);
+      in_switch = in_switch || isa<SwitchStmt>(s);
+      for (const Stmt *c : s->children())
+        if (jumps_out(c, in_loop, in_switch))
+          return true;
+      return false;
+    }
+
+    struct Mentions : RecursiveASTVisitor<Mentions>
+    {
+      // A variable, or the part of it that is named. `var` is null for `this`.
+      struct Name
+      {
+        const VarDecl *var;
+        std::vector<const FieldDecl *> path;
+        bool number; // Only its value is used, and that is a number.
+      };
+
+      std::vector<Name> names;
+      bool returns = false;
+
+      auto shouldVisitImplicitCode() const -> bool
+      {
+        return true;
+      }
+
+      auto VisitImplicitCastExpr(ImplicitCastExpr *e) -> bool
+      {
+        if (e->getCastKind() == CK_LValueToRValue && !m_in_lambda &&
+            (e->getType()->isArithmeticType() || e->getType()->isEnumeralType()))
+          m_read.insert(e->getSubExpr()->IgnoreParens());
+        return true;
+      }
+
+      // Calls come from the outside in, so the longest name is seen first.
+      auto VisitMemberExpr(MemberExpr *e) -> bool
+      {
+        if (m_seen.count(e))
+          return true;
+        std::vector<const FieldDecl *> path;
+        const Expr *at = e;
+        while (const auto *m = dyn_cast<MemberExpr>(at))
+        {
+          const auto *f = dyn_cast<FieldDecl>(m->getMemberDecl());
+          const Expr *base = m->getBase()->IgnoreParens();
+          if (!f || (m->isArrow() && !isa<CXXThisExpr>(base->IgnoreImpCasts())))
+            return true;
+          path.insert(path.begin(), f);
+          // Members of a union share their place, and a reference leads somewhere else.
+          if (f->getParent()->isUnion() || f->getType()->isReferenceType())
+            path.clear();
+          m_seen.insert(at);
+          at = m->isArrow() ? base->IgnoreImpCasts() : base;
+        }
+        const auto *d = dyn_cast<DeclRefExpr>(at);
+        const auto *v = d ? dyn_cast<VarDecl>(d->getDecl()) : nullptr;
+        if (!v && !isa<CXXThisExpr>(at))
+          return true;
+        m_seen.insert(at);
+        names.push_back({v, path, m_read.count(e) != 0 && !path.empty()});
+        return true;
+      }
+
+      auto VisitDeclRefExpr(DeclRefExpr *e) -> bool
+      {
+        if (const auto *v = dyn_cast<VarDecl>(e->getDecl()); v && !m_seen.count(e))
+          names.push_back({v, {}, m_read.count(e) != 0});
+        return true;
+      }
+
+      auto VisitCXXThisExpr(CXXThisExpr *e) -> bool
+      {
+        if (!m_seen.count(e))
+          names.push_back({nullptr, {}, false});
+        return true;
+      }
+
+      auto VisitReturnStmt(ReturnStmt *) -> bool
+      {
+        returns = true;
+        return true;
+      }
+
+      auto TraverseLambdaBody(LambdaExpr *e, DataRecursionQueue * = nullptr) -> bool
+      {
+        const bool before = returns;                             // A lambda's return is not this function's.
+        const bool in_lambda = std::exchange(m_in_lambda, true); // It may hold a borrow of what it reads.
+        const bool ok = TraverseStmt(e->getBody());
+        returns = before;
+        m_in_lambda = in_lambda;
+        return ok;
+      }
+
+  private:
+      std::set<const Expr *> m_read;
+      std::set<const Expr *> m_seen;
+      bool m_in_lambda = false;
+    };
+
+    auto mentions_in(const Stmt *s) -> Mentions
+    {
+      Mentions m;
+      m.TraverseStmt(const_cast<Stmt *>(s));
+      return m;
+    }
+
+    auto Checker::places_in(const Mentions &mentions) -> std::vector<std::pair<Place, bool>>
+    {
+      std::vector<std::pair<Place, bool>> places;
+      for (const auto &n : mentions.names)
+      {
+        const Root *root = nullptr;
+        if (!n.var)
+          root = m_this;
+        else if (const auto it = m_vars.find(n.var); it != m_vars.end())
+          root = it->second;
+        if (root)
+          places.emplace_back(Place{root, root->is_ref, n.path}, n.number);
+      }
+      return places;
+    }
+
+    auto Checker::touch(const Mentions &mentions, SourceLocation loc) -> void
+    {
+      const auto places = places_in(mentions);
+      for (const auto &[place, _] : places)
+        alive(Value{{}, contents(place.root)}, loc);
+      for (const auto &[place, number] : places)
+      {
+        const bool constant = number || place.root->type.isConstQualified();
+        access(place, !constant, constant ? EndedBy::Read : EndedBy::Write, loc);
+      }
+    }
+
+    // A variable whose initial value is not checked. It may borrow from everything the initializer mentions.
+    auto Checker::declare_trusted(const VarDecl *v, const std::string &reason) -> void
+    {
+      const auto loc = v->getLocation();
+      if (reason.empty())
+        m_unit.error(loc, "trusted-reason",
+                     "trusted code must say why: AU_TRUSTED(\"reason\"), or a SAFETY: comment right above AU_UNSAFE");
+      m_unit.results.trusted.push_back({m_unit.position(loc),
+                                        "variable '" + v->getNameAsString() + "' in " + m_f->getQualifiedNameAsString(),
+                                        reason});
+      const QualType t = v->getType();
+      if (!check_type(t, loc))
+        return;
+      const Root *root = new_root(v->getNameAsString(), t, t->isReferenceType(), loc);
+      Value held;
+      if (v->getInit())
+      {
+        const Mentions mentions = mentions_in(v->getInit());
+        touch(mentions, loc);
+        const auto slots = slots_of(t);
+        Ids ids;
+        if (root->is_ref || !slots.empty())
+          for (const auto &[from, number] : places_in(mentions))
+          {
+            add(ids, all_of(contents(from.root)));
+            if (number) // Nothing can point to a copy of it.
+              continue;
+            add(ids, m_state.values[from.root].outer);
+            ids.insert(lend(from, mutable_target(t) || holds_raw(t) || is_mutable_span(t), loc));
+          }
+        if (is_mutable_span(t))
+          mark_mutable(ids);
+        if (root->is_ref)
+          held.outer = ids;
+        for (const auto &slot : slots)
+          held.slots[slot] = ids;
+      }
+      m_vars[v] = root;
+      m_scopes.back().push_back(root);
+      m_state.values[root] = std::move(held);
+    }
+
+    auto Checker::visit_trusted(const Stmt *s, SourceLocation loc, const std::string &reason) -> void
+    {
+      if (jumps_out(s))
+        m_unit.error(loc, "unsupported", "a trusted block may not use break, continue or goto to leave itself");
+      if (reason.empty())
+        m_unit.error(loc, "trusted-reason",
+                     "trusted code must say why: AU_TRUSTED(\"reason\"), or a SAFETY: comment right above AU_UNSAFE");
+      m_unit.results.trusted.push_back({m_unit.position(loc), "block in " + m_f->getQualifiedNameAsString(), reason});
+
+      // Nothing inside is checked, so assume every variable it mentions is changed unless it is const.
+      const Mentions mentions = mentions_in(s);
+      touch(mentions, s->getBeginLoc());
+      // A block that always returns ends the path. One that may return is trusted to return something valid.
+      if (mentions.returns)
+        if (const auto *body = dyn_cast<CompoundStmt>(s);
+            isa<ReturnStmt>(s) || (body && !body->body_empty() && isa<ReturnStmt>(body->body_back())))
+          m_state.reachable = false;
+    }
+
+    auto Checker::visit_spec(const Stmt *s) -> void
+    {
+      const VarDecl *result = nullptr;
+      if (spec_kind(s) == Spec::Proven)
+        return;
+      const Expr *condition = spec_condition(m_unit, m_f, s, result);
+      if (!condition)
+      {
+        m_unit.error(s->getBeginLoc(), "spec", "this specification could not be read");
+        return;
+      }
+      // Checked like any expression, then forgotten: a specification never runs in a normal build.
+      const State before = m_state;
+      const auto log = m_log.size();
+      open_scope();
+      if (result)
+      {
+        const Root *root = new_root(result->getNameAsString(), result->getType(), false, result->getLocation());
+        for (const auto &slot : slots_of(root->type))
+          m_state.values[root].slots[slot];
+        m_vars[result] = root;
+      }
+      full(condition);
+      m_scopes.pop_back();
+      for (size_t i = log; i < m_log.size(); ++i)
+        if (m_log[i].write)
+        {
+          m_unit.error(m_log[i].loc, "spec", "a specification must not change anything");
+          break;
+        }
+      m_log.resize(log);
+      m_state = before;
+    }
+
+    auto Checker::visit_compound(const CompoundStmt *s, bool specs) -> void
+    {
+      open_scope();
+      for (const Stmt *c : s->body())
+      {
+        if (specs && spec_kind(c) != Spec::None)
+        {
+          visit_spec(c);
+          continue;
+        }
+        specs = false;
+        visit(c);
+      }
+      close_scope(s->getRBracLoc());
+    }
+
+    // If `e` only asks whether a variable, or a member of one, owns something: which one, and the answer that means
+    // yes.
+    auto Checker::null_test(const Expr *e) -> std::optional<std::pair<Place, bool>>
+    {
+      const auto named = [&](const Expr *x) -> std::optional<Place> {
+        x = x->IgnoreParenImpCasts();
+        if (!may_be_empty(x->getType()))
+          return {};
+        // Only names: evaluating one a second time changes nothing.
+        for (const Expr *part = x;;)
+          if (const auto *m = dyn_cast<MemberExpr>(part); m && isa<FieldDecl>(m->getMemberDecl()))
+            part = m->getBase()->IgnoreParenImpCasts();
+          else if (isa<CXXThisExpr>(part) || isa<DeclRefExpr>(part))
+            break;
+          else
+            return {};
+        return eval(x).place;
+      };
+      const auto answer = [&](const Expr *x, bool yes) -> std::optional<std::pair<Place, bool>> {
+        if (const auto p = named(x))
+          return std::pair{*p, yes};
+        return {};
+      };
+
+      e = e->IgnoreParenImpCasts();
+      const Expr *a = nullptr;
+      const Expr *b = nullptr;
+      bool equal = false;
+      if (const auto *o = dyn_cast<CXXOperatorCallExpr>(e);
+          o && o->getNumArgs() == 2 && o->getDirectCallee() && in_std(o->getDirectCallee()) &&
+          (o->getOperator() == OO_EqualEqual || o->getOperator() == OO_ExclaimEqual))
+      {
+        a = o->getArg(0);
+        b = o->getArg(1);
+        equal = o->getOperator() == OO_EqualEqual;
+      }
+      else if (const auto *c = dyn_cast<BinaryOperator>(e); c && c->isEqualityOp())
+      {
+        a = c->getLHS();
+        b = c->getRHS();
+        equal = c->getOpcode() == BO_EQ;
+      }
+      else if (is_function_pointer(e->getType()))
+        return answer(e, true);
+      else
+      {
+        const auto *c = dyn_cast<CXXMemberCallExpr>(e);
+        const bool asks = c && c->getMethodDecl() && isa<CXXConversionDecl>(c->getMethodDecl());
+        return asks ? answer(c->getImplicitObjectArgument(), true) : std::nullopt;
+      }
+      if (isa<CXXNullPtrLiteralExpr>(b->IgnoreParenImpCasts()))
+        return answer(a, !equal);
+      if (isa<CXXNullPtrLiteralExpr>(a->IgnoreParenImpCasts()))
+        return answer(b, !equal);
+      return {};
+    }
+
+    auto Checker::split(const Expr *e) -> Split
+    {
+      if (!m_state.reachable)
+        return {m_state, m_state};
+      const Expr *inner = e->IgnoreParenImpCasts();
+      if (const auto *c = dyn_cast<ExprWithCleanups>(inner))
+        inner = c->getSubExpr()->IgnoreParenImpCasts();
+      if (const auto *c = dyn_cast<CXXRewrittenBinaryOperator>(inner)) // p != nullptr is !(p == nullptr).
+        inner = c->getSemanticForm()->IgnoreParenImpCasts();
+      if (const auto *u = dyn_cast<UnaryOperator>(inner); u && u->getOpcode() == UO_LNot)
+      {
+        Split way = split(u->getSubExpr());
+        std::swap(way.yes, way.no);
+        return way;
+      }
+      if (const auto *b = dyn_cast<BinaryOperator>(inner); b && b->isLogicalOp())
+      {
+        const bool both = b->getOpcode() == BO_LAnd;
+        Split first = split(b->getLHS());
+        m_state = both ? first.yes : first.no;
+        Split second = split(b->getRHS());
+        join(both ? second.no : second.yes, both ? first.no : first.yes);
+        return second;
+      }
+      rvalue(e);
+      Split way{m_state, m_state};
+      if (const auto found = null_test(inner))
+        (found->second ? way.yes : way.no).full.insert(found->first);
+      return way;
+    }
+
+    // A whole condition, and the end of the temporaries in it.
+    auto Checker::decide(const Expr *condition) -> Split
+    {
+      const auto from = m_temporaries.size();
+      Split way = split(condition);
+      const std::vector<const Root *> all = m_temporaries;
+      for (State *s : {&way.yes, &way.no})
+      {
+        m_temporaries = all;
+        m_state = std::move(*s);
+        end_temporaries(from, condition->getEndLoc());
+        *s = std::move(m_state);
+      }
+      return way;
+    }
+
+    auto Checker::test(const Expr *condition) -> Test
+    {
+      if (!condition)
+        return Test::Always;
+      Split way = decide(condition);
+      m_state = std::move(way.yes);
+      m_else = std::move(way.no);
+      bool value = false;
+      if (condition->isValueDependent() || !condition->EvaluateAsBooleanCondition(value, m_ctx))
+        return Test::Either;
+      return value ? Test::Always : Test::Never;
+    }
+
+    // Walks one round of a loop. Paths that leave the loop go to `breaks`.
+    auto Checker::visit_round(const Loop &loop, Breaks &breaks) -> void
+    {
+      const auto end = loop.stmt->getEndLoc();
+      const auto check = [&] {
+        if (!m_state.reachable)
+          return;
+        m_else.reset();
+        const Test t = loop.test();
+        if (t == Test::Always)
+          return;
+        State stay = m_state;
+        if (m_else)
+          m_state = std::move(*m_else);
+        leave_scopes(breaks.scopes, end);
+        breaks.states.push_back(std::move(m_state));
+        m_state = std::move(stay);
+        if (t == Test::Never)
+          m_state.reachable = false;
+      };
+
+      open_scope();
+      if (!loop.body_first)
+        check();
+      breaks.body_scopes = m_scopes.size();
+      open_scope();
+      if (loop.variable && m_state.reachable)
+        declare(loop.variable);
+      visit(loop.body);
+      close_scope(end);
+      for (State &c : breaks.continues)
+        merge(std::move(c));
+      if (loop.next)
+        visit(loop.next);
+      if (loop.body_first)
+        check();
+      close_scope(end);
+    }
+
+    auto Checker::visit_loop(const Loop &loop) -> void
+    {
+      // Everything made in a finished round is renamed to one stand-in per place in the source. The stand-in
+      // has ended if any borrow it stands for has. That keeps the number of borrows finite.
+      using RootKey = std::tuple<std::string, unsigned, const void *, bool>;
+      using LoanKey = std::tuple<const Root *, bool, std::vector<const FieldDecl *>, bool, bool, bool, unsigned>;
+      std::map<RootKey, const Root *> old_roots;
+      std::map<LoanKey, int> old_loans;
+
+      const auto finish_round = [&](size_t first_root, int first_loan) {
+        std::map<const Root *, const Root *> roots;
+        for (size_t i = first_root, n = m_roots.size(); i < n; ++i)
+        {
+          const Root *root = m_roots[i].get();
+          const Root *&old =
+              old_roots[{root->name, root->loc.getRawEncoding(), root->type.getAsOpaquePtr(), root->is_ref}];
+          if (!old)
+            old = new_root(root->name, root->type, root->is_ref, root->loc);
+          roots[root] = old;
+        }
+        const auto root_now = [&](const Root *root) {
+          const auto it = roots.find(root);
+          return it == roots.end() ? root : it->second;
+        };
+        std::map<int, int> loans;
+        for (int id = first_loan, n = static_cast<int>(m_loans.size()); id < n; ++id)
+        {
+          Loan loan = m_loans[id];
+          loan.place.root = root_now(loan.place.root);
+          const auto [it, added] =
+              old_loans.emplace(LoanKey{loan.place.root, loan.place.deref, loan.place.path, loan.mut, loan.captured,
+                                        loan.keeps, loan.loc.getRawEncoding()},
+                                static_cast<int>(m_loans.size()));
+          if (added)
+            m_loans.push_back(loan);
+          loans[id] = it->second;
+        }
+        const auto loan_now = [&](int id) {
+          const auto it = loans.find(id);
+          return it == loans.end() ? id : it->second;
+        };
+        const auto ids_now = [&](const Ids &ids) {
+          Ids out;
+          for (const int id : ids)
+            out.insert(loan_now(id));
+          return out;
+        };
+
+        State now;
+        now.reachable = m_state.reachable;
+        for (const auto &[root, v] : m_state.values)
+        {
+          Value &to = now.values[root_now(root)];
+          add(to.outer, ids_now(v.outer));
+          for (const auto &[slot, ids] : v.slots)
+            add(to.slots[slot], ids_now(ids));
+        }
+        now.made = ids_now(m_state.made);
+        for (const auto &[id, how] : m_state.ended)
+          now.ended.emplace(loan_now(id), how);
+        for (const auto &[place, where] : m_state.moved)
+          if (!roots.count(place.root))
+            now.moved.emplace(place, where);
+        for (const Place &place : m_state.full)
+          if (!roots.count(place.root))
+            now.full.insert(place);
+        m_state = std::move(now);
+      };
+
+      // What decides whether another round could find anything new.
+      const auto size = [](const State &state) {
+        size_t n = state.values.size() + state.made.size() + state.ended.size() + state.moved.size();
+        n -= state.full.size(); // The only one that shrinks from round to round.
+        for (const auto &[_, v] : state.values)
+        {
+          n += v.outer.size() + v.slots.size();
+          for (const auto &[_, ids] : v.slots)
+            n += ids.size();
+        }
+        return n;
+      };
+
+      prune(m_state);
+      State head = m_state;
+      const auto diagnostics = m_unit.results.diagnostics.size();
+      const auto trusted = m_unit.results.trusted.size();
+      const auto log = m_log.size();
+      const auto seen = m_unit.results.seen;
+      const auto reported = m_reported;
+      for (int rounds = 0;; ++rounds)
+      {
+        const auto first_root = m_roots.size();
+        const int first_loan = static_cast<int>(m_loans.size());
+        Breaks breaks{{}, m_scopes.size(), true, {}, 0};
+        m_breaks.push_back(&breaks);
+        visit_round(loop, breaks);
+        m_breaks.pop_back();
+
+        prune(m_state);
+        finish_round(first_root, first_loan);
+        const auto before = size(head);
+        join(head, m_state); // Only ever adds.
+        if (size(head) == before)
+        {
+          m_state = State{};
+          m_state.reachable = false;
+          for (State &b : breaks.states)
+            merge(std::move(b));
+          return;
+        }
+        if (rounds == 100)
+        {
+          unsupported(loop.stmt, "a loop this complicated");
+          m_state.reachable = false;
+          return;
+        }
+        // Only the last round, which starts from everything possible, is reported.
+        m_unit.results.diagnostics.resize(diagnostics);
+        m_unit.results.trusted.resize(trusted);
+        m_unit.results.seen = seen;
+        m_reported = reported;
+        m_log.resize(log);
+        m_state = head;
+      }
+    }
+
+    // Every function called directly by an expression.
+    auto calls_in(const Expr *e) -> std::vector<const FunctionDecl *>
+    {
+      struct Calls : RecursiveASTVisitor<Calls>
+      {
+        std::vector<const FunctionDecl *> found;
+
+        auto VisitCallExpr(CallExpr *c) -> bool
+        {
+          if (c->getDirectCallee())
+            found.push_back(c->getDirectCallee());
+          return true;
+        }
+      } calls;
+
+      calls.TraverseStmt(const_cast<Expr *>(e));
+      return calls.found;
+    }
+
+    auto Checker::visit_range_for(const CXXForRangeStmt *s) -> void
+    {
+      open_scope();
+      if (s->getInit())
+        visit(s->getInit());
+      const Expr *over = s->getRangeInit();
+      const auto loc = over->getExprLoc();
+      const QualType type = over->getType();
+      const CXXRecordDecl *r = record_of(type);
+      static const std::set<std::string> known = {"vector", "basic_string", "basic_string_view", "span", "array"};
+      const auto *begin = dyn_cast_or_null<DeclStmt>(s->getBeginStmt());
+      const bool array = m_ctx.getAsConstantArrayType(type) != nullptr;
+      if (r && begin && m_unit.profile_of(r) != Profile::System && check_type(type, loc))
+      {
+        visit_own_range(s);
+        close_scope(s->getEndLoc());
+        return;
+      }
+      if (!begin || (!array && (!r || !known.count(std_name(r)))))
+      {
+        unsupported(s, "a range-based for over this type");
+        m_state.reachable = false;
+        close_scope(s->getEndLoc());
+        return;
+      }
+      if (check_type(type, loc))
+      {
+        // A container is borrowed until the loop ends, mutably if the loop variable can change it. A view is
+        // copied, as its iterators are.
+        const bool wide = is_mutable_span(type);
+        const bool view = !array && is_view(r) && !wide;
+        const bool mut = mutable_target(s->getLoopVariable()->getType());
+        const auto from = m_temporaries.size();
+        Result range = eval(over);
+        Value held;
+        if (!view)
+          held.outer = borrow(range, mut, loc, wide);
+        held.slots = fit(view ? load(range, loc).slots : range.value.slots, type, type);
+        const Root *root = new_root("the range", type, !view, loc);
+        m_scopes.back().push_back(root);
+        m_state.values[root] = std::move(held);
+        end_temporaries(from, loc);
+        m_ranges[cast<VarDecl>(begin->getSingleDecl())] = {root, view, mut && !view};
+
+        Loop loop{s, {}, s->getBody()};
+        loop.test = [&, root, view, wide] {
+          const Value v = m_state.values[root];
+          alive(view ? all_of(v.slots) : v.outer, loc);
+          if (wide)
+            alive(all_of(v.slots), loc);
+          return Test::Either;
+        };
+        // The loop variable is made anew each round, after the test.
+        loop.variable = s->getLoopVariable();
+        visit_loop(loop);
+      }
+      close_scope(s->getEndLoc());
+    }
+
+    // A range-based for over a class of this project, by its own begin() and end().
+    auto Checker::visit_own_range(const CXXForRangeStmt *s) -> void
+    {
+      const Expr *over = s->getRangeInit();
+      const auto loc = over->getExprLoc();
+      const auto *begin = cast<VarDecl>(cast<DeclStmt>(s->getBeginStmt())->getSingleDecl());
+      const auto *end = cast<VarDecl>(cast<DeclStmt>(s->getEndStmt())->getSingleDecl());
+      const auto method_in = [](const Expr *e) -> const CXXMethodDecl * {
+        const auto *call = e ? dyn_cast<CXXMemberCallExpr>(e->IgnoreImplicit()) : nullptr;
+        return call ? call->getMethodDecl() : nullptr;
+      };
+      const CXXMethodDecl *first = method_in(begin->getInit());
+      const CXXMethodDecl *last = method_in(end->getInit());
+      if (!first || !last || !relied_on(first) || !relied_on(last))
+        return unsupported(s, "a range-based for whose begin() or end() is not a Strict or Trusted method");
+
+      // Pointers and the library's own iterators have nothing that says where they stop, so somebody has to vouch
+      // that end() belongs to begin(). An end() that is not const runs after begin(), and could undo it.
+      const bool follows = begin->getType()->isPointerType() || in_std(record_of(begin->getType()));
+      if (follows && !vouched(last, true))
+        return unsupported(s, "a range-based for whose end() is not one trusted statement");
+      if (!follows && !last->isConst())
+        return unsupported(s, "a range-based for whose end() is not const");
+
+      const auto from = m_temporaries.size();
+      Result range = eval(over);
+      Value held;
+      held.outer = borrow(range, !first->isConst(), loc);
+      held.slots = range.value.slots;
+      const Root *root = new_root("the range", over->getType(), true, loc);
+      m_scopes.back().push_back(root);
+      m_state.values[root] = std::move(held);
+      end_temporaries(from, loc);
+      m_vars[cast<VarDecl>(cast<DeclStmt>(s->getRangeStmt())->getSingleDecl())] = root;
+
+      // Pointers and the library's own iterators are followed here and nowhere else, because this loop is known
+      // to stop at end(). Other iterators are ordinary classes, with operators that are ordinary functions.
+      const QualType type = begin->getType();
+      const std::string library = std_name(record_of(type));
+      const bool plain = type->isPointerType() || library == "__wrap_iter" || library == "__normal_iterator";
+      const Root *it = nullptr;
+      if (plain)
+      {
+        it = new_root("the range", type, false, loc);
+        m_vars[begin] = it;
+        m_scopes.back().push_back(it);
+        const auto temporaries = m_temporaries.size();
+        m_state.values[it].slots = fit(rvalue(begin->getInit()).slots, begin->getInit()->getType(), type);
+        end_temporaries(temporaries, loc);
+        const QualType element = s->getLoopVariable()->getInit()->IgnoreImplicit()->getType();
+        m_ranges[begin] = {it, true, !element.isConstQualified(), root};
+      }
+      else
+      {
+        for (const Expr *e : {s->getCond(), s->getInc()})
+          for (const FunctionDecl *f : calls_in(e))
+            if (!relied_on(f))
+              return unsupported(s, "a range-based for whose iterator is not Strict or Trusted");
+        declare(begin);
+        it = m_vars[begin];
+        declare(end);
+      }
+      Loop loop{s, {}, s->getBody()};
+      loop.test = [this, it, loc, plain, s] {
+        if (!plain)
+          return test(s->getCond());
+        alive(all_of(m_state.values[it].slots), loc);
+        return Test::Either;
+      };
+      loop.variable = s->getLoopVariable();
+      if (!plain)
+        loop.next = s->getInc();
+      visit_loop(loop);
+    }
+
+    // `*it` for the hidden iterator of a range-based for: an element of the range, like `range[i]`.
+    auto Checker::range_element(const Expr *e) -> std::optional<Result>
+    {
+      const Expr *it = nullptr;
+      if (const auto *u = dyn_cast<UnaryOperator>(e); u && u->getOpcode() == UO_Deref)
+        it = u->getSubExpr();
+      if (const auto *c = dyn_cast<CXXOperatorCallExpr>(e); c && c->getOperator() == OO_Star && c->getNumArgs() == 1)
+        it = c->getArg(0);
+      const auto *ref = it ? dyn_cast<DeclRefExpr>(it->IgnoreParenImpCasts()) : nullptr;
+      const auto *var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+      const auto found = var ? m_ranges.find(var) : m_ranges.end();
+      if (found == m_ranges.end())
+        return std::nullopt;
+      const auto [root, view, mut, over] = found->second;
+      const auto loc = e->getExprLoc();
+      Result out;
+      if (!e->isGLValue())
+      {
+        unsupported(e, "a range whose elements are made on the fly");
+        return out;
+      }
+      out.glvalue = true;
+      out.read_only = !mut;
+      Ids inside = all_of(contents(root));
+      if (view)
+      {
+        out.value.outer = inside;
+        if (over)
+          add(inside, all_of(contents(over)));
+      }
+      else
+      {
+        Result self;
+        self.glvalue = true;
+        self.place = Place{root, true, {}};
+        self.value.outer = m_state.values[root].outer;
+        out.value.outer = borrow(self, false, loc, true);
+        if (is_mutable_span(root->type))
+          add(out.value.outer, inside);
+        out.upgrade = Place{root, true, {}};
+        out.upgrade_loan = static_cast<int>(m_loans.size()) - 1;
+      }
+      for (const auto &slot : slots_of(e->getType()))
+        out.value.slots[slot] = inside;
+      return out;
+    }
+
+    auto Checker::visit_switch(const SwitchStmt *s) -> void
+    {
+      open_scope();
+      if (s->getInit())
+        visit(s->getInit());
+      if (s->getConditionVariable())
+        declare(s->getConditionVariable());
+      full(s->getCond());
+      const State entry = m_state;
+      Breaks breaks{{}, m_scopes.size(), false, {}, 0};
+      m_breaks.push_back(&breaks);
+
+      const auto *body = dyn_cast<CompoundStmt>(s->getBody());
+      if (!body)
+        unsupported(s, "a switch without braces");
+      m_state.reachable = false;
+      bool has_default = false;
+      open_scope();
+      if (body)
+        for (const Stmt *c : body->body())
+        {
+          while (const auto *label = dyn_cast<SwitchCase>(c))
+          {
+            if (isa<DefaultStmt>(label))
+            {
+              has_default = true;
+              const auto *e = s->getCond()->IgnoreParenImpCasts()->getType()->getAsCanonical<EnumType>();
+              if (e && m_unit.profile_of(e->getDecl()) != Profile::System)
+                m_unit.error(label->getBeginLoc(), "switch-default",
+                             "a switch over this project's own enum must list every value instead of using default, "
+                             "so that a new value is noticed");
+            }
+            merge(entry);
+            c = label->getSubStmt();
+          }
+          if (has_case(c))
+            unsupported(c, "a case inside another statement");
+          visit(c);
+        }
+      close_scope(s->getEndLoc());
+      m_breaks.pop_back();
+      for (State &b : breaks.states)
+        merge(std::move(b));
+      if (!has_default)
+        merge(entry);
+      close_scope(s->getEndLoc());
+    }
+
+    auto Checker::visit(const Stmt *s) -> void
+    {
+      if (!m_state.reachable || !s)
+        return;
+      if (const auto *a = dyn_cast<AttributedStmt>(s))
+      {
+        for (const Attr *x : a->getAttrs())
+          if (isa<CXXAssumeAttr>(x))
+            m_unit.error(x->getLocation(), "banned", "nothing checks that this assumption is true");
+        if (const auto reason = reason_in(a->getAttrs(), m_ctx.getSourceManager()))
+        {
+          visit_trusted(a->getSubStmt(), a->getAttrs().front()->getLocation(), *reason);
+          if (never_returns(a->getSubStmt()))
+            m_state.reachable = false;
+        }
+        else
+          visit(a->getSubStmt());
+        return;
+      }
+      if (const auto *c = dyn_cast<CompoundStmt>(s))
+        return visit_compound(c, false);
+      if (isa<NullStmt>(s))
+        return;
+      if (const auto *d = dyn_cast<DeclStmt>(s))
+      {
+        for (const Decl *x : d->decls())
+          if (const auto *v = dyn_cast<VarDecl>(x))
+            declare(v);
+          else if (isa<RecordDecl>(x) && !m_lambda)
+            continue; // Checked like any other class.
+          else if (!isa<TypedefNameDecl, EnumDecl, StaticAssertDecl, UsingDecl, UsingDirectiveDecl, UsingShadowDecl,
+                        EmptyDecl>(x))
+            m_unit.error(x->getLocation(), "unsupported", "this declaration is not supported inside a function yet");
+        return;
+      }
+      if (const auto *r = dyn_cast<ReturnStmt>(s))
+        return leave(r->getRetValue(), r->getReturnLoc());
+      if (const auto *i = dyn_cast<IfStmt>(s))
+      {
+        if (i->isConsteval())
+          return unsupported(s, "if consteval");
+        open_scope();
+        if (i->getInit())
+          visit(i->getInit());
+        if (i->getConditionVariable())
+          declare(i->getConditionVariable());
+        if (i->isConstexpr())
+        {
+          if (const auto taken = i->getNondiscardedCase(m_ctx); taken)
+            visit(*taken);
+        }
+        else
+        {
+          Split way = decide(i->getCond());
+          m_state = std::move(way.yes);
+          State other = std::move(way.no);
+          visit(i->getThen());
+          std::swap(m_state, other);
+          visit(i->getElse());
+          merge(std::move(other));
+        }
+        close_scope(s->getEndLoc());
+        return;
+      }
+      if (const auto *w = dyn_cast<SwitchStmt>(s))
+        return visit_switch(w);
+      if (isa<BreakStmt>(s) && !m_breaks.empty())
+      {
+        // Everything declared inside the loop or switch goes out of scope here.
+        leave_scopes(m_breaks.back()->scopes, s->getBeginLoc());
+        m_breaks.back()->states.push_back(m_state);
+        m_state.reachable = false;
+        return;
+      }
+      if (isa<ContinueStmt>(s))
+        for (auto it = m_breaks.rbegin(); it != m_breaks.rend(); ++it)
+          if ((*it)->loop)
+          {
+            leave_scopes((*it)->body_scopes, s->getBeginLoc());
+            (*it)->continues.push_back(m_state);
+            m_state.reachable = false;
+            return;
+          }
+      if (const auto *w = dyn_cast<WhileStmt>(s))
+        return visit_loop({s,
+                           [&] {
+                             if (w->getConditionVariable())
+                               declare(w->getConditionVariable());
+                             return test(w->getCond());
+                           },
+                           w->getBody()});
+      if (const auto *d = dyn_cast<DoStmt>(s))
+        return visit_loop({s, [&] { return test(d->getCond()); }, d->getBody(), nullptr, true});
+      if (const auto *f = dyn_cast<ForStmt>(s))
+      {
+        open_scope();
+        if (f->getInit())
+          visit(f->getInit());
+        if (m_state.reachable)
+          visit_loop({s,
+                      [&] {
+                        if (f->getConditionVariable())
+                          declare(f->getConditionVariable());
+                        return test(f->getCond());
+                      },
+                      f->getBody(), f->getInc()});
+        close_scope(s->getEndLoc());
+        return;
+      }
+      if (const auto *f = dyn_cast<CXXForRangeStmt>(s))
+        return visit_range_for(f);
+      if (const auto *e = dyn_cast<Expr>(s))
+      {
+        const auto from = m_temporaries.size();
+        // A discarded glvalue is not read, but its borrows are still used.
+        Result r = eval(e);
+        if (r.glvalue)
+          alive(r.value.outer, e->getExprLoc());
+        end_temporaries(from, e->getEndLoc());
+        if (never_returns(e))
+          m_state.reachable = false;
+        return;
+      }
+      unsupported(s, std::string("this statement (") + s->getStmtClassName() + ")");
+    }
+
+    auto Checker::declare_params() -> bool
+    {
+      for (unsigned i = 0; i < m_f->getNumParams(); ++i)
+      {
+        const ParmVarDecl *p = m_f->getParamDecl(i);
+        const QualType t = p->getType();
+        // The caller's list outlives the call, and nothing can keep it: no other place may have this type.
+        const bool list = std_name(record_of(t)) == "initializer_list";
+        if (m_lambda && is_mutable_span(t))
+        {
+          m_unit.error(p->getLocation(), "unsupported", "a span that can change something cannot go into a lambda yet");
+          return false;
+        }
+        if (list && !t->isReferenceType())
+        {
+          if (!check_type(elements_of(record_of(t))[0], p->getLocation(), false))
+            return false;
+        }
+        else if (!check_type(t, p->getLocation()))
+          return false;
+        auto root = std::make_unique<Root>(Root{p->getNameAsString(), t.getNonReferenceType(), t->isReferenceType(),
+                                                !t->isLValueReferenceType(), p->getLocation()});
+        Value &v = m_state.values[root.get()];
+        if (root->is_ref)
+          v.outer = region_ids({m_sig.params[i].outer});
+        for (const auto &[s, names] : m_sig.params[i].slots)
+        {
+          v.slots[s] = region_ids(names);
+          note_lambdas(root->type, v.slots[s]);
+          if (is_mutable_span(t))
+            mark_mutable(v.slots[s]);
+        }
+        m_vars[p] = root.get();
+        m_scopes.back().push_back(root.get());
+        m_roots.push_back(std::move(root));
+      }
+      return true;
+    }
+
+    // Finds uses of `this`, and whether each only names a field.
+    struct ThisUses : RecursiveASTVisitor<ThisUses>
+    {
+      std::function<void(const Expr *, const FieldDecl *)> see;
+
+      auto shouldVisitImplicitCode() const -> bool
+      {
+        return true;
+      }
+
+      auto TraverseMemberExpr(MemberExpr *e, DataRecursionQueue * = nullptr) -> bool
+      {
+        const Expr *base = e->getBase()->IgnoreParenImpCasts();
+        if (const auto *f = dyn_cast<FieldDecl>(e->getMemberDecl()); f && isa<CXXThisExpr>(base))
+        {
+          see(e, f);
+          return true;
+        }
+        return TraverseStmt(e->getBase());
+      }
+
+      auto VisitCXXThisExpr(CXXThisExpr *e) -> bool
+      {
+        see(e, nullptr);
+        return true;
+      }
+    };
+
+    // Until a constructor's body starts, only the members that already have a value can be used.
+    auto Checker::check_before_ready(const Expr *e, const std::set<const FieldDecl *> &ready) -> void
+    {
+      ThisUses uses;
+      uses.see = [&](const Expr *at, const FieldDecl *f) {
+        if (f && ready.count(f->getCanonicalDecl()))
+          return;
+        const auto *own = cast<CXXMethodDecl>(m_f)->getParent();
+        if (f && !ready.empty() && cast<CXXRecordDecl>(f->getParent())->getCanonicalDecl() != own->getCanonicalDecl())
+          return; // Base classes come first.
+        m_unit.error(at->getExprLoc(), "uninitialized",
+                     f ? "'" + f->getNameAsString() + "' is used before it has a value"
+                       : std::string("the object is used before all its members have a value"));
+      };
+      if (!isa<CXXDefaultInitExpr>(e))
+        uses.TraverseStmt(const_cast<Expr *>(e));
+    }
+
+    // While an abstract class is being made or destroyed, a virtual call would find no function.
+    auto Checker::check_abstract_this(const Stmt *s) -> void
+    {
+      ThisUses uses;
+      uses.see = [&](const Expr *at, const FieldDecl *f) {
+        if (!f)
+          m_unit.error(at->getExprLoc(), "unsupported",
+                       "a constructor or destructor of a class with pure virtual functions can only use its fields, "
+                       "because a virtual call would find no function");
+      };
+      uses.TraverseStmt(const_cast<Stmt *>(s));
+    }
+
+    auto Checker::run() -> void
+    {
+      const auto loc = m_f->getLocation();
+      const FunctionDecl *first = pattern_of(m_f);
+      m_sig = signature_of(first, m_f);
+      if (!m_sig.problem.empty())
+      {
+        m_unit.error(loc, "missing-lifetime", "this function was not borrow checked: " + m_sig.problem);
+        return;
+      }
+      const FunctionDecl *here = m_f->getTemplateInstantiationPattern() ? nullptr : m_f;
+      if (here && here != first && signature_of(here, m_f).text() != m_sig.text())
+        m_unit.error(loc, "annotation-mismatch", "the lifetimes here differ from the first declaration",
+                     {m_unit.note(first->getLocation(), "it is declared here")});
+
+      m_kept = new_root("what a lambda keeps", m_ctx.VoidPtrTy, false, loc);
+      const auto *method = dyn_cast<CXXMethodDecl>(m_f);
+      if (m_f->isVariadic())
+      {
+        m_unit.error(loc, "unsupported", "variadic functions are not supported yet");
+        return;
+      }
+      if (method)
+        for (const CXXMethodDecl *base : method->overridden_methods())
+          if (signature_of(pattern_of(base), base).text() != m_sig.text())
+            m_unit.error(loc, "annotation-mismatch",
+                         "the lifetimes here differ from the function this overrides, which is what callers see",
+                         {m_unit.note(base->getLocation(), "it is declared here")});
+      if (m_f->getReturnType()->isRValueReferenceType())
+      {
+        m_unit.error(loc, "unsupported", "returning an rvalue reference is not supported");
+        return;
+      }
+      if (!m_f->getReturnType()->isVoidType() && !check_type(m_f->getReturnType(), loc))
+        return;
+
+      // A mutable result must come from something the caller lent mutably.
+      std::set<std::string> from_names;
+      if (mutable_target(m_f->getReturnType()))
+        from_names.insert(m_sig.result.outer);
+      if (is_mutable_span(m_f->getReturnType()))
+        for (const auto &[_, names] : m_sig.result.slots)
+          from_names.insert(names.begin(), names.end());
+      for (const std::string &from : from_names)
+      {
+        bool ok = from != "self" || (method && !method->isConst());
+        for (unsigned i = 0; i < m_sig.params.size(); ++i)
+        {
+          const QualType t = m_f->getParamDecl(i)->getType();
+          if (m_sig.params[i].outer == from && !mutable_target(t))
+            ok = false;
+          if (!is_mutable_span(t))
+            for (const auto &[_, names] : m_sig.params[i].slots)
+              ok = ok && !names.count(from);
+        }
+        if (!ok || from == "static" || m_sig.self.slots.count(from))
+          m_unit.error(loc, "mutable-from-shared", "the result can change something that was only lent for reading");
+      }
+
+      open_scope();
+      if (method && !method->isStatic())
+      {
+        auto root = std::make_unique<Root>(Root{"*this", method->getFunctionObjectParameterType(), true, false, loc});
+        m_this = root.get();
+        m_roots.push_back(std::move(root));
+        // While a constructor or destructor runs, the object cannot be reached by anyone else either.
+        m_state.values[m_this].outer = {region("self")};
+        for (const auto &[s, names] : m_sig.self.slots)
+          m_state.values[m_this].slots[s] = isa<CXXConstructorDecl>(m_f) ? Ids{} : region_ids(names);
+        if (!isa<CXXConstructorDecl>(m_f))
+          note_lambdas(m_this->type, all_of(m_state.values[m_this].slots));
+      }
+      if (!declare_params())
+        return;
+
+      const bool making = isa<CXXConstructorDecl>(m_f);
+      if ((making || isa<CXXDestructorDecl>(m_f)) && method->getParent()->isAbstract())
+      {
+        if (making)
+          for (const CXXCtorInitializer *init : cast<CXXConstructorDecl>(m_f)->inits())
+            check_abstract_this(init->getInit());
+        check_abstract_this(m_f->getBody());
+      }
+      std::set<const FieldDecl *> ready;
+      if (const auto *ctor = dyn_cast<CXXConstructorDecl>(m_f))
+        for (const CXXCtorInitializer *init : ctor->inits())
+        {
+          const Expr *e = init->getInit();
+          check_before_ready(e, ready);
+          if (init->isMemberInitializer())
+            ready.insert(init->getMember()->getCanonicalDecl());
+          if (!init->isMemberInitializer())
+          {
+            // A base holds no borrows. Another constructor of this class may leave some in it.
+            const auto from = m_temporaries.size();
+            const Value v = rvalue(e);
+            if (init->isDelegatingInitializer())
+              for (const auto &[slot, ids] : v.slots)
+                add(m_state.values[m_this].slots[slot], ids);
+            end_temporaries(from, e->getEndLoc());
+            continue;
+          }
+          if (isa<CXXDefaultInitExpr>(e))
+            continue;
+          const FieldDecl *field = init->getMember();
+          const auto from = m_temporaries.size();
+          const Shape shape =
+              shape_of(pattern_of(field)->getType(), field->getType(), [](const char *) { return std::string(); });
+          const auto put = [&](const std::string &name, const Ids &ids) {
+            if (name != "static" && !m_state.values[m_this].slots.count(name))
+              return; // Reported with the class.
+            if (name == "static")
+              only_static(ids, "this field", e->getExprLoc());
+            else
+              add(m_state.values[m_this].slots[name], ids);
+          };
+          Result r = eval(e);
+          const bool full = may_be_empty(field->getType()) && known_full(r);
+          if (field->getType()->isReferenceType())
+            put(shape.outer, borrow(r, mutable_target(field->getType()), e->getExprLoc()));
+          else
+            r.value = load(r, e->getExprLoc());
+          for (const auto &[s, ids] : fit(r.value.slots, e->getType(), field->getType()))
+            for (const auto &n : shape.slots.at(s))
+              put(n, ids);
+          end_temporaries(from, e->getEndLoc());
+          if (Result self = this_object(); full && self.place)
+          {
+            self.place->path.push_back(field);
+            m_state.full.insert(*self.place);
+          }
+        }
+
+      if (const auto *ctor = dyn_cast<CXXConstructorDecl>(m_f); ctor && !ctor->isDelegatingConstructor())
+        for (const FieldDecl *f : ctor->getParent()->fields())
+          if (!f->isUnnamedBitField() && !ready.count(f->getCanonicalDecl()) && leaves_unset(f->getType()))
+            m_unit.error(loc, "uninitialized",
+                         "this constructor leaves '" + f->getNameAsString() +
+                             "' without a value. Give it one before the body",
+                         {m_unit.note(f->getLocation(), "it is declared here")});
+
+      const auto *body = dyn_cast<CompoundStmt>(m_f->getBody());
+      if (!body)
+      {
+        m_unit.error(loc, "unsupported", "function try blocks are not allowed");
+        return;
+      }
+      find_blocks(body, m_blocks, m_bad_blocks);
+      visit_compound(body, true);
+      if (m_state.reachable)
+        leave(nullptr, body->getRBracLoc());
+      check_skipped();
+    }
+
+    // ---- Finding what to check --------------------------------------------------------------------
+
+    // Every lambda outside system headers, by its type. One can be called far from where it is written.
+    class LambdaFinder : public RecursiveASTVisitor<LambdaFinder>
+    {
+  public:
+      LambdaFinder(Unit &unit, Lambdas &lambdas) : m_unit(unit), m_lambdas(lambdas)
+      {
+      }
+
+      auto shouldVisitTemplateInstantiations() const -> bool
+      {
+        return true;
+      }
+
+      auto TraverseDecl(Decl *d) -> bool
+      {
+        if (d && !isa<TranslationUnitDecl>(d) && m_unit.profile_of(d) == Profile::System)
+          return true;
+        return RecursiveASTVisitor::TraverseDecl(d);
+      }
+
+      auto VisitLambdaExpr(LambdaExpr *e) -> bool
+      {
+        m_lambdas.written[e->getLambdaClass()->getCanonicalDecl()] = e;
+        return true;
+      }
+
+  private:
+      Unit &m_unit;
+      Lambdas &m_lambdas;
+    };
+
+    class Finder : public RecursiveASTVisitor<Finder>
+    {
+  public:
+      explicit Finder(Unit &unit, Lambdas &lambdas) : m_unit(unit), m_lambdas(lambdas)
+      {
+      }
+
+      std::vector<const FunctionDecl *> functions;
+      std::vector<const CXXRecordDecl *> classes;
+      std::vector<const VarDecl *> constants;
+
+      auto shouldVisitTemplateInstantiations() const -> bool
+      {
+        return true;
+      }
+
+      auto TraverseLambdaExpr(LambdaExpr *) -> bool
+      {
+        return true; // Reported where it is used, except in specifications.
+      }
+
+      auto VisitFunctionDecl(FunctionDecl *f) -> bool
+      {
+        if (f->isImplicit() || !f->doesThisDeclarationHaveABody())
+          return true;
+        const Profile p = m_unit.profile_of(f);
+        if (p == Profile::System)
+          return true;
+        const Profile declared = m_unit.profile_of(f->getCanonicalDecl());
+        if (declared == Profile::Strict && p != Profile::Strict && p != Profile::Trusted && !trusted_reason(f))
+          m_unit.error(f->getLocation(), "profile",
+                       "this is declared in a Strict file, so it must be defined in a Strict or Trusted one");
+        if (const auto *m = dyn_cast<CXXMethodDecl>(f);
+            m && p != Profile::Strict && p != Profile::Trusted && !trusted_reason(f) && !f->isDependentContext())
+          for (const CXXMethodDecl *base : m->overridden_methods())
+            if (const Profile b = m_unit.profile_of(base); b == Profile::Strict || b == Profile::Trusted)
+              m_unit.error(f->getLocation(), "profile",
+                           "this overrides a function that Strict code may call, so it must be Strict or Trusted too");
+        if (f->isDependentContext())
+        {
+          if (p == Profile::Strict && !used(f))
+            m_unit.warning(f->getLocation(), "not-instantiated",
+                           "'" + f->getQualifiedNameAsString() + "' was not checked: this template is never used here");
+          return true;
+        }
+        check_promise(m_unit, f);
+        if (const auto reason = trusted_reason(f))
+        {
+          if (reason->empty())
+            m_unit.error(
+                f->getLocation(), "trusted-reason",
+                "trusted code must say why: AU_TRUSTED(\"reason\"), or a SAFETY: comment right above AU_UNSAFE");
+          m_unit.results.trusted.push_back({m_unit.position(f->getLocation()), f->getQualifiedNameAsString(), *reason});
+          return true;
+        }
+        if (const auto op = f->getOverloadedOperator();
+            p == Profile::Strict && !isa<CXXMethodDecl>(f) &&
+            (op == OO_New || op == OO_Array_New || op == OO_Delete || op == OO_Array_Delete))
+          m_unit.error(f->getLocation(), "unsupported",
+                       "the whole program would use this operator new or delete, so it must be trusted");
+        if (p == Profile::Strict && !f->isDefaulted())
+          functions.push_back(f);
+        else if (is_proven(f))
+          m_unit.error(f->getLocation(), "spec", "AU_PROVEN needs a Strict file");
+        return true;
+      }
+
+      // Globals and static locals are initialized outside any function check, so only constants are allowed.
+      auto VisitVarDecl(VarDecl *v) -> bool
+      {
+        const Expr *init = v->hasGlobalStorage() && !v->getType()->isDependentType() ? v->getInit() : nullptr;
+        if (!init || init->isValueDependent() || m_unit.profile_of(v) != Profile::Strict || trusted_reason(v) ||
+            (v->getDeclContext()->isFunctionOrMethod() && trusted_reason(cast<Decl>(v->getDeclContext()))))
+          return true;
+        constants.push_back(v); // Checked when every lambda is known.
+        if (!v->hasConstantInitialization())
+          m_unit.error(v->getLocation(), "unsupported",
+                       "a global can only be initialized with a constant in Strict. '" + v->getNameAsString() +
+                           "' is not");
+        return true;
+      }
+
+      auto VisitCXXRecordDecl(CXXRecordDecl *r) -> bool
+      {
+        if (!r->isImplicit())
+          check_thread_marks(m_unit, r);
+        if (r->isThisDeclarationADefinition() && !r->isImplicit() && !r->isLambda() &&
+            m_unit.profile_of(r) == Profile::Trusted && !trusted_reason(r) && lifetimes_of(r).empty())
+          for (const FieldDecl *f : r->fields())
+            if (const QualType t = f->getType();
+                t->isReferenceType() || (t->isPointerType() && !t->isFunctionPointerType()) || is_view(record_of(t)))
+            {
+              m_unit.warning(f->getLocation(), "hidden-borrow",
+                             "'" + r->getNameAsString() +
+                                 "' holds this without AU_LIFETIME, so Strict code will not know "
+                                 "that it borrows. If it owns it, mark the class AU_TRUSTED with that reason");
+              break;
+            }
+        if (!r->isThisDeclarationADefinition() || r->isLambda() || r->isImplicit() ||
+            m_unit.profile_of(r) != Profile::Strict || trusted_reason(r) || r->isDependentContext())
+          return true;
+        classes.push_back(r); // Checked when every lambda is known.
+        return true;
+      }
+
+  private:
+      Unit &m_unit;
+      Lambdas &m_lambdas;
+
+      auto used(const FunctionDecl *f) -> bool
+      {
+        const FunctionDecl *target = f->getCanonicalDecl();
+        for (const FunctionDecl *g : instantiated())
+          if (pattern_of(g) == target)
+            return true;
+        return false;
+      }
+
+      // Every instantiated function body in the unit.
+      auto instantiated() -> const std::vector<const FunctionDecl *> &
+      {
+        struct Collect : RecursiveASTVisitor<Collect>
+        {
+          std::vector<const FunctionDecl *> *out;
+          Unit *unit;
+
+          auto shouldVisitTemplateInstantiations() const -> bool
+          {
+            return true;
+          }
+
+          auto TraverseDecl(Decl *d) -> bool
+          {
+            if (d && !isa<TranslationUnitDecl>(d) && unit->profile_of(d) == Profile::System)
+              return true;
+            return RecursiveASTVisitor::TraverseDecl(d);
+          }
+
+          auto VisitFunctionDecl(FunctionDecl *f) -> bool
+          {
+            if (!f->isDependentContext() && f->doesThisDeclarationHaveABody() && f->isTemplateInstantiation())
+              out->push_back(f);
+            return true;
+          }
+        };
+
+        if (!m_collected)
+        {
+          Collect c;
+          c.out = &m_instantiated;
+          c.unit = &m_unit;
+          c.TraverseDecl(m_unit.ctx.getTranslationUnitDecl());
+          m_collected = true;
+        }
+        return m_instantiated;
+      }
+
+      bool m_collected = false;
+      std::vector<const FunctionDecl *> m_instantiated;
+
+  public:
+      auto check_class(const CXXRecordDecl *r) -> void
+      {
+        const auto loc = r->getLocation();
+        const std::string name = "'" + r->getNameAsString() + "'";
+        if (r->isUnion())
+          return m_unit.error(loc, "banned", "unions are not allowed in Strict");
+        Checker(m_unit, nullptr, m_lambdas).check_field_type(m_unit.ctx.getCanonicalTagType(r), loc);
+        const auto slots = slots_of(m_unit.ctx.getCanonicalTagType(r));
+        for (const CXXMethodDecl *m : r->methods())
+          if (const auto op = m->getOverloadedOperator();
+              (op == OO_New || op == OO_Array_New || op == OO_Delete || op == OO_Array_Delete) && !trusted_reason(m))
+            m_unit.error(m->getLocation(), "unsupported",
+                         "the library would use this class's own operator new or delete, so it must be trusted");
+        if (r->hasAttr<PackedAttr>())
+          m_unit.error(loc, "banned", "a packed class has members that a reference cannot refer to");
+        for (const FieldDecl *f : r->fields())
+        {
+          const QualType t = f->getType();
+          if (f->isMutable() && !trusted_reason(f))
+            m_unit.error(f->getLocation(), "banned", "a mutable field can change behind a shared borrow");
+          if (mutable_target(t) || t->isRValueReferenceType() || holds_raw(t) || is_mutable_span(t))
+          {
+            m_unit.error(f->getLocation(), "unsupported", "a class that holds a mutable borrow is not supported yet");
+            continue;
+          }
+          Checker types(m_unit, nullptr, m_lambdas);
+          if (!types.check_field_type(t, f->getLocation()))
+            continue;
+          const Shape shape = shape_of(pattern_of(f)->getType(), t, [](const char *) { return std::string(); });
+          std::set<std::string> names;
+          if (t->isReferenceType())
+            names.insert(shape.outer);
+          for (const auto &[_, n] : shape.slots)
+            names.insert(n.begin(), n.end());
+          for (const auto &n : names)
+            if (n.empty())
+              m_unit.error(f->getLocation(), "missing-lifetime",
+                           "this field holds a borrow. Give " + name +
+                               " a lifetime with AU_LIFETIME, and the field AU_IN");
+            else if (n != "static" && std::find(slots.begin(), slots.end(), n) == slots.end())
+              m_unit.error(f->getLocation(), "missing-lifetime", name + " has no lifetime '" + n + "'");
+          if (const Expr *init = f->getInClassInitializer(); init && !init->isValueDependent())
+          {
+            bool own = false;
+            ThisUses uses;
+            uses.see = [&](const Expr *, const FieldDecl *) { own = true; };
+            uses.TraverseStmt(const_cast<Expr *>(init));
+            if (own)
+              m_unit.error(init->getExprLoc(), "unsupported",
+                           "the initial value of a field cannot use the object yet. Set it in the constructor");
+            else
+              Checker(m_unit, nullptr, m_lambdas).run_constant(init, t, true);
+          }
+        }
+      }
+    };
+  } // namespace
+
+  auto check_unit(Unit &unit) -> void
+  {
+    Lambdas lambdas;
+    LambdaFinder all(unit, lambdas);
+    all.TraverseDecl(unit.ctx.getTranslationUnitDecl());
+    Finder finder(unit, lambdas);
+    finder.TraverseDecl(unit.ctx.getTranslationUnitDecl());
+    for (const CXXRecordDecl *r : finder.classes)
+      finder.check_class(r);
+    for (const VarDecl *v : finder.constants)
+      if (v->hasConstantInitialization())
+        Checker(unit, nullptr, lambdas).run_constant(v->getInit(), v->getType(), false);
+    for (const FunctionDecl *f : finder.functions)
+    {
+      unit.found.clear();
+      Checker(unit, f, lambdas).run();
+      const std::string name = unit.position(f->getLocation()) + " " + f->getQualifiedNameAsString();
+      unit.results.checked.insert(name);
+      if (!unit.found.empty())
+        unit.results.refused[name].merge(unit.found);
+      if (is_proven(f))
+        unit.results.proven.insert(f->getQualifiedNameAsString());
+    }
+    unit.report_arithmetic();
+    if (unit.unhardened.isValid())
+      unit.error(unit.unhardened, "unhardened",
+                 "Strict relies on the standard library to stop the program at a wrong index or an empty value, and it "
+                 "is built without those checks. With libc++, add "
+                 "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST, and with libstdc++ -D_GLIBCXX_ASSERTIONS. The "
+                 "program itself needs the same flag");
+  }
+
+  auto lifetimes_text(const FunctionDecl *f) -> std::string
+  {
+    const Signature sig = signature_of(pattern_of(f), f);
+    return sig.text() + sig.problem;
+  }
+
+  static auto shape_text(QualType written, QualType actual) -> std::string
+  {
+    const Shape s = shape_of(written, actual, [](const char *) { return std::string("?"); });
+    std::string text = s.outer;
+    for (const auto &[slot, names] : s.slots)
+    {
+      text += ";" + slot + "=";
+      for (const auto &n : names)
+        text += n + ",";
+    }
+    return text;
+  }
+
+  auto lifetimes_text(const VarDecl *v) -> std::string
+  {
+    return shape_text(v->getType(), v->getType());
+  }
+
+  auto lifetimes_text(const CXXRecordDecl *r) -> std::string
+  {
+    std::string text;
+    for (const auto &name : lifetimes_of(r))
+      text += name + ",";
+    for (const FieldDecl *f : r->fields())
+      text += "|" + shape_text(pattern_of(f)->getType(), f->getType());
+    return text + thread_marks_text(r);
+  }
+
+  auto std_class_name(const CXXRecordDecl *r) -> std::string
+  {
+    return std_name(r);
+  }
+
+  auto type_arguments(const CXXRecordDecl *r) -> std::vector<QualType>
+  {
+    return type_args(r);
+  }
+
+  auto is_known_library(const CXXRecordDecl *r) -> bool
+  {
+    return is_known(r);
+  }
+
+  auto find_unmarked(Unit &unit) -> void
+  {
+    struct Marks : RecursiveASTVisitor<Marks>
+    {
+      Unit *unit;
+
+      auto skipped(const Decl *d) const -> bool
+      {
+        const Profile p = unit->profile_of(d);
+        return p == Profile::Legacy || p == Profile::Standard;
+      }
+
+      auto TraverseDecl(Decl *d) -> bool
+      {
+        return !d || !is_ours(*unit, d) || RecursiveASTVisitor::TraverseDecl(d);
+      }
+
+      auto VisitFunctionDecl(FunctionDecl *f) -> bool
+      {
+        if (f->isImplicit() || !f->doesThisDeclarationHaveABody() || f->isDependentContext() || !skipped(f))
+          return true;
+        if (const Signature sig = signature_of(f->getCanonicalDecl(), f); !sig.problem.empty())
+          unit->source(f->getLocation())
+              .unmarked.insert(unit->spot(f->getLocation(), "'" + f->getNameAsString() + "': " + sig.problem));
+        return true;
+      }
+
+      auto VisitFieldDecl(FieldDecl *f) -> bool
+      {
+        const auto *r = dyn_cast<CXXRecordDecl>(f->getParent());
+        const QualType t = f->getType();
+        if (!r || r->isLambda() || r->isDependentContext() || t->isDependentType() || !skipped(f))
+          return true;
+        const Shape shape = shape_of(t, t, [](const char *) { return std::string(); });
+        const bool open = (t->isReferenceType() && shape.outer.empty()) ||
+                          llvm::any_of(shape.slots, [](const auto &s) { return s.second.count("") != 0; });
+        if (open)
+          unit->source(f->getLocation())
+              .unmarked.insert(unit->spot(f->getLocation(), "'" + f->getNameAsString() + "' of '" +
+                                                                r->getNameAsString() +
+                                                                "' holds a borrow. Give the class AU_LIFETIME, and "
+                                                                "the field AU_IN"));
+        return true;
+      }
+    };
+
+    Marks marks;
+    marks.unit = &unit;
+    marks.TraverseDecl(unit.ctx.getTranslationUnitDecl());
+  }
+} // namespace av

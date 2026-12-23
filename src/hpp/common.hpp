@@ -1,0 +1,345 @@
+// auvld: what the checker and the Lean emitter share.
+//
+// Copyright (C) 2026 I-A-S (ias@iasoft.dev)
+// Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)
+//
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
+// Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
+
+#pragma once
+
+#include <clang/AST/ASTContext.h>
+#include <clang/AST/DeclCXX.h>
+#include <clang/AST/DeclTemplate.h>
+#include <clang/AST/ExprCXX.h>
+#include <clang/AST/StmtCXX.h>
+#include <clang/Basic/CodeGenOptions.h>
+#include <clang/Basic/SourceManager.h>
+#include <clang/Sema/Sema.h>
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace av
+{
+  enum class Profile
+  {
+    Legacy,
+    Standard,
+    Strict,
+    Trusted,
+    System, // The standard library and other system headers.
+  };
+
+  auto profile_name(Profile p) -> const char *;
+
+  struct Note
+  {
+    std::string file;
+    unsigned line;
+    std::string text;
+  };
+
+  struct Diagnostic
+  {
+    std::string file;
+    unsigned line;
+    unsigned column;
+    bool error;
+    std::string rule;
+    std::string text;
+    std::vector<Note> notes;
+  };
+
+  struct TrustedEntry
+  {
+    std::string where;
+    std::string what;
+    std::string reason;
+  };
+
+  // Something in a file, for a list of them.
+  struct Spot
+  {
+    unsigned line;
+    unsigned column;
+    std::string text;
+
+    auto operator<=>(const Spot &) const = default;
+  };
+
+  // A file outside the system headers, and what holds for it as a whole.
+  struct Source
+  {
+    Profile profile = Profile::Legacy;
+    bool stated = false;                            // By the file itself, with AU_PROFILE.
+    std::map<std::string, std::set<Spot>> breaches; // Rules of the contract it does not follow, and where.
+    std::set<Spot> unmarked;                        // Borrows without a lifetime, in a file that is not checked.
+  };
+
+  // One declaration of something that has the same name in every file of a program.
+  struct Symbol
+  {
+    enum Kind
+    {
+      Function,
+      Global,
+      Class,
+    };
+
+    Kind kind = Function;
+    std::string name;
+    std::string file;
+    unsigned line = 0;
+    Profile profile = Profile::Legacy;
+    bool trusted = false;
+    bool defined = false;
+    bool shared = false;   // May be defined in many files, if all are the same.
+    bool constant = false; // Has its value before the program starts.
+    bool inside = false;   // Has trusted code in it.
+    std::string type;      // For people: the same type can be printed in more than one way.
+    std::string type_id;   // For comparing.
+    std::string lifetimes;
+    unsigned hash = 0; // Of the code, if it is shared.
+
+    auto operator<=>(const Symbol &) const = default;
+  };
+
+  // One compiled file. The same source can be compiled more than once, in different ways.
+  struct Object
+  {
+    unsigned id = 0;
+    std::string source;
+    bool strict = false;
+    std::set<std::string> checks; // On arithmetic.
+  };
+
+  // Everything one run finds, over all translation units.
+  struct Results
+  {
+    std::vector<Diagnostic> diagnostics;
+    std::vector<TrustedEntry> trusted;
+    std::map<std::string, Source> sources;
+    std::set<std::string> checked;                        // Strict functions checked.
+    std::map<std::string, std::set<std::string>> refused; // Those with an error, and what the errors say.
+    std::set<std::string> proven;                         // Functions marked AU_PROVEN.
+    // Library functions outside the model that were used anyway. True for those that needed the worst assumed.
+    std::map<std::string, bool> library;
+    std::string object;                    // The one being read.
+    std::map<std::string, Object> objects; // By the name of the object file.
+    // Every declaration, by the name that the linker uses, and the objects that contain it.
+    std::map<std::string, std::map<Symbol, std::set<unsigned>>> symbols;
+    // What Strict code uses without having seen its definition: the file and place, and the objects.
+    std::map<std::string, std::map<std::pair<std::string, Spot>, std::set<unsigned>>> elsewhere;
+
+    // Functions that were taken to have no trusted code, because their class went to another thread: the place, the
+    // class, and the objects.
+    std::map<std::string, std::map<std::pair<std::string, Spot>, std::set<unsigned>>> untrusted;
+
+    std::set<std::string> seen; // Diagnostics already reported, because headers are parsed many times.
+
+    // Main file to generated Lean, and to the names that need a proof.
+    std::map<std::string, std::string> lean;
+    std::map<std::string, std::vector<std::string>> lean_names;
+
+    auto errors() const -> unsigned;
+  };
+
+  // What to do with code that does not follow the contract, or that was not checked at all.
+  enum class Compliance
+  {
+    Off, // Only say what was not checked.
+    Warn,
+    Error,
+  };
+
+  struct Options
+  {
+    Compliance compliance = Compliance::Warn;
+    Profile default_profile = Profile::Legacy;
+    bool emit_lean = false;
+  };
+
+  // One translation unit.
+  class Unit
+  {
+public:
+    Unit(clang::ASTContext &ctx, clang::Sema &sema, const clang::CodeGenOptions &codegen, Results &results,
+         const Options &options);
+
+    clang::ASTContext &ctx;
+    clang::Sema &sema;
+    const clang::CodeGenOptions &codegen;
+    Results &results;
+    const Options &options;
+    std::set<std::string> found; // What the errors in the function being checked say, even if reported before.
+
+    auto error(clang::SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes = {}) -> void;
+    auto warning(clang::SourceLocation loc, std::string rule, std::string text) -> void;
+    // Notes that the program relies on `f` to stop it when it is called wrongly. Reported once per file.
+    auto need_hardening(const clang::FunctionDecl *f, clang::SourceLocation loc) -> void;
+    clang::SourceLocation unhardened; // The first call to one that does not.
+
+    // The same for arithmetic that C++ leaves undefined: in `e` itself, or in what a library function does.
+    auto need_arithmetic(const clang::Expr *e) -> void;
+    auto need_library_arithmetic(const clang::FunctionDecl *f, clang::SourceLocation loc) -> void;
+    auto report_arithmetic() -> void;
+    auto arithmetic_checks(clang::SourceLocation loc) const -> std::set<std::string>;
+
+    // Checks that a global that Strict code reads has its value, or notes that another file has to say so.
+    auto use_global(const clang::VarDecl *v, clang::SourceLocation loc) -> void;
+    auto use_elsewhere(const std::string &name, clang::SourceLocation loc) -> void;
+    // Notes that `r` can only go to another thread if `f`, which is defined in another file, has no trusted code.
+    auto use_untrusted(const clang::CXXRecordDecl *r, const clang::FunctionDecl *f, clang::SourceLocation loc) -> void;
+
+    auto source(clang::SourceLocation loc) -> Source &;
+    auto spot(clang::SourceLocation loc, std::string text) -> Spot;
+    auto breach(clang::SourceLocation loc, const std::string &rule, std::string text) -> void;
+
+    auto again(const Diagnostic &d) -> void; // Something found before, unless it is still reported.
+    auto note(clang::SourceLocation loc, std::string text) -> Note;
+    auto position(clang::SourceLocation loc) -> std::string;
+
+    auto profile_of(clang::SourceLocation loc) -> Profile;
+
+    auto profile_of(const clang::Decl *d) -> Profile
+    {
+      return profile_of(d->getLocation());
+    }
+
+private:
+    std::map<clang::FileID, Profile> m_profiles;
+    std::set<std::string> undefined;    // The checks that are missing,
+    clang::SourceLocation undefined_at; // and the first place that needs one.
+
+    auto need(unsigned needs, clang::SourceLocation loc) -> void;
+
+    auto report(bool is_error, clang::SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes)
+        -> void;
+    auto read_profiles(const clang::DeclContext *dc) -> void;
+  };
+
+  // The declaration as its author wrote it. Clang drops type annotations when it instantiates templates,
+  // so lifetimes are always read from here.
+  auto pattern_of(const clang::FunctionDecl *f) -> const clang::FunctionDecl *;
+  auto pattern_of(const clang::CXXRecordDecl *r) -> const clang::CXXRecordDecl *;
+  auto pattern_of(const clang::FieldDecl *f) -> const clang::FieldDecl *;
+
+  // The text of the `// SAFETY:` comment right above the line that `loc` was written on. Empty if there is none.
+  auto safety_comment(const clang::SourceManager &sm, clang::SourceLocation loc) -> std::string;
+
+  // The reason given for trusted code, if `attrs` marks any: AU_TRUSTED("reason"), or Auxid's AU_UNSAFE with a
+  // SAFETY comment above it.
+  template<typename Attrs>
+  auto reason_in(const Attrs &attrs, const clang::SourceManager &sm) -> std::optional<std::string>
+  {
+    for (const clang::Attr *a : attrs)
+    {
+      const auto *s = llvm::dyn_cast<clang::SuppressAttr>(a);
+      if (!s || s->diagnosticIdentifiers_size() == 0)
+        continue;
+      if (*s->diagnosticIdentifiers_begin() == "au::unsafe")
+        return safety_comment(sm, s->getLocation());
+      if (*s->diagnosticIdentifiers_begin() != "au::trusted")
+        continue;
+      return s->diagnosticIdentifiers_size() > 1 ? (s->diagnosticIdentifiers_begin() + 1)->str() : std::string();
+    }
+    return std::nullopt;
+  }
+
+  // Whether `d` belongs to a file of the project that this unit compiles: not to a system header, not to a module,
+  // which is checked where it is compiled, and not to the validator's own header.
+  auto is_ours(Unit &unit, const clang::Decl *d) -> bool;
+
+  auto trusted_reason(const clang::Decl *d) -> std::optional<std::string>;
+
+  enum class Spec
+  {
+    None,
+    Requires,
+    Ensures,
+    Proven,
+  };
+
+  // Which specification statement this is, if it is one.
+  auto spec_kind(const clang::Stmt *s) -> Spec;
+
+  // The condition of an AU_REQUIRES or AU_ENSURES. `result` receives the variable that names the result.
+  auto spec_condition(Unit &unit, const clang::FunctionDecl *f, const clang::Stmt *s, const clang::VarDecl *&result)
+      -> const clang::Expr *;
+
+  auto is_proven(const clang::FunctionDecl *f) -> bool;
+
+  // Which translation unit is being read. What is remembered about declarations is only valid for one of them, and the
+  // address of its ASTContext does not tell, because the next one can get the same address.
+  auto unit_number() -> unsigned;
+
+  // The lifetimes that a declaration states or implies, for comparing it with another one.
+  auto lifetimes_text(const clang::FunctionDecl *f) -> std::string;
+  auto lifetimes_text(const clang::VarDecl *v) -> std::string;
+  auto lifetimes_text(const clang::CXXRecordDecl *r) -> std::string;
+
+  // ---- Callers
+
+  // What the caller of an AU_NEEDS_TRUSTED function promises.
+  auto caller_promise(const clang::FunctionDecl *f) -> std::optional<std::string>;
+  // Reports a use of `f` in Strict code, if only trusted code may use it, or a constructor that it passes things to.
+  auto check_caller(Unit &unit, const clang::FunctionDecl *f, llvm::ArrayRef<const clang::Expr *> args,
+                    clang::SourceLocation loc) -> bool;
+  // Which parameters are AU_NULL_TERMINATED, and "result" if what the function returns is.
+  auto terminated_text(const clang::FunctionDecl *f) -> std::string;
+  auto returns_terminated(const clang::FunctionDecl *f) -> bool;
+  // Whether a char pointer surely points at text that ends in a null character.
+  auto is_terminated(const clang::Expr *e) -> bool;
+  auto check_promise(Unit &unit, const clang::FunctionDecl *f) -> void;
+
+  // ---- Threads
+
+  // The name of a standard library class, or nothing. Classes in a namespace of their own have it in front.
+  auto std_class_name(const clang::CXXRecordDecl *r) -> std::string;
+  auto type_arguments(const clang::CXXRecordDecl *r) -> std::vector<clang::QualType>;
+  // A library class that Strict code can use, because its type shows everything it holds.
+  auto is_known_library(const clang::CXXRecordDecl *r) -> bool;
+
+  // What a function needs of its parameters, and of its object (-1): true for AU_NEEDS_SYNC, false for AU_NEEDS_SEND.
+  struct Needs
+  {
+    std::set<std::pair<int, bool>> marks;
+
+    auto text() const -> std::string;
+  };
+
+  auto needs_of(const clang::FunctionDecl *f) -> Needs;
+  // Which parameter of `written` became parameter `i` of `actual`, which can have more or fewer because of a pack.
+  auto written_index(const clang::FunctionDecl *written, const clang::FunctionDecl *actual, unsigned i)
+      -> std::optional<unsigned>;
+  auto has_trusted_code(Unit &unit, const clang::FunctionDecl *f) -> bool;
+  // Checks what a call hands to other threads.
+  auto check_threads(Unit &unit, const clang::FunctionDecl *f, llvm::ArrayRef<const clang::Expr *> args,
+                     clang::SourceLocation loc) -> void;
+  auto check_thread_marks(Unit &unit, const clang::CXXRecordDecl *r) -> void;
+  auto thread_marks_text(const clang::CXXRecordDecl *r) -> std::string;
+
+  // Whether a cast to an enum without a fixed type gives a value that the enum can hold.
+  auto in_enum_range(const clang::CastExpr *e, const clang::ASTContext &ctx) -> bool;
+
+  // What the syntax tree does not show.
+  struct Written
+  {
+    std::vector<clang::SourceLocation> pragmas;
+    std::vector<std::pair<clang::SourceLocation, std::string>> unknown; // Attributes that Clang ignores.
+  };
+
+  auto check_written(Unit &unit, const Written &written) -> void;
+  auto check_unit(Unit &unit) -> void;
+  auto emit_unit(Unit &unit) -> void;
+  auto check_compliance(Unit &unit) -> void;
+  // Finds the borrows that lack a lifetime in files that are not borrow checked.
+  auto find_unmarked(Unit &unit) -> void;
+  // Turns what holds for whole files into reports, once every unit has been read.
+  auto summarize(Results &results, const Options &options) -> void;
+} // namespace av

@@ -11,7 +11,12 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 # Every suite is a script that gets the path of auvld and exits with 0 if all is well.
 set(suites
+    rules
     normal
+    modules
+    hardening
+    compliance
+    arithmetic
 )
 
 foreach(suite IN LISTS suites)
