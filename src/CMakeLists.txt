@@ -16,6 +16,7 @@ add_executable(auvld
     cpp/compliance.cpp
     cpp/lean.cpp
     cpp/link.cpp
+    cpp/sanitize.cpp
     cpp/threads.cpp
     cpp/written.cpp
 )
@@ -30,5 +31,6 @@ target_compile_options(auvld PRIVATE -Wall -Wextra)
 add_dependencies(auvld clang-resource-headers)
 
 target_compile_definitions(auvld PRIVATE
+    AUXID_CLANG="${CMAKE_CXX_COMPILER}"
     AUXID_ROOT_DIR="${auvld_ROOT}"
 )

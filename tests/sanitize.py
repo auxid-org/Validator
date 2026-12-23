@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Checks that --sanitize finds what only shows when the code runs, in single files and in CMake projects.
+
+usage: sanitize.py <auvld>
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TOOL = pathlib.Path(sys.argv[1]).resolve()
+CLANG = os.environ.get("AUXID_CLANG", "/opt/homebrew/opt/llvm/bin/clang++")
+FLAGS = ["-std=c++20", f"-I{ROOT}/include", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST", "-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", "-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow"]
+if sys.platform == "darwin":
+    FLAGS += ["-isysroot", subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()]
+START = "#include <auxid/validator.hpp>\n#include <memory>\n#include <thread>\n#include <vector>\nAU_PROFILE(strict);\n"
+
+# All of these pass the other checks, because the mistake is in trusted code.
+FREED = START + '''auto f() -> int
+{
+  int *p = nullptr;
+  AU_TRUSTED("wrong on purpose")
+  {
+    p = new int(1);
+    delete p;
+    return *p;
+  }
+}
+'''
+OVERFLOW = START + '''auto f(int x) -> int
+{
+  return x + 1;
+}
+'''
+RACE = START + '''int g_n = 0;
+AU_TRUSTED("wrong on purpose") auto f() -> int
+{
+  std::thread a([] { ++g_n; });
+  std::thread b([] { ++g_n; });
+  a.join();
+  b.join();
+  return g_n;
+}
+'''
+CLEAN = START + '''auto f() -> int
+{
+  std::vector<int> v(3);
+  return v[2];
+}
+'''
+MAIN = "\nAU_TRUSTED(\"the program\") auto main() -> int\n{\n  return %s == 12345;\n}\n"
+MAX = "f(2147483647)"
+
+CMAKE = '''cmake_minimum_required(VERSION 3.28)
+project(p CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+enable_testing()
+option(EXTRA "" OFF)
+if(EXTRA)
+  add_compile_definitions(EXTRA=1)
+endif()
+add_executable(t a.cpp)
+target_include_directories(t PRIVATE "%s/include")
+%s
+'''
+TEST = "add_test(NAME t COMMAND t)"
+HIDDEN = "add_test(NAME t COMMAND sh -c \"$<TARGET_FILE:t> > /dev/null 2>&1; exit 0\")"
+
+failures = []
+
+
+def tool(args, cwd, env=None):
+    return subprocess.run([TOOL, "check", "--compliance=off", *args], capture_output=True, text=True, cwd=cwd, env={**os.environ, **(env or {})})
+
+
+def judge(name, done, code, wanted, place=None):
+    out = done.stdout + done.stderr
+    if done.returncode != code or wanted not in out or (place and place not in out):
+        failures.append(f"{name}: exit {done.returncode} instead of {code}, or no '{wanted}' at '{place}'\n{out[-1500:]}")
+
+
+def file_case(name, source, option, code, wanted, place=None):
+    with tempfile.TemporaryDirectory() as d:
+        temporary = pathlib.Path(d) / "tmp"
+        temporary.mkdir()
+        (pathlib.Path(d) / "a.cpp").write_text(source)
+        done = tool([*option, "a.cpp", "--", *FLAGS], d, {"TMPDIR": str(temporary)})
+        judge(name, done, code, wanted, place)
+        if left := [p.name for p in temporary.iterdir() if p.name.startswith("auxid")]:
+            failures.append(f"{name}: left {left} behind")
+
+
+def project_case(name, source, rest, option, code, wanted, place=None, keep=False):
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d).resolve()
+        (root / "a.cpp").write_text(source)
+        (root / "CMakeLists.txt").write_text(CMAKE % (ROOT, rest))
+        made = subprocess.run(["cmake", "-S", root, "-B", root / "b", "-G", "Ninja", f"-DCMAKE_CXX_COMPILER={CLANG}",
+                               "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_BUILD_TYPE=Debug",
+                               "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ " + " ".join(FLAGS[2:5])], capture_output=True, text=True)
+        if made.returncode:
+            failures.append(f"{name}: {made.stderr}")
+            return
+        before = sorted(p.name for p in root.iterdir())
+        option = [o.replace("KEEP", str(root / "kept")) for o in option]
+        done = tool([*option, "-p", "b", "a.cpp"], root)
+        judge(name, done, code, wanted, place)
+        if keep:
+            judge(name + ", again", tool([*option, "-p", "b", "a.cpp"], root), code, wanted, place)
+            if not (root / "kept").is_dir():
+                failures.append(f"{name}: the directory was not kept")
+        elif before != sorted(p.name for p in root.iterdir()):
+            failures.append(f"{name}: changed the project")
+
+
+def json_case():
+    with tempfile.TemporaryDirectory() as d:
+        (pathlib.Path(d) / "a.cpp").write_text(FREED + MAIN % "f()")
+        found = json.loads(tool(["--json", "--sanitize", "a.cpp", "--", *FLAGS], d).stdout)["diagnostics"]
+        if [(f["rule"], f["line"], len(f["notes"])) for f in found] != [("sanitizer", 13, 2)]:
+            failures.append(f"json: {found}")
+
+
+ON = ["--sanitize"]
+F = (file_case,)
+P = (project_case,)
+CASES = [
+    (*F, "not asked for", FREED + MAIN % "f()", [], 0, "0 errors"),
+    (*F, "switched off", FREED + MAIN % "f()", ["--sanitize=off"], 0, "0 errors"),
+    (*F, "freed memory", FREED + MAIN % "f()", ON, 1, "heap-use-after-free", "a.cpp:13"),
+    (*F, "overflow", OVERFLOW + MAIN % MAX, ON, 1, "signed integer overflow", "a.cpp:8"),
+    (*F, "overflow that does not happen", OVERFLOW + MAIN % "f(1)", ON, 0, "the program ran, 0 problems"),
+    # The program is built to stop at it anyway, and here it says why.
+    (*F, "overflow, but only address", OVERFLOW + MAIN % MAX, ["--sanitize=address"], 1, "signed integer overflow", "a.cpp:8"),
+    (*F, "race", RACE + MAIN % "f()", ["--sanitize=thread"], 1, "data race", "a.cpp:"),
+    (*F, "race, and both kinds", RACE + MAIN % "f()", ["--sanitize=address,thread"], 1, "sanitizers (thread)", "sanitizers (address)"),
+    (*F, "clean", CLEAN + MAIN % "f()", ON, 0, "0 problems"),
+    (*F, "no main", CLEAN, ON, 2, "could not be built into one program"),
+    (*F, "unknown name", CLEAN + MAIN % "f()", ["--sanitize=adress"], 2, "does not know 'adress'"),
+    (*F, "never ends", CLEAN + MAIN % "1 == 1 && [] { while (true) {} return 1; }()", [*ON, "--sanitize-timeout=2"], 1, "ended with an error"),
+    (*P, "project", FREED + MAIN % "f()", TEST, ON, 1, "heap-use-after-free", "a.cpp:13"),
+    (*P, "project, report hidden by the test", FREED + MAIN % "f()", HIDDEN, ON, 1, "heap-use-after-free", "a.cpp:13"),
+    (*P, "clean project", CLEAN + MAIN % "f()", TEST, ON, 0, "1 tests ran, 0 problems"),
+    (*P, "project without tests", CLEAN + MAIN % "f()", "", ON, 1, "no tests"),
+    (*P, "failing test", CLEAN + "\nAU_TRUSTED(\"the program\") auto main() -> int { return 3; }\n", TEST, ON, 1, "although it reports nothing: t"),
+    (*P, "failing test, both kinds", CLEAN + "\nAU_TRUSTED(\"the program\") auto main() -> int { return 3; }\n", TEST, ["--sanitize=address,thread"], 1,
+     "sanitizers (thread): 1 tests ran, 1 problems", "sanitizers (address): 1 tests ran, 1 problems"),
+    (*P, "skipped test", CLEAN + MAIN % "f()", TEST + "\nadd_test(NAME bad COMMAND false)", [*ON, "--sanitize-ctest=--exclude-regex=bad"], 0,
+     "1 tests ran, 0 problems"),
+    (*P, "extra argument", CLEAN + "#ifndef EXTRA\n#error EXTRA is off\n#endif\n".replace("error", "warning") + "\nAU_TRUSTED(\"x\") auto main() -> int\n{\n#ifdef EXTRA\n  return 0;\n#else\n  return 1;\n#endif\n}\n",
+     TEST, [*ON, "--sanitize-cmake=-DEXTRA=ON"], 0, "1 tests ran, 0 problems"),
+    (*P, "kept directory", FREED + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 1, "heap-use-after-free", "a.cpp:13", True),
+    (*P, "does not build", CLEAN + "#ifndef __auxid_validator__\n#error no\n#endif\n" + MAIN % "f()", TEST, ON, 2, "could not be built with sanitizers"),
+    (json_case,),
+]
+with ThreadPoolExecutor(6) as pool:
+    for done in [pool.submit(c[0], *c[1:]) for c in CASES]:
+        done.result()
+print(f"{len(CASES)} cases, {len(failures)} problems")
+print("\n".join(failures))
+sys.exit(bool(failures))

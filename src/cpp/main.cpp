@@ -8,6 +8,7 @@
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 #include "link.hpp"
+#include "sanitize.hpp"
 
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/FrontendActions.h>
@@ -49,6 +50,25 @@ static llvm::cl::opt<bool> g_verify("verify",
 static llvm::cl::opt<bool> g_bv("allow-bv-decide",
                                 llvm::cl::desc("Accept proofs that use bv_decide, which trusts compiled code"),
                                 llvm::cl::cat(g_category));
+
+static llvm::cl::opt<std::string>
+    g_sanitize("sanitize",
+               llvm::cl::desc("Also build with sanitizers and run the tests: address, undefined, thread, or off "
+                              "(default: off, and address,undefined when no value is given)"),
+               llvm::cl::ValueOptional, llvm::cl::init("off"), llvm::cl::cat(g_category));
+static llvm::cl::list<std::string>
+    g_sanitize_cmake("sanitize-cmake", llvm::cl::desc("An argument for CMake when building with sanitizers"),
+                     llvm::cl::cat(g_category));
+static llvm::cl::list<std::string>
+    g_sanitize_ctest("sanitize-ctest", llvm::cl::desc("An argument for ctest, such as --exclude-regex=name"),
+                     llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string>
+    g_sanitize_dir("sanitize-dir",
+                   llvm::cl::desc("Build with sanitizers here and keep it, instead of in a temporary directory"),
+                   llvm::cl::cat(g_category));
+static llvm::cl::opt<unsigned> g_sanitize_timeout("sanitize-timeout",
+                                                  llvm::cl::desc("Seconds for each test (default: 300)"),
+                                                  llvm::cl::init(300), llvm::cl::cat(g_category));
 
 namespace
 {
@@ -469,6 +489,39 @@ namespace
       llvm::outs() << "  " << n << "\n";
   }
 
+  // What to build again with sanitizers: the project, if there is a build directory, or else the files given.
+  auto sanitize_options(const CommonOptionsParser &parsed, bool fixed_flags) -> av::SanitizeOptions
+  {
+    av::SanitizeOptions o;
+    o.kinds = g_sanitize.empty() ? "address,undefined" : g_sanitize.getValue();
+    o.cmake_args = {g_sanitize_cmake.begin(), g_sanitize_cmake.end()};
+    o.ctest_args = {g_sanitize_ctest.begin(), g_sanitize_ctest.end()};
+    o.keep_dir = g_sanitize_dir;
+    o.seconds = g_sanitize_timeout;
+    for (const auto &f : parsed.getSourcePathList())
+      o.files.push_back(fs::absolute(f).string());
+    if (fixed_flags)
+    {
+      for (const CompileCommand &c : const_cast<CommonOptionsParser &>(parsed).getCompilations().getCompileCommands(
+               parsed.getSourcePathList().front()))
+        for (size_t i = 1; i + 1 < c.CommandLine.size(); ++i) // Between the program and the file.
+          o.flags.push_back(c.CommandLine[i]);
+      return o;
+    }
+    const auto &all = llvm::cl::getRegisteredOptions();
+    if (const auto p = all.find("p"); p != all.end())
+      o.build_dir = *static_cast<llvm::cl::opt<std::string> *>(p->second);
+    // Without -p, the build directory was found next to the first file or above it.
+    for (fs::path d = fs::path(o.files.front()).parent_path(); o.build_dir.empty(); d = d.parent_path())
+      if (fs::exists(d / "compile_commands.json"))
+        o.build_dir = fs::canonical(d / "compile_commands.json").parent_path().string();
+      else if (d == d.parent_path())
+        break;
+    if (o.build_dir.empty())
+      o.build_dir = ".";
+    return o;
+  }
+
   constexpr const char *USAGE = "usage: auvld <command> [options] <files> [-- compiler flags]\n"
                                 "\n"
                                 "  check      check every file against its profile\n"
@@ -476,7 +529,9 @@ namespace
                                 "  prove      also run Lean and check the proofs\n"
                                 "  report     also list trusted code and what needs a proof\n"
                                 "\n"
-                                "  --compliance=error fails for code that is not Rigid C++ compliant or not checked\n";
+                                "  --compliance=error fails for code that is not Rigid C++ compliant or not checked\n"
+                                "  --sanitize also builds the project with sanitizers in a temporary directory and\n"
+                                "             runs its tests\n";
 } // namespace
 
 auto main(int argc, const char **argv) -> int
@@ -545,6 +600,9 @@ auto main(int argc, const char **argv) -> int
 
   Factory factory(results, options);
   const int status = tool.run(&factory);
+  av::SanitizeResult sanitized{true, ""};
+  if (status == 0 && g_sanitize != "off")
+    sanitized = av::sanitize(results, sanitize_options(*parsed, fixed_flags));
   std::string compared;
   if (status == 0)
   {
@@ -572,6 +630,12 @@ auto main(int argc, const char **argv) -> int
     return 2;
   }
 
+  if (!sanitized.ran)
+  {
+    llvm::errs() << "the sanitizers did not run, so nothing is known about what happens when the code does\n";
+    return 2;
+  }
+
   bool ok = results.errors() == 0;
   if (ok && options.emit_lean)
     ok = update_lean(results);
@@ -584,6 +648,8 @@ auto main(int argc, const char **argv) -> int
     llvm::outs() << results.checked.size() << " Strict functions checked, " << results.errors() << " errors\n";
     if (!compared.empty())
       llvm::outs() << compared << "\n";
+    if (!sanitized.summary.empty())
+      llvm::outs() << sanitized.summary << "\n";
     const auto skipped = std::count_if(results.sources.begin(), results.sources.end(), [](const auto &s) {
       return s.second.profile == av::Profile::Standard || s.second.profile == av::Profile::Legacy;
     });

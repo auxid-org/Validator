@@ -18,6 +18,7 @@ set(suites
     modules
     attacks
     hardening
+    sanitize
     compliance
     arithmetic
     link
