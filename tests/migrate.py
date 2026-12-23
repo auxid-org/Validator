@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as d:
     write(START)
     code, out = run("report", "--json", "src/base.h", "src/base.cc")
     expect("only some files", json.loads(out)["functions"] == 2 and len(json.loads(out)["order"]) == 1, out)
-    expect("exclude", "text" not in run("report", "--exclude=src/text")[1])
+    expect("exclude", "text" not in run("report", "--exclude=src/text.cc", "--exclude=src/text.h")[1])
     expect("changes nothing", before == {f: f.read_bytes() for f in d.rglob("src/*")})
 
     write({"src/base.h": BASE_H.replace("#pragma once\n", "#pragma once\n#include <auxid/validator.hpp>\n")})

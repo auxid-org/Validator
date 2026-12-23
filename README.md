@@ -25,6 +25,8 @@ auvld prove examples/arena/arena.cpp -- -std=c++20 -Iinclude -D_LIBCPP_HARDENING
 
 auvld uses files from this source tree and from its build directory when it runs, so keep both.
 
+The programs also work [through one command, `auxid`](#one-command-auxid), which finds the flags by itself.
+
 | Command | Does |
 |---------|------|
 | `check` | Checks every file against its profile |
@@ -34,6 +36,51 @@ auvld uses files from this source tree and from its build directory when it runs
 | `explain` | Says what each rule wants, and how such code is usually fixed: `auvld explain maybe-empty` |
 
 `--agent` is for [AI agents](#output-for-ai-agents), and `--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). Without `--`, the compiler flags come from `compile_commands.json` (`-p build`).
+
+## One command: auxid
+
+`auxid` is a front end for every tool. It makes the build directory that auvld needs, with the right compiler, flags and modules, and keeps it up to date.
+
+```bash
+auxid new executable Hello
+```
+
+```bash
+cd Hello && auxid validate
+```
+
+| Command | Does |
+|---------|------|
+| `new <type> <name>` | Makes a project with Auxid that builds, and passes as Strict. `auxid new` lists the types |
+| `validate [files]` | Runs `auvld check` on the project, or on some files or folders of it |
+| `prove`, `report`, `explain` | The same commands of auvld |
+| `migrate report`, `baseline`, `check` | Runs [auxid-migrate](#moving-an-existing-project-to-strict) |
+| `doctor` | Says what is missing on this computer |
+
+Options such as `--agent` and `--sanitize` work here too. Settings are in `auxid.json` at the top of the project, and all of them can be left out:
+
+```json
+{
+  "profile": "strict",
+  "compliance": "error",
+  "believe": ["libauxid/"],
+  "exclude": ["third_party/"],
+  "cmake": ["-DMY_OPTION=ON"]
+}
+```
+
+| Setting | Means |
+|---------|-------|
+| `profile`, `compliance` | As the options of auvld |
+| `paths` | Only check these files and folders |
+| `exclude` | Other people's libraries. They are treated like system headers: not checked, and Strict code needs a wrapper with trusted code to call them |
+| `believe` | Libraries that are checked in a project of their own, such as Auxid. Strict code may call them, and their lifetimes are taken as they are written |
+| `cmake` | Arguments for configuring `out/auxid`, the build directory that it makes |
+| `build` | Another build directory to use instead. `auxid` does not configure or build that one |
+
+**Only believe what really is checked.** A mistake in a library that is believed is not found here, also not when one of its templates is used with a type of yours. The output says how many files were believed. auvld has the same two settings as `--exclude=PATH` and `--believe=PATH`.
+
+It needs CMake, or a `build` with a `compile_commands.json`.
 
 ## What it looks like
 
@@ -333,6 +380,8 @@ An agent, like anyone in a hurry, may silence a report instead of fixing the cod
 ```bash
 auxid-migrate report -p=build --exclude=third_party/
 ```
+
+`auxid migrate report` does the same, and makes the build directory.
 
 The report has:
 

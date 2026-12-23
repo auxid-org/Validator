@@ -43,19 +43,24 @@ target_compile_definitions(auvld PRIVATE
     AUXID_ROOT_DIR="${auvld_ROOT}"
 )
 
-# Runs auvld, which has to be in the same directory.
-add_executable(auxid-migrate
-    migrate/main.cpp
-    cpp/rules.cpp
-    cpp/system.cpp
-)
+# These run auvld, which has to be in the same directory.
+add_executable(auxid-migrate migrate/main.cpp cpp/rules.cpp)
+add_executable(auxid cli/main.cpp)
 
-target_include_directories(auxid-migrate PRIVATE hpp)
-target_link_libraries(auxid-migrate PRIVATE libauxid auvld::clang)
-target_compile_options(auxid-migrate PRIVATE -Wall -Wextra)
-if(WIN32)
-    target_sources(auxid-migrate PRIVATE auvld.manifest)
-    target_compile_definitions(auxid-migrate PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
+foreach(tool IN ITEMS auxid-migrate auxid)
+    target_sources(${tool} PRIVATE cpp/database.cpp cpp/system.cpp)
+    target_include_directories(${tool} PRIVATE hpp)
+    target_link_libraries(${tool} PRIVATE libauxid auvld::clang)
+    target_compile_options(${tool} PRIVATE -Wall -Wextra)
+    target_compile_definitions(${tool} PRIVATE
+        AUXID_CLANG="${CMAKE_CXX_COMPILER}"
+        AUXID_ROOT_DIR="${auvld_ROOT}"
+    )
+    if(WIN32)
+        target_sources(${tool} PRIVATE auvld.manifest)
+        target_compile_definitions(${tool} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+endforeach()
 
 add_dependencies(auxid-migrate auvld)
+add_dependencies(auxid auvld auxid-migrate)

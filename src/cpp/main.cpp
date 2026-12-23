@@ -57,6 +57,12 @@ static llvm::cl::opt<unsigned> g_limit("limit",
 static llvm::cl::opt<std::string> g_since(
     "since", llvm::cl::desc("Warn about changes since this git commit that make auvld check less"),
     llvm::cl::cat(g_category));
+static llvm::cl::list<std::string> g_exclude(
+    "exclude", llvm::cl::desc("Files or folders of other libraries, which are treated like system headers"),
+    llvm::cl::cat(g_category));
+static llvm::cl::list<std::string> g_believe(
+    "believe", llvm::cl::desc("Files or folders of libraries that are checked in a project of their own"),
+    llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_verify("verify",
                                     llvm::cl::desc("Fail if a .gen.lean file is out of date, instead of writing it"),
                                     llvm::cl::cat(g_category));
@@ -184,14 +190,26 @@ namespace
 
   struct Pragmas : PPCallbacks
   {
-    Pragmas(const SourceManager &sm, av::Written &written, Includes &includes)
-        : sm(sm), written(written), includes(includes)
+    Pragmas(SourceManager &sm, const av::Options &options, av::Written &written, Includes &includes)
+        : sm(sm), options(options), written(written), includes(includes)
     {
     }
 
-    const SourceManager &sm;
+    SourceManager &sm;
+    const av::Options &options;
     av::Written &written;
     Includes &includes;
+
+    // Does what #pragma GCC system_header at the top of an excluded file would do.
+    void FileChanged(SourceLocation loc, FileChangeReason reason, SrcMgr::CharacteristicKind kind, FileID) override
+    {
+      if (reason != EnterFile || kind != SrcMgr::C_User || options.exclude.empty() || !loc.isFileID())
+        return;
+      const FileID id = sm.getFileID(loc);
+      const auto file = sm.getFileEntryRefForID(id);
+      if (id != sm.getMainFileID() && file && av::is_in(av::shorten(file->getName().str()), options.exclude))
+        sm.AddLineNote(sm.getLocForStartOfFile(id), 2, -1, false, false, SrcMgr::C_System); // The next line is 2.
+    }
 
     void InclusionDirective(SourceLocation loc, const Token &, StringRef, bool, CharSourceRange,
                             OptionalFileEntryRef file, StringRef, StringRef, const clang::Module *, bool,
@@ -267,7 +285,7 @@ namespace
 
     auto CreateASTConsumer(CompilerInstance &ci, StringRef) -> std::unique_ptr<ASTConsumer> override
     {
-      ci.getPreprocessor().addPPCallbacks(std::make_unique<Pragmas>(ci.getSourceManager(), written, includes));
+      ci.getPreprocessor().addPPCallbacks(std::make_unique<Pragmas>(ci.getSourceManager(), options, written, includes));
       DiagnosticsEngine &diags = ci.getDiagnostics();
       for (const unsigned id : IGNORED)
         diags.setSeverity(id, diag::Severity::Warning, SourceLocation());
@@ -337,6 +355,7 @@ namespace
                                                    {"strict_functions_refused", std::move(refused)},
                                                    {"trusted", std::move(trusted)},
                                                    {"trusted_library", std::move(library)},
+                                                   {"believed", llvm::json::Array(r.believed)},
                                                    {"proven", llvm::json::Array(r.proven)}}));
       return;
     }
@@ -643,6 +662,8 @@ auto main(int argc, const char **argv) -> int
     return 2;
   }
 
+  options.exclude = {g_exclude.begin(), g_exclude.end()};
+  options.believe = {g_believe.begin(), g_believe.end()};
   if (g_compliance == "off")
     options.compliance = av::Compliance::Off;
   else if (g_compliance == "error")
@@ -722,6 +743,10 @@ auto main(int argc, const char **argv) -> int
     if (ok && command == "prove")
       ok = prove(results);
   };
+  const std::string believed = results.believed.empty() ? ""
+                                                        : std::to_string(results.believed.size()) +
+                                                              (results.believed.size() == 1 ? " file" : " files") +
+                                                              " of other projects believed, not checked";
   if (g_agent)
   {
     av::AgentReport agent;
@@ -741,6 +766,8 @@ auto main(int argc, const char **argv) -> int
       agent.incomplete = "the sanitizers did not run, so nothing is known about what happens when the code does";
     else if (!not_compared.empty())
       agent.incomplete = "the changes could not be read: " + not_compared;
+    if (!believed.empty())
+      agent.summaries.push_back(believed);
     for (const std::string &s : {compared, sanitized.summary})
       if (!s.empty())
         agent.summaries.push_back(s);
@@ -774,6 +801,8 @@ auto main(int argc, const char **argv) -> int
   if (!g_json && !g_agent)
   {
     llvm::outs() << results.checked.size() << " Strict functions checked, " << results.errors() << " errors\n";
+    if (!believed.empty())
+      llvm::outs() << believed << "\n";
     if (!compared.empty())
       llvm::outs() << compared << "\n";
     if (!sanitized.summary.empty())

@@ -1,0 +1,203 @@
+{
+  "version": 4,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28
+  },
+  "include": [
+    "libauxid/CMakePresets.json"
+  ],
+  "configurePresets": [
+    {
+      "name": "@NAME@-x64-linux",
+      "displayName": "@NAME@ Linux x64 (Clang)",
+      "inherits": "x64-linux",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-linux-clang.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-arm64-linux",
+      "displayName": "@NAME@ Linux ARM64 (Clang Cross)",
+      "inherits": "arm64-linux",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-linux-clang.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-arm64-linux-native",
+      "displayName": "@NAME@ Linux ARM64 native (Clang)",
+      "inherits": "arm64-linux-native",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-linux-native-clang.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-x64-linux-gcc",
+      "displayName": "@NAME@ Linux x64 (GCC 15.2)",
+      "inherits": "x64-linux-gcc",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-linux-gcc.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-arm64-linux-gcc",
+      "displayName": "@NAME@ Linux ARM64 (GCC 15.2 Cross)",
+      "inherits": "arm64-linux-gcc",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-linux-gcc.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-arm64-darwin",
+      "displayName": "@NAME@ macOS ARM64 (LLVM Clang)",
+      "inherits": "arm64-darwin",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-darwin-clang.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-x64-darwin",
+      "displayName": "@NAME@ macOS Intel (LLVM Clang)",
+      "inherits": "x64-darwin",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-darwin-clang.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-x64-windows-mingw-gcc",
+      "displayName": "@NAME@ Windows x64 (MinGW GCC 15.2)",
+      "inherits": "x64-windows-mingw-gcc",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-windows-mingw-gcc.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-x64-windows-clang",
+      "displayName": "@NAME@ Windows x64 (Clang)",
+      "inherits": "x64-windows-clang",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-windows-clang.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-arm64-windows-clang",
+      "displayName": "@NAME@ Windows ARM64 (Clang Cross)",
+      "inherits": "arm64-windows-clang",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-windows-clang.cmake"
+      }
+    },
+    {
+      "name": "@NAME@-wasm32-emscripten",
+      "displayName": "@NAME@ WebAssembly (Emscripten)",
+      "inherits": "wasm32-emscripten",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/wasm32-emscripten-clang.cmake"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "@NAME@-x64-linux",
+      "configurePreset": "@NAME@-x64-linux"
+    },
+    {
+      "name": "@NAME@-arm64-linux",
+      "configurePreset": "@NAME@-arm64-linux"
+    },
+    {
+      "name": "@NAME@-arm64-linux-native",
+      "configurePreset": "@NAME@-arm64-linux-native"
+    },
+    {
+      "name": "@NAME@-x64-linux-gcc",
+      "configurePreset": "@NAME@-x64-linux-gcc"
+    },
+    {
+      "name": "@NAME@-arm64-linux-gcc",
+      "configurePreset": "@NAME@-arm64-linux-gcc"
+    },
+    {
+      "name": "@NAME@-arm64-darwin",
+      "configurePreset": "@NAME@-arm64-darwin"
+    },
+    {
+      "name": "@NAME@-x64-windows-mingw-gcc",
+      "configurePreset": "@NAME@-x64-windows-mingw-gcc"
+    },
+    {
+      "name": "@NAME@-x64-windows-clang",
+      "configurePreset": "@NAME@-x64-windows-clang"
+    },
+    {
+      "name": "@NAME@-arm64-windows-clang",
+      "configurePreset": "@NAME@-arm64-windows-clang"
+    },
+    {
+      "name": "@NAME@-wasm32-emscripten",
+      "configurePreset": "@NAME@-wasm32-emscripten"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "@NAME@-x64-linux",
+      "configurePreset": "@NAME@-x64-linux",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "@NAME@-x64-linux-gcc",
+      "configurePreset": "@NAME@-x64-linux-gcc",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "@NAME@-arm64-darwin",
+      "configurePreset": "@NAME@-arm64-darwin",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "@NAME@-x64-windows-mingw-gcc",
+      "configurePreset": "@NAME@-x64-windows-mingw-gcc",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "@NAME@-x64-windows-clang",
+      "configurePreset": "@NAME@-x64-windows-clang",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "@NAME@-wasm32-emscripten",
+      "configurePreset": "@NAME@-wasm32-emscripten",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

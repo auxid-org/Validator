@@ -76,7 +76,7 @@ namespace av
           if (!is_ours(m_unit, d))
             return true;
           const bool holds = isa<NamespaceDecl, LinkageSpecDecl, ExportDecl>(d);
-          if (!holds && (m_unit.profile_of(d) != Profile::Strict || trusted_reason(d)))
+          if (!holds && (!m_unit.is_checked(d->getLocation()) || trusted_reason(d)))
             return true;
         }
         return RecursiveASTVisitor::TraverseDecl(d);
@@ -94,7 +94,7 @@ namespace av
 
       auto VisitDecl(Decl *d) -> bool
       {
-        if (m_unit.profile_of(d) != Profile::Strict)
+        if (!m_unit.is_checked(d->getLocation()))
           return true;
         for (const Attr *a : d->attrs())
           if (a->isInherited() && m_unit.profile_of(a->getLocation()) == Profile::System)
@@ -181,7 +181,7 @@ namespace av
                                                                     {"GCC", "visibility"},
                                                                     {"clang", "diagnostic"},
                                                                     {"clang", "unsafe_buffer_usage"}};
-      if (unit.profile_of(loc) != Profile::Strict)
+      if (!unit.is_checked(loc))
         return;
       const auto words = words_of(unit, loc);
       for (const auto &a : allowed)
@@ -247,7 +247,7 @@ namespace av
     const auto &sm = unit.ctx.getSourceManager();
     Attributes(unit).TraverseDecl(unit.ctx.getTranslationUnitDecl());
     for (const auto &[loc, name] : written.unknown)
-      if (unit.profile_of(loc) == Profile::Strict)
+      if (unit.is_checked(loc))
         unit.error(loc, "banned", "Clang ignores the attribute " + name + ", and another compiler may not");
     for (const SourceLocation loc : written.pragmas)
       check_pragma(unit, loc);

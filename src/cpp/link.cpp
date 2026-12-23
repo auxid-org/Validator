@@ -110,7 +110,8 @@ namespace av
           s.hash = const_cast<FunctionDecl *>(from && from->hasBody() ? from : f)->getODRHash();
         const bool pure = f->isPureVirtual();
         const std::string name = symbol_name(f, *m_mangler);
-        if (!s.defined && !pure && !s.trusted && s.profile == Profile::Strict && f->isUsed() && !f->isDefined() &&
+        if (!s.defined && !pure && !s.trusted && s.profile == Profile::Strict &&
+            m_unit.origin_of(f->getLocation()) != Origin::Believed && f->isUsed() && !f->isDefined() &&
             !(from && from->isDefined()))
           use(name, f->getLocation());
         add(name, std::move(s));
@@ -591,7 +592,8 @@ namespace av
                    {note(v->getLocation(), "it is declared here")});
     if (!v->isExternallyVisible() || v->isThisDeclarationADefinition() == VarDecl::Definition)
       return;
-    use_elsewhere(symbol_name(v, *names_for(ctx)), loc);
+    if (origin_of(v->getLocation()) != Origin::Believed)
+      use_elsewhere(symbol_name(v, *names_for(ctx)), loc);
   }
 
   auto record_unit(Unit &unit) -> void

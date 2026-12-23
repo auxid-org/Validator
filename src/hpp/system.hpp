@@ -34,6 +34,12 @@ namespace av
   // The part of a path after the last separator.
   auto file_name(llvm::StringRef path) -> std::string;
 
+  // A path as people write it: from the current directory if it is below that, without symbolic links, and with /.
+  auto shorten(const std::string &file) -> std::string;
+
+  // Whether a path from shorten() has one of these in it, as whole names: "third_party/" or "src/old.cpp".
+  auto is_in(llvm::StringRef file, const std::vector<std::string> &places) -> bool;
+
   // The program itself if it is given with a directory, or else where PATH has it. Nothing if it is not there.
   auto find_program(const std::string &program) -> std::optional<std::string>;
 } // namespace av

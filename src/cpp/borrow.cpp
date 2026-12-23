@@ -101,6 +101,28 @@ namespace av
       return n == "basic_string_view" || n == "span";
     }
 
+    auto lifetimes_of(const CXXRecordDecl *r) -> std::vector<std::string>;
+
+    // What std::format and fmt::format take. It is a view of the text, and its type arguments only describe the
+    // values that are printed.
+    auto is_format_string(const CXXRecordDecl *r) -> bool
+    {
+      if (!r || !r->getIdentifier())
+        return false;
+      if (std_name(r) == "basic_format_string")
+        return true;
+      const DeclContext *dc = r->getDeclContext();
+      while (dc->isInlineNamespace())
+        dc = dc->getParent();
+      const auto *ns = dyn_cast<NamespaceDecl>(dc);
+      if (r->getName() != "fstring" || !ns || ns->getName() != "fmt" ||
+          !ns->getParent()->getRedeclContext()->isTranslationUnit() || !r->hasDefinition())
+        return false;
+      // Anyone can write a class with this name, and one that holds its type arguments is something else.
+      return lifetimes_of(r).empty() && r->getNumBases() == 0 &&
+             llvm::none_of(pattern_of(r)->fields(), [](const FieldDecl *f) { return f->getType()->isDependentType(); });
+    }
+
     // A span that can change what it refers to: a mutable borrow that is a value. Whoever copies it borrows it.
     auto is_mutable_span(QualType t) -> bool
     {
@@ -110,8 +132,6 @@ namespace av
     }
 
     // The standard library classes the model covers.
-    auto lifetimes_of(const CXXRecordDecl *r) -> std::vector<std::string>;
-
     auto is_modelled(const CXXRecordDecl *r) -> bool
     {
       static const std::set<std::string> names = {"basic_string",
@@ -303,7 +323,7 @@ namespace av
       const CXXRecordDecl *r = record_of(t);
       if (!r)
         return {};
-      if (is_view(r))
+      if (is_view(r) || is_format_string(r))
         return {""};
       if (r->isLambda())
         return r->captures().empty() ? std::vector<std::string>{} : std::vector<std::string>{"[]"};
@@ -1911,6 +1931,8 @@ namespace av
         return bad("unsupported", "the type '" + t.getAsString(m_ctx.getPrintingPolicy()) + "' is not supported yet");
       if (r->isUnion())
         return bad("banned", "unions are not allowed in Strict");
+      if (is_format_string(r))
+        return true;
       const Profile p = m_unit.profile_of(r);
       if (std_name(r) == "initializer_list")
         return bad("unsupported",
@@ -2064,6 +2086,10 @@ namespace av
 
       if (auto element = range_element(e))
         return std::move(*element);
+      // Made by the compiler, so its text is a constant that is never gone. fmt::runtime makes one that borrows.
+      if (const auto *c = dyn_cast<ConstantExpr>(e);
+          c && c->isImmediateInvocation() && is_format_string(record_of(c->getType())))
+        return {{{}, {{"", {}}}}, {}, false, {}, {}, -1, false};
       if (const auto *c = dyn_cast<ConstantExpr>(e))
         return eval(c->getSubExpr());
       if (const auto *c = dyn_cast<SubstNonTypeTemplateParmExpr>(e))
@@ -5907,6 +5933,13 @@ namespace av
       auto shouldVisitTemplateInstantiations() const -> bool
       {
         return true;
+      }
+
+      auto TraverseDecl(Decl *d) -> bool
+      {
+        if (d && !isa<TranslationUnitDecl>(d) && m_unit.origin_of(d->getLocation()) != Origin::Project)
+          return true;
+        return RecursiveASTVisitor::TraverseDecl(d);
       }
 
       auto TraverseLambdaExpr(LambdaExpr *) -> bool

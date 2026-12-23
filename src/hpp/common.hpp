@@ -149,6 +149,7 @@ namespace av
     std::map<std::string, Source> sources;
     std::set<std::string> checked;                        // Strict functions checked.
     std::map<std::string, std::set<std::string>> refused; // Those with an error, and what the errors say.
+    std::set<std::string> believed;                       // Files of --believe that were used.
     std::set<std::string> proven;                         // Functions marked AU_PROVEN.
     // Library functions outside the model that were used anyway. True for those that needed the worst assumed.
     std::map<std::string, bool> library;
@@ -182,12 +183,22 @@ namespace av
     Error,
   };
 
+  // Whose code something is, apart from system headers.
+  enum class Origin
+  {
+    Project,
+    Excluded,
+    Believed,
+  };
+
   struct Options
   {
     Compliance compliance = Compliance::Warn;
     Profile default_profile = Profile::Legacy;
     bool emit_lean = false;
     bool find_promises = false;
+    std::vector<std::string> exclude; // Other libraries, treated like system headers.
+    std::vector<std::string> believe; // Libraries that are checked in a project of their own.
   };
 
   // One translation unit.
@@ -233,6 +244,14 @@ public:
 
     auto profile_of(clang::SourceLocation loc) -> Profile;
 
+    auto origin_of(clang::SourceLocation loc) -> Origin;
+
+    // Whether this is Strict code of the project itself. What is believed is Strict too, but not checked here.
+    auto is_checked(clang::SourceLocation loc) -> bool
+    {
+      return profile_of(loc) == Profile::Strict && origin_of(loc) == Origin::Project;
+    }
+
     auto profile_of(const clang::Decl *d) -> Profile
     {
       return profile_of(d->getLocation());
@@ -240,6 +259,7 @@ public:
 
 private:
     std::map<clang::FileID, Profile> m_profiles;
+    std::map<clang::FileID, Origin> m_origins;
     std::set<std::string> undefined;    // The checks that are missing,
     clang::SourceLocation undefined_at; // and the first place that needs one.
 

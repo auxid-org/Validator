@@ -20,6 +20,7 @@ set(suites
     hardening
     agent
     migrate
+    cli
     sanitize
     compliance
     arithmetic
@@ -34,3 +35,6 @@ foreach(suite IN LISTS suites)
         set_tests_properties(${suite} PROPERTIES ENVIRONMENT "AUXID_CLANG=${CMAKE_CXX_COMPILER}")
     endif()
 endforeach()
+
+# Builds Auxid, twice.
+set_tests_properties(cli PROPERTIES TIMEOUT 900)

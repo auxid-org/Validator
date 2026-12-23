@@ -8,6 +8,7 @@
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 #include "common.hpp"
+#include "system.hpp"
 
 #include <clang/Lex/MacroInfo.h>
 #include <clang/Lex/Preprocessor.h>
@@ -102,14 +103,42 @@ namespace av
     }
   }
 
+  auto Unit::origin_of(SourceLocation loc) -> Origin
+  {
+    if (options.exclude.empty() && options.believe.empty())
+      return Origin::Project;
+    const auto &sm = ctx.getSourceManager();
+    const FileID id = sm.getFileID(sm.getExpansionLoc(loc));
+    const auto [it, added] = m_origins.emplace(id, Origin::Project);
+    if (!added)
+      return it->second;
+    const auto file = sm.getFileEntryRefForID(id);
+    if (!file)
+      return it->second;
+    const std::string name = shorten(file->getName().str());
+    if (is_in(name, options.exclude))
+      it->second = Origin::Excluded;
+    else if (is_in(name, options.believe))
+    {
+      it->second = Origin::Believed;
+      results.believed.insert(name);
+    }
+    return it->second;
+  }
+
   auto Unit::profile_of(SourceLocation loc) -> Profile
   {
     const auto &sm = ctx.getSourceManager();
     loc = sm.getExpansionLoc(loc);
     if (loc.isInvalid() || sm.isInSystemHeader(loc))
       return Profile::System;
+    const Origin origin = origin_of(loc);
+    if (origin == Origin::Excluded)
+      return Profile::System;
     const auto it = m_profiles.find(sm.getFileID(loc));
-    return it == m_profiles.end() ? options.default_profile : it->second;
+    if (it != m_profiles.end())
+      return it->second;
+    return origin == Origin::Believed ? Profile::Strict : options.default_profile;
   }
 
   auto Unit::source(SourceLocation loc) -> Source &
@@ -325,7 +354,8 @@ namespace av
       return true;
     if (const auto *ns = dyn_cast<NamespaceDecl>(d); ns && ns->getQualifiedNameAsString() == "au::validator")
       return false;
-    return !d->isFromASTFile() && unit.profile_of(d) != Profile::System;
+    return !d->isFromASTFile() && unit.profile_of(d) != Profile::System &&
+           unit.origin_of(d->getLocation()) != Origin::Believed;
   }
 
   auto spec_kind(const Stmt *s) -> Spec

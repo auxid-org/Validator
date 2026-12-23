@@ -14,6 +14,7 @@
 #include <llvm/Support/Program.h>
 
 #include <cstdlib>
+#include <filesystem>
 
 #if defined(_WIN32)
 #  include <llvm/Support/JSON.h>
@@ -23,8 +24,33 @@
 #  include <windows.h>
 #endif
 
+using llvm::StringRef;
+
 namespace av
 {
+  auto shorten(const std::string &file) -> std::string
+  {
+    std::error_code failed;
+    static const std::string here = std::filesystem::weakly_canonical(".", failed).generic_string() + "/";
+    const std::string path = std::filesystem::weakly_canonical(file, failed).generic_string();
+    if (failed || path.empty())
+      return file;
+    return StringRef(path).starts_with(here) ? path.substr(here.size()) : path;
+  }
+
+  auto is_in(StringRef file, const std::vector<std::string> &places) -> bool
+  {
+    const std::string all = "/" + file.str() + "/";
+    for (const std::string &p : places)
+    {
+      StringRef name = StringRef(p).trim("/");
+      name.consume_front("./");
+      if (!name.empty() && StringRef(all).contains("/" + name.str() + "/"))
+        return true;
+    }
+    return false;
+  }
+
   auto set_env(const char *name, const std::string &value) -> void
   {
 #if defined(_WIN32)

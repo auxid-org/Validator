@@ -10,6 +10,7 @@
 // Runs auvld on every file as if it were Strict, many at a time, and puts the results together. It only says what keeps
 // the code from being checked. How the code looks is the business of its authors, so nothing here is about style.
 
+#include "database.hpp"
 #include "rules.hpp"
 #include "system.hpp"
 
@@ -34,13 +35,16 @@
 
 using namespace llvm;
 namespace fs = std::filesystem;
+using av::shorten;
 
 static cl::OptionCategory g_category("auxid-migrate");
 static cl::list<std::string> g_paths(cl::Positional, cl::desc("[files or folders to count]"), cl::cat(g_category));
 static cl::opt<std::string> g_build("p", cl::desc("Build directory with compile_commands.json (default: build)"),
                                     cl::init("build"), cl::cat(g_category));
-static cl::list<std::string> g_exclude("exclude", cl::desc("Leave out paths that contain this, such as third_party/"),
-                                       cl::cat(g_category));
+static cl::list<std::string> g_exclude("exclude", cl::desc("Files or folders of other libraries"), cl::cat(g_category));
+static cl::list<std::string> g_believe(
+    "believe", cl::desc("Files or folders of libraries that are checked in a project of their own"),
+    cl::cat(g_category));
 static cl::opt<std::string> g_baseline("baseline", cl::desc("The baseline file (default: auxid-baseline.json)"),
                                        cl::init("auxid-baseline.json"), cl::cat(g_category));
 static cl::opt<bool> g_accept("accept-new", cl::desc("Let 'baseline' add problems to a baseline that exists"),
@@ -176,24 +180,18 @@ namespace
     return text;
   }
 
-  auto shorten(const std::string &file) -> std::string
-  {
-    static const std::string here = fs::weakly_canonical(fs::current_path()).string() + "/";
-    std::error_code failed;
-    const std::string path = fs::weakly_canonical(file, failed).generic_string();
-    if (failed)
-      return file;
-    return StringRef(path).starts_with(here) ? path.substr(here.size()) : path;
-  }
-
   // Whether a path from the current directory belongs to the project.
   auto is_ours(StringRef file) -> bool
   {
     static const std::string build = shorten(g_build) + "/";
     if (file.starts_with("/") || file.starts_with(build))
       return false;
-    return std::none_of(g_exclude.begin(), g_exclude.end(),
-                        [&](const std::string &e) { return !e.empty() && file.contains(e); });
+    static const std::vector<std::string> others = [] {
+      std::vector<std::string> all(g_exclude.begin(), g_exclude.end());
+      all.insert(all.end(), g_believe.begin(), g_believe.end());
+      return all;
+    }();
+    return !av::is_in(file, others);
   }
 
   // Whether it is one that was asked for.
@@ -286,39 +284,26 @@ namespace
 
   auto read_project(Project &project, const std::string &auvld) -> bool
   {
-    const std::string database = g_build + "/compile_commands.json";
-    const auto text = MemoryBuffer::getFile(database);
-    if (!text)
+    std::string why;
+    const std::set<std::string> all = av::compiled_files(g_build, why);
+    if (all.empty())
     {
-      fail(database + " is missing. With CMake, configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON, and pass -p=<dir>");
-      return false;
-    }
-    Expected<json::Value> commands = json::parse((*text)->getBuffer());
-    if (!commands || !commands->getAsArray())
-    {
-      if (!commands)
-        consumeError(commands.takeError());
-      fail(database + " cannot be read");
+      fail(why + ". The build directory is -p=<dir>");
       return false;
     }
     std::set<std::string> sources;
     unsigned in_c = 0;
-    for (const json::Value &v : *commands->getAsArray())
-      if (const json::Object *o = v.getAsObject())
+    for (const std::string &file : all)
+      if (is_ours(shorten(file)))
       {
-        const fs::path file = o->getString("file").value_or("").str();
-        const std::string path =
-            (file.is_absolute() ? file : fs::path(o->getString("directory").value_or("").str()) / file).string();
-        if (!is_ours(shorten(path)))
-          continue;
-        if (StringRef(path).ends_with(".c"))
+        if (StringRef(file).ends_with(".c"))
           ++in_c;
         else
-          sources.insert(path);
+          sources.insert(file);
       }
     if (sources.empty())
     {
-      fail("no C++ file in " + database + " is below the current directory. Run this from the top of the project");
+      fail("no C++ file of " + g_build + " is below the current directory. Run this from the top of the project");
       return false;
     }
     if (in_c != 0)
@@ -330,6 +315,11 @@ namespace
       fail("cannot create a temporary directory");
       return false;
     }
+    std::vector<std::string> others;
+    for (const std::string &e : g_exclude)
+      others.push_back("--exclude=" + e);
+    for (const std::string &b : g_believe)
+      others.push_back("--believe=" + b);
     std::mutex lock;
     std::vector<std::string> files(sources.begin(), sources.end());
     {
@@ -339,8 +329,10 @@ namespace
           const std::string base = (dir + "/" + Twine(i)).str();
           const std::string out = base + ".json";
           const std::string err = base + ".txt";
-          const std::vector<StringRef> args = {auvld,   "check", "--profile=strict", "--compliance=off", "--json", "-p",
-                                               g_build, files[i]};
+          std::vector<StringRef> args = {auvld, "check", "--profile=strict", "--compliance=off", "--json",
+                                         "-p",  g_build};
+          args.insert(args.end(), others.begin(), others.end());
+          args.push_back(files[i]);
           const int code =
               sys::ExecuteAndWait(auvld, args, std::nullopt, {StringRef(), StringRef(out), StringRef(err)});
           const auto printed = MemoryBuffer::getFile(out);
@@ -814,12 +806,17 @@ namespace
     strings(o->getArray("paths"), paths);
     std::set<std::string> exclude;
     strings(o->getArray("exclude"), exclude);
+    std::set<std::string> believe;
+    strings(o->getArray("believe"), believe);
     if (g_paths.empty())
       for (const std::string &p : paths)
         g_paths.push_back(p);
     if (g_exclude.empty())
       for (const std::string &e : exclude)
         g_exclude.push_back(e);
+    if (g_believe.empty())
+      for (const std::string &e : believe)
+        g_believe.push_back(e);
     return true;
   }
 
@@ -847,6 +844,7 @@ namespace
     out << formatv("{0:2}\n", json::Value(json::Object{{"version", 1},
                                                        {"paths", json::Array(g_paths)},
                                                        {"exclude", json::Array(g_exclude)},
+                                                       {"believe", json::Array(g_believe)},
                                                        {"build_settings", json::Array(b.settings)},
                                                        {"unreadable", json::Array(b.unreadable)},
                                                        {"not_looked_into", std::move(unseen)},
@@ -985,7 +983,8 @@ namespace
       "  check     fail only for problems that are not in the baseline\n"
       "\n"
       "  -p=DIR          the build directory, with compile_commands.json (default: build)\n"
-      "  --exclude=TEXT  leave out paths that contain this, such as third_party/\n"
+      "  --exclude=PATH  files or folders of other libraries, such as third_party/\n"
+      "  --believe=PATH  the same for libraries that are checked in a project of their own, such as Auxid\n"
       "\n"
       "Run it from the top of the project. It never changes your code.\n";
 } // namespace

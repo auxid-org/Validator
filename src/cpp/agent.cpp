@@ -29,14 +29,6 @@ namespace av
 {
   namespace
   {
-    // As short as it can be opened from the current directory.
-    auto short_path(const std::string &file) -> std::string
-    {
-      static const std::string here = fs::current_path().string() + "/";
-      const StringRef f = file;
-      return f.starts_with(here) ? f.drop_front(here.size()).str() : file;
-    }
-
     auto one_line(std::string text) -> std::string
     {
       std::replace(text.begin(), text.end(), '\n', ' ');
@@ -76,7 +68,7 @@ namespace av
       std::string notes;
       constexpr size_t MOST = 10;
       for (size_t i = 0; i < d.notes.size() && i < MOST; ++i)
-        notes += " | " + (d.notes[i].file == d.file ? "" : short_path(d.notes[i].file) + ":") +
+        notes += " | " + (d.notes[i].file == d.file ? "" : shorten(d.notes[i].file) + ":") +
                  std::to_string(d.notes[i].line) + " " + one_line(d.notes[i].text);
       if (d.notes.size() > MOST)
         notes += " | and " + std::to_string(d.notes.size() - MOST) + " more";
@@ -113,8 +105,8 @@ namespace av
       if (report.limit != 0 && i >= report.limit)
         ++left_out[d.rule];
       else
-        out << short_path(d.file) << ":" << lines[i].places << " " << (d.error ? "error " : "warning ") << d.rule
-            << ": " << one_line(d.text) << lines[i].notes << "\n";
+        out << shorten(d.file) << ":" << lines[i].places << " " << (d.error ? "error " : "warning ") << d.rule << ": "
+            << one_line(d.text) << lines[i].notes << "\n";
     }
     if (!left_out.empty())
     {

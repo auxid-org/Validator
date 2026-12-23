@@ -1,0 +1,6 @@
+{
+  "profile": "strict",
+  "compliance": "error",
+  "believe": ["libauxid/"],
+  "exclude": ["libauxid/include/auxid/vendor/"]
+}
