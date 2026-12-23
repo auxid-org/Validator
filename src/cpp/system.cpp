@@ -51,15 +51,7 @@ namespace av
   auto is_plain_path(const std::string &path) -> bool
   {
 #if defined(_WIN32)
-    if (llvm::isASCII(path) || old_encoding() == CP_UTF8)
-      return true;
-    std::wstring wide(path.size(), L'\0');
-    const int units = ::MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), wide.data(),
-                                            static_cast<int>(wide.size()));
-    BOOL replaced = FALSE;
-    const int bytes =
-        ::WideCharToMultiByte(old_encoding(), WC_NO_BEST_FIT_CHARS, wide.data(), units, nullptr, 0, nullptr, &replaced);
-    return bytes != 0 && !replaced;
+    return llvm::isASCII(path);
 #else
     static_cast<void>(path);
     return true;

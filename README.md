@@ -201,7 +201,7 @@ auvld check --sanitize -p build-validator src/main.cpp
 | `--sanitize-dir=DIR` | Builds in `DIR` and keeps it, so that the next run is faster |
 | `--sanitize-timeout=SECONDS` | Stops a test that takes longer. The default is 300 |
 
-Reports are errors with the rule `sanitizer`. A test that fails for another reason is an error too, and so is a project without tests. It needs Clang or GCC. Data races cannot be found on Windows, because Clang has no ThreadSanitizer there.
+Reports are errors with the rule `sanitizer`. A test that fails for another reason is an error too, and so is a project without tests. It needs Clang or GCC. Data races cannot be found on Windows, because Clang has no ThreadSanitizer there. `--sanitize-dir` also has to be a path in plain ASCII there. The project itself can be anywhere.
 
 ## Arithmetic
 
