@@ -25,6 +25,7 @@
 //                                          On a function: its result is.
 //   AU_REQUIRES(condition);                What the function needs. Checked on entry under RIGID_RUNTIME_VALIDATION.
 //   AU_ENSURES(result, condition);         What the function promises about its result. Checked by check --sanitize.
+//   AU_INVARIANT(condition);               In a class: what is true of each object between calls. Checked by check --sanitize.
 //   AU_ASSERT(condition);                  What is true here. Checked under RIGID_RUNTIME_VALIDATION too.
 //   AU_PROVEN;                             The promise must be proven in Lean.
 
@@ -70,6 +71,12 @@ namespace au::validator
 #  define AU_ASSERT(...) ::au::validator::assert_([&]() -> bool { return static_cast<bool>(__VA_ARGS__); })
 #  define AU_ENSURES(result, ...)                                                                                      \
     ::au::validator::ensures_([&](const auto &result) -> bool { return static_cast<bool>(__VA_ARGS__); })
+#  define AU_INVARIANT(...)                                                                                            \
+    [[clang::annotate("au::invariant")]] auto AU_VALIDATOR_CONCAT(au_invariant_, __LINE__)() const -> bool             \
+    {                                                                                                                  \
+      return static_cast<bool>(__VA_ARGS__);                                                                           \
+    }                                                                                                                  \
+    static_assert(true, "")
 #  define AU_PROVEN ::au::validator::proven_()
 
 #else
@@ -125,6 +132,14 @@ namespace au::validator
                                       : static_cast<void>(AU_VALIDATOR_PANIC(name " failed: " #__VA_ARGS__)))
 #    define AU_REQUIRES(...) AU_VALIDATOR_CHECK("AU_REQUIRES", __VA_ARGS__)
 #    define AU_ASSERT(...) AU_VALIDATOR_CHECK("AU_ASSERT", __VA_ARGS__)
+// Nothing calls this by itself. `auvld check --sanitize` compiles copies of the files in which every public function
+// that can change the object starts with an invariant_, which calls it at the end.
+#    define AU_INVARIANT(...)                                                                                          \
+      auto AU_VALIDATOR_CONCAT(au_invariant_, __LINE__)() const -> void                                                \
+      {                                                                                                                \
+        AU_VALIDATOR_CHECK("AU_INVARIANT", __VA_ARGS__);                                                               \
+      }                                                                                                                \
+      static_assert(true, "")
 // AU_ENSURES cannot see the result by itself. `auvld check --sanitize` compiles copies of the files in which it is
 // AU_VALIDATOR_PROMISE, and the body of the function is given to ensured_.
 #    define AU_VALIDATOR_UNWRAP(...) __VA_ARGS__
@@ -140,8 +155,50 @@ namespace au::validator
     (promises(result), ...);
     return result;
   }
+
+  struct Entered_
+  {
+    const void *self;
+    const Entered_ *before;
+  };
+
+  // The objects of class T that this thread is in a function of.
+  template<typename T> inline thread_local const Entered_ *g_entered = nullptr;
+
+  // Only the first function that enters an object checks it. Those that it calls may find it half changed.
+  template<typename T, typename F> class invariant_
+  {
+public:
+    constexpr invariant_(const T *self, F check) : m_check(check)
+    {
+      if (__builtin_is_constant_evaluated())
+        return;
+      for (const Entered_ *e = g_entered<T>; e; e = e->before)
+        m_first = m_first && e->self != self;
+      m_entered = {self, g_entered<T>};
+      g_entered<T> = &m_entered;
+    }
+
+    invariant_(const invariant_ &) = delete;
+    auto operator=(const invariant_ &) -> invariant_ & = delete;
+
+    constexpr ~invariant_()
+    {
+      if (__builtin_is_constant_evaluated())
+        return;
+      g_entered<T> = m_entered.before;
+      if (m_first)
+        m_check();
+    }
+
+private:
+    F m_check;
+    Entered_ m_entered{nullptr, nullptr};
+    bool m_first = true;
+  };
 } // namespace au::validator
 #  else
+#    define AU_INVARIANT(...) static_assert(true, "")
 #    define AU_REQUIRES(...) static_cast<void>(0)
 #    define AU_ASSERT(...) static_cast<void>(sizeof(static_cast<bool>(__VA_ARGS__))) // Not run, but no longer unused.
 #  endif

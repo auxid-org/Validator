@@ -7,11 +7,11 @@ import tempfile
 
 from common import CLANG, EXE, INCLUDE, ROOT, SDK
 
-SOURCES = ["tests/strict/good.cpp", "tests/lean/arith.cpp", "tests/lean/loops.cpp", "examples/arena/arena.cpp",
+SOURCES = ["tests/strict/good.cpp", "tests/promises/invariants.cpp", "tests/lean/arith.cpp", "tests/lean/loops.cpp", "examples/arena/arena.cpp",
            "examples/isqrt/isqrt.cpp"]
 EMPTY = "#pragma once\n" + "".join(
     f"#define {m}\n" for m in ["AU_PROFILE(...)", "AU_LIFETIME(a)", "AU_IN(a)", "AU_TRUSTED(r)", "AU_REQUIRES(...)",
-                               "AU_ENSURES(...)", "AU_ASSERT(...)", "AU_PROVEN"])
+                               "AU_ENSURES(...)", "AU_INVARIANT(...)", "AU_ASSERT(...)", "AU_PROVEN"])
 RUNTIME = """#include <auxid/validator.hpp>
 auto f(int x) -> int { AU_REQUIRES(x > 0); const int y = x; AU_ASSERT(y < 2); return x; }
 auto main(int argc, char **) -> int { return f(argc - 1) - 1; }

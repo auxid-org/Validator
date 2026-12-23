@@ -98,7 +98,7 @@ namespace av
          "Make the other file Strict too, or leave this in a file of the same profile.", 1},
         {"raw-pointer", "Nothing says who owns a raw pointer, or how much it points to.",
          "Use a reference, std::span, std::string_view, or unique_ptr if it owns."},
-        {"runtime", "A condition in AU_REQUIRES, AU_ENSURES or AU_ASSERT was false while the tests ran.",
+        {"runtime", "A condition in AU_REQUIRES, AU_ENSURES, AU_INVARIANT or AU_ASSERT was false while the tests ran.",
          "For AU_REQUIRES, fix the caller, which the note names. For the others, fix the function. Only change the "
          "condition if it is wrong."},
         {"sanitizer", "A sanitizer found wrong memory use, undefined behavior or a data race while the tests ran.",

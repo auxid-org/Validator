@@ -158,6 +158,7 @@ namespace av
   {
     std::string real; // The path without symbolic links.
     std::map<unsigned, Promised> functions;
+    std::map<unsigned, Promised> members; // Those that have to keep an AU_INVARIANT.
   };
 
   // Everything one run finds, over all translation units.
@@ -342,6 +343,9 @@ private:
 
   auto is_proven(const clang::FunctionDecl *f) -> bool;
 
+  // Whether AU_INVARIANT made this function.
+  auto is_invariant(const clang::FunctionDecl *f) -> bool;
+
   // Which translation unit is being read. What is remembered about declarations is only valid for one of them, and the
   // address of its ASTContext does not tell, because the next one can get the same address.
   auto unit_number() -> unsigned;
@@ -406,7 +410,7 @@ private:
   auto check_unit(Unit &unit) -> void;
   auto emit_unit(Unit &unit) -> void;
   auto check_compliance(Unit &unit) -> void;
-  // Finds the functions with AU_ENSURES, for --sanitize.
+  // Finds what AU_ENSURES and AU_INVARIANT are about, for --sanitize.
   auto find_promises(Unit &unit) -> void;
   // Finds the borrows that lack a lifetime in files that are not borrow checked.
   auto find_unmarked(Unit &unit) -> void;

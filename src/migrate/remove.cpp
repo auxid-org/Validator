@@ -57,7 +57,7 @@ namespace migrate
 
     auto is_check(StringRef name) -> bool
     {
-      return name == "AU_REQUIRES" || name == "AU_ENSURES" || name == "AU_ASSERT";
+      return name == "AU_REQUIRES" || name == "AU_ENSURES" || name == "AU_ASSERT" || name == "AU_INVARIANT";
     }
 
     auto is_statement(StringRef name) -> bool
@@ -225,8 +225,8 @@ namespace migrate
             continue;
           }
           // After if (x) or a label, something has to stay.
-          if (!in_directive &&
-              (!before || tokens[*before].isOneOf(clang::tok::semi, clang::tok::l_brace, clang::tok::r_brace)))
+          if (!in_directive && (n == "AU_INVARIANT" || !before ||
+                                tokens[*before].isOneOf(clang::tok::semi, clang::tok::l_brace, clang::tok::r_brace)))
             end = last + 1;
         }
         ranges.push_back({from(i), to(end)});

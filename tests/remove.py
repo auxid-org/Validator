@@ -38,7 +38,8 @@ struct «AU_LIFETIME(text) »View
 class «AU_SEND("owns it", send) AU_SYNC("only reads (really)") »Box
 {
 public:
-  «AU_IMPLICIT »Box(int v) : m_v(v)
+  «AU_INVARIANT(m_v > 0);
+  »«AU_IMPLICIT »Box(int v) : m_v(v)
   {
   }
 

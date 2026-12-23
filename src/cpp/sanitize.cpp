@@ -164,7 +164,9 @@ namespace av
               {
                 unsigned number = 0;
                 m[2].getAsInteger(10, number);
-                notes.push_back({locate(m[1]), number, "called from here"});
+                notes.push_back(
+                    {locate(m[1]), number,
+                     StringRef(at[2]).starts_with("AU_INVARIANT") ? "after this function" : "called from here"});
               }
             auto &known = m_panics[at];
             if (known.empty())
@@ -507,8 +509,8 @@ namespace av
 
   namespace
   {
-    // Copies of the files with AU_ENSURES in which it is checked, and a list that makes Clang read them instead of
-    // the originals. Returns the path of the list, or nothing if there is nothing to check.
+    // Copies of the files with AU_ENSURES or AU_INVARIANT in which it is checked, and a list that makes Clang read them
+    // instead of the originals. Returns the path of the list, or nothing if there is nothing to check.
     auto check_promises(Results &results, const std::string &dir) -> std::string
     {
       std::error_code ec;
@@ -524,6 +526,17 @@ namespace av
           else
             results.diagnostics.push_back(
                 {path, f.line, 1, false, "runtime", "this AU_ENSURES is not checked while running: " + f.problem, {}});
+        for (const auto &[at, f] : file.members)
+          if (f.problem.empty())
+            edits.insert(f.edits.begin(), f.edits.end());
+          else
+            results.diagnostics.push_back({path,
+                                           f.line,
+                                           1,
+                                           false,
+                                           "runtime",
+                                           "AU_INVARIANT is not checked after this function: " + f.problem,
+                                           {}});
         const auto original = MemoryBuffer::getFile(path);
         if (edits.empty() || !original)
           continue;
@@ -596,7 +609,7 @@ namespace av
           !StringRef(read(base + "/version.txt")).contains("clang"))
       {
         overlay.clear();
-        unchecked = "AU_ENSURES was not checked while running, because that needs Clang";
+        unchecked = "AU_ENSURES and AU_INVARIANT were not checked while running, because that needs Clang";
       }
     }
     for (const Kind &kind : kinds)
@@ -624,9 +637,10 @@ namespace av
       {
         if (overlay.empty())
           return {false, ""};
-        errs() << "trying again without checking AU_ENSURES\n";
+        errs() << "trying again without checking AU_ENSURES and AU_INVARIANT\n";
         overlay.clear();
-        unchecked = "AU_ENSURES was not checked while running, because the program could not be built with it";
+        unchecked = "AU_ENSURES and AU_INVARIANT were not checked while running, because the program could not be "
+                    "built with them";
         if (!build())
           return {false, ""};
       }

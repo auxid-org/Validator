@@ -6119,7 +6119,7 @@ namespace av
                            "this overrides a function that Strict code may call, so it must be Strict or Trusted too");
         if (f->isDependentContext())
         {
-          if (p == Profile::Strict && !used(f))
+          if (p == Profile::Strict && !used(f) && !is_invariant(f))
             m_unit.warning(f->getLocation(), "not-instantiated",
                            "'" + f->getQualifiedNameAsString() + "' was not checked: this template is never used here");
           return true;

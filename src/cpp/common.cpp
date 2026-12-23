@@ -360,6 +360,13 @@ namespace av
            unit.origin_of(d->getLocation()) != Origin::Believed;
   }
 
+  auto is_invariant(const FunctionDecl *f) -> bool
+  {
+    const auto marks = f->specific_attrs<AnnotateAttr>();
+    return std::any_of(marks.begin(), marks.end(),
+                       [](const AnnotateAttr *a) { return a->getAnnotation() == "au::invariant"; });
+  }
+
   auto spec_kind(const Stmt *s) -> Spec
   {
     const CallExpr *call = spec_call(s);

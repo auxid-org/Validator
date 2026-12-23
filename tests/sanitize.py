@@ -91,6 +91,45 @@ ENSURES = START + '''auto f(int x) -> int
 '''
 # Every kind of function that can be changed so that AU_ENSURES is checked.
 PROMISES = (ROOT / "tests/promises/good.cpp").read_text()
+INVARIANTS = (ROOT / "tests/promises/invariants.cpp").read_text()
+# Wrong from the second call on, and seen when it returns.
+INVARIANT = START + """class Count
+{
+  int m_n = 0;
+  AU_INVARIANT(m_n < 2);
+
+public:
+  auto add() -> void
+  {
+    ++m_n;
+  }
+  auto get() const -> int { return m_n; }
+};
+auto f(int times) -> int
+{
+  Count c;
+  for (int i = 0; i < times; ++i)
+    c.add();
+  return c.get();
+}
+"""
+INVARIANT_LEFT = START + """class Node
+{
+  int m_n = 0;
+  AU_INVARIANT(m_n == 0);
+
+public:
+  AU_TRUSTED("made with new") auto release() -> void
+  {
+    delete this;
+  }
+};
+AU_TRUSTED("a test") auto f() -> int
+{
+  (new Node())->release();
+  return 1;
+}
+"""
 UNCHECKED = START + """auto f(int x) -> int
 {
   AU_ENSURES(r, r > 0);
@@ -234,10 +273,17 @@ CASES = [
     (*F, "promise, caller", ENSURES + MAIN % "f(7)", ON, 1, "called from here", "a.cpp:17"),
     (*F, "promise that holds", ENSURES + MAIN % "f(8)", ON, 0, "0 errors"),
     (*F, "promises of all kinds", PROMISES, ON, 0, "ran, 0 problems\n1 file"),
+    (*F, "invariant", INVARIANT + MAIN % "f(2)", ON, 1, "AU_INVARIANT failed: m_n < 2 [runtime]", "a.cpp:9"),
+    (*F, "invariant, which function", INVARIANT + MAIN % "f(2)", ON, 1, "after this function", "a.cpp:13"),
+    (*F, "invariant that holds", INVARIANT + MAIN % "f(1)", ON, 0, "0 errors"),
+    (*F, "invariants of all kinds", INVARIANTS, ON, 0, "ran, 0 problems"),
+    (*F, "invariants of all kinds, one broken", INVARIANTS.replace("m_high += n;", "m_high -= 9 * n;"), ON, 1, "AU_INVARIANT failed: m_low <= m_high [runtime]", "a.cpp:16"),
+    (*F, "invariant of an object that is gone", INVARIANT_LEFT + MAIN % "f()", ON, 0, "it deletes its object", "a.cpp:12:1: warning"),
+    (*P, "invariant in a project", INVARIANT + MAIN % "f(2)", TEST, ON, 1, "AU_INVARIANT failed: m_n < 2 [runtime]", "a.cpp:9"),
     (*F, "promise, wrong memory use in the same function", ENSURES.replace("x += 1;", "AU_TRUSTED(\"wrong\") { int *p = new int(x); delete p; x = *p; }") + MAIN % "f(1)", ON, 1, "heap-use-after-free", "a.cpp:11"),
     (*F, "promise that cannot be checked", UNCHECKED + MAIN % "f(1)", ON, 0, "'p' cannot be copied", "a.cpp:13:1: warning"),
     (*F, "promise with an old return type", UNCHECKED + MAIN % "f(1)", ON, 0, "trailing return type", "a.cpp:18:1: warning"),
-    (*F, "promise that does not build", IMMOVABLE + MAIN % "make(1).x", ON, 0, "AU_ENSURES was not checked while running"),
+    (*F, "promise that does not build", IMMOVABLE + MAIN % "make(1).x", ON, 0, "AU_ENSURES and AU_INVARIANT were not checked while running"),
     (*P, "promise in a project", ENSURES + MAIN % "f(7)", TEST, ON, 1, "AU_ENSURES failed: r > x [runtime]", "a.cpp:8"),
     (*P, "extra argument", CLEAN + "#ifndef EXTRA\n#error EXTRA is off\n#endif\n".replace("error", "warning") + "\nAU_TRUSTED(\"x\") auto main() -> int\n{\n#ifdef EXTRA\n  return 0;\n#else\n  return 1;\n#endif\n}\n",
      TEST, [*ON, "--sanitize-cmake=-DEXTRA=ON"], 0, "1 tests ran, 0 problems"),

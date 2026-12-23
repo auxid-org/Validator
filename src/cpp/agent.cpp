@@ -190,8 +190,9 @@ namespace av
     // Every place in a line that changes what is checked.
     auto find_marks(StringRef file, StringRef line, unsigned at, std::map<std::string, std::vector<Mark>> &to) -> void
     {
-      static const Regex code("AU_(TRUSTED|UNSAFE|SEND|SYNC|IN|LIFETIME|PROFILE|REQUIRES|ENSURES|ASSERT|PROVEN|"
-                              "NEEDS_TRUSTED|NEEDS_SEND|NEEDS_SYNC|NULL_TERMINATED)([^A-Za-z0-9_]|$)");
+      static const Regex code(
+          "AU_(TRUSTED|UNSAFE|SEND|SYNC|IN|LIFETIME|PROFILE|REQUIRES|ENSURES|INVARIANT|ASSERT|PROVEN|"
+          "NEEDS_TRUSTED|NEEDS_SEND|NEEDS_SYNC|NULL_TERMINATED)([^A-Za-z0-9_]|$)");
       static const Regex build("(-fsanitize[a-z-]*=[a-z0-9,-]*|_HARDENING[A-Z_]*|_GLIBCXX_ASSERTIONS|auvld|"
                                "--compliance=[a-z]+|--sanitize)");
       const bool source = is_code(file);
