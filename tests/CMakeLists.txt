@@ -14,6 +14,7 @@ set(suites
     rules
     normal
     modules
+    attacks
     hardening
     compliance
     arithmetic
