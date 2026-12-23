@@ -1,4 +1,325 @@
-## auvld
+# auvld
+
+Checks C++20 against the [Rigid C++](https://github.com/I-A-S/Rigid-Cpp) contract, and translates selected functions to Lean 4 so that they can be proven. It does not compile anything: your own compiler still builds the program, and the macros mean nothing to it.
+
+**Status: first slice, version 0.1.** It works end to end on small code. It is not ready for real projects, and its borrow checking **must not be described as sound yet**. [What is missing](#what-is-missing) says why.
+
+## Try it
+
+You need CMake 3.28 or newer, Ninja, Python 3, and the compiler that [Auxid](https://github.com/I-A-S/Auxid) needs for your platform. On macOS that is `brew install llvm`. Proofs also need [Lean](https://lean-lang.org), through `elan`.
+
+```bash
+git submodule update --init
+cmake --preset auvld-arm64-darwin
+cmake --build --preset auvld-arm64-darwin --config Release
+ctest --preset auvld-arm64-darwin -j4
+```
+
+`cmake --list-presets` shows the presets for other platforms. Only macOS on ARM64 has been tested. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that auvld uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
+
+```bash
+alias auvld=$PWD/out/build/auvld-arm64-darwin/bin/Release/auvld
+auvld prove examples/arena/arena.cpp -- -std=c++20 -Iinclude -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST \
+  -fsanitize=undefined -fsanitize-trap=undefined
+```
+
+auvld uses files from this source tree and from its build directory when it runs, so keep both.
+
+| Command | Does |
+|---------|------|
+| `check` | Checks every file against its profile |
+| `emit-lean` | Also writes `name.gen.lean` next to `name.cpp`. With `--verify`, fails if it is out of date instead |
+| `prove` | Also runs Lean on `name.proof.lean` and checks the proofs |
+| `report` | Also lists trusted code with its reasons, the library functions trusted by their type alone, and what needs a proof |
+
+`--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). Without `--`, the compiler flags come from `compile_commands.json` (`-p build`).
+
+## What it looks like
+
+```cpp
+#include <auxid/validator.hpp>
+
+AU_PROFILE(strict);
+
+class AU_LIFETIME(text) Parser
+{
+  std::string_view AU_IN(text) m_src;
+
+public:
+  explicit Parser(std::string_view AU_IN(text) src) : m_src(src) {}
+  auto word() const -> std::string_view AU_IN(text) { return m_src; } // May outlive the parser, but not the text.
+};
+```
+
+[include/auxid/validator.hpp](include/auxid/validator.hpp) lists the macros. There are two proven examples, each with its generated definitions, its statement and its proof:
+
+- [examples/arena](examples/arena): a block from an arena fits in the buffer, is aligned, and has the size that was asked for.
+- [examples/isqrt](examples/isqrt): a binary search finds the right integer square root of every 32-bit number, and always finishes.
+
+## How proofs are checked
+
+`prove` accepts a proof only if all of these hold:
+
+1. The theorem's type is exactly the statement generated from the C++.
+2. It depends on no axiom beyond Lean's standard three. `sorry`, new axioms and `native_decide` are refused. `bv_decide` is refused unless you pass `--allow-bv-decide`.
+3. Lean's kernel accepts it when run again from outside the proof file.
+4. `nanoda`, a separate kernel written by other people, accepts it too. This step is skipped with `--allow-bv-decide`.
+
+A proof file can run code while Lean compiles it, so treat one from someone you do not trust like any other program.
+
+## Loops
+
+**Borrow checking.** Loops need no annotations. A loop body is checked against everything any earlier round could have left behind, so a borrow that only goes wrong in the second or third round is found. In a range-based `for`, the container stays borrowed until the loop ends: `v.push_back(x)` inside `for (int x : v)` is an error, unless the loop always leaves before its next round.
+
+**Proofs.** One round of a loop becomes a Lean function, and `Auxid.loop` repeats it. A loop that never finishes counts as a panic, so there is no proof without termination. `Auxid.loop_spec` is the usual way in. It needs a property that holds before every round, and a number that gets smaller with every round. Both go in the proof file, not in the C++, because nobody has to trust them: a wrong one just fails to prove the statement.
+
+## Lambdas, classes and pointers
+
+- **Lambdas** need no annotations. The body decides how each capture is borrowed. One that changes what it captured can be moved or passed by reference, but not copied, because two copies would be two ways to change the same thing.
+- **Initial values.** Every member needs a value before the body of a constructor starts, and may only use members that already have one.
+- **Virtual functions.** An override must have the same lifetimes as the function it replaces, and must be Strict or Trusted if that one is. A class that holds borrows cannot be used through a base class with virtual functions yet, because the borrows would be forgotten.
+- **Raw pointers** can be held, compared and passed on, and are tracked like references. Following one is an error, and so is giving a non-const one to Trusted code outside a trusted block.
+- **Your own ranges** work in a range-based `for`. If `begin()` returns a pointer or a library iterator, `end()` must be a single trusted statement, because nothing else says that both belong together.
+- **Arrays** need a constant index or a range-based `for`, because nothing checks an index when the program runs.
+
+## Empty values and bounds
+
+**A `unique_ptr` must be checked before it is followed.** libc++ does not notice when an empty one is followed, in any mode, so `*p` and `p->x` are errors (`maybe-empty`) unless the checker can see that `p` owns something:
+
+```cpp
+auto f(const std::unique_ptr<int> &p) -> int
+{
+  if (!p)
+    return 0;
+  return *p; // Fine: p is known to own something here.
+}
+```
+
+It understands `if (p)`, `!p`, comparisons with `nullptr`, `&&`, `||`, `?:`, loops and early returns, and knows that `std::make_unique` never returns an empty one. Moving from `p`, or anything that could change it, means it has to be checked again. A result stored in a `bool` first is not understood. For an element of a container, name it first: `const auto &p = v[i];`.
+
+**The standard library must be built with its own checks.** An index out of range, or `*` on an empty `optional`, stops the program only then. Strict code that relies on this is an error (`unhardened`, once per file) without one of these flags:
+
+| Library | Flag |
+|---------|------|
+| libc++ | `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST`, or a stricter mode |
+| libstdc++ | `-D_GLIBCXX_ASSERTIONS` |
+
+The validator only sees the flags that it is given. **Build the program itself with the same flag**, or the check means nothing. Only libc++ has been tested. Microsoft's library is always reported as built without checks.
+
+## The standard library
+
+The library's own code is trusted and never checked. What a call does to your borrows still matters: `v.push_back(x)` can leave a reference to `v[0]` dangling, however correct `push_back` is. So there are three groups:
+
+| Group | Examples | Rule |
+|-------|----------|------|
+| Has an exact rule | `string`, `string_view`, `span`, `vector`, `optional`, `unique_ptr`, `pair` | Checked by that rule |
+| Its type says enough | `popcount`, `numeric_limits`, `atomic`, `array`, `tuple`, `chrono`, `filesystem::path`, `swap`, `exchange` | Used by assuming the worst: the result borrows from every argument, and whatever is not `const` may have changed. A function that only takes and returns plain values cannot affect a borrow at all |
+| Has rules that its type does not show | iterators, `mutex`, `thread`, `shared_ptr`, `function`, raw pointers, `clamp`, wrong memory orders | An error (`unknown-library`). Call it from trusted code |
+
+A class is only in the second group if nothing inside it is a pointer or a reference that its template arguments do not show, or if it is one of a few that are known to own what they point to. `report` lists every function that was used this way.
+
+## Function pointers, spans and moves
+
+- **A function pointer** may be null, so check it before calling it, as with a `unique_ptr`. Only Strict and Trusted functions can be pointed to, and only if their lifetimes are those that the type alone would give.
+- **A `std::span<T>` that can change its elements** is a mutable borrow. It can be a variable, a parameter or a result. Copying it borrows the original until the copy is no longer used.
+- **Moving out of something borrowed**, such as a member of `*this`, is allowed if it gets a new value before the function returns. A function marked `&&` can keep what it takes.
+- **A `unique_ptr` with its own deleter** works if the deleter's `operator()` is Trusted, or says in a trusted block why it is right.
+- **A function that returns a raw pointer** and gets nothing to borrow from is held to `AU_IN(static)`. A trusted function has to write that itself.
+
+- **`x->m` on a class with its own `operator->`** works if the pointer cannot be null: every `return` in the operator gives the address of something (`return &m_value;`), or is trusted. It then counts as a reference.
+
+## Threads
+
+The rule is Rust's `Send` and `Sync`. A type may go to another thread (send), or be read by several at once (sync), if all of its parts may. Strict code needs nothing written for that, because it cannot change anything through a `const` reference. Trusted code can, so a class with trusted code in it has neither until it says so, with a reason:
+
+```cpp
+template <typename T>
+class AU_SEND("the count is atomic") AU_SYNC("the count is atomic") Arc { ... };           // T must be both
+template <typename T>
+class AU_SEND("owns its value", send) AU_SYNC("one thread at a time", send) Mutex { ... }; // T must only be send
+```
+
+Strict code cannot start a thread itself. The trusted function that does says what goes there, and every call is checked:
+
+```cpp
+template <typename F> AU_TRUSTED("the thread owns f") auto start(AU_NEEDS_SEND F AU_IN(static) f) -> void;
+template <typename T> AU_TRUSTED("joins its threads") auto on_all(auto (*f)(const T &)->void, AU_NEEDS_SYNC const T &x) -> void;
+```
+
+`AU_IN(static)` says that `f` may not borrow anything that ends before the thread does. A function that waits for its threads can leave it out.
+
+- **Neither send nor sync:** pointers that allow writing, `shared_ptr<T>` of non-const `T`, `std::function`, unions, and a reference to a class that others can derive from, unless that class has the marks. They then hold for every derived class, which is checked.
+- **A lambda** that captures by reference something that is not `const` cannot be shared, even if it only reads it.
+- **A trusted function that starts a thread without saying what it needs** is treated as if all its arguments went there. This sees `std::thread`, `std::async` and the usual C functions, but only in the function itself, not in what it calls.
+- **Functions of a class in another file** are looked at when the files are [compared](#several-files).
+- **Not covered:** deadlocks, and trusted functions that use something shared behind the scenes, such as `setenv`. A trusted function has to be right on every thread.
+
+## Trusted code
+
+`AU_TRUSTED("reason")` marks a function, a block or a variable that is not checked. Auxid's `AU_UNSAFE` means the same, and its reason is the `// SAFETY:` comment right above it. A mark without a reason is an error. `report` lists every mark with its reason.
+
+A trusted function vouches for itself, so Strict code may call it with anything. A function that is only right if its caller keeps a promise has to say so:
+
+```cpp
+AU_NEEDS_TRUSTED("i is below size()") auto get_unchecked(std::size_t i) const -> char;
+auto open(AU_NULL_TERMINATED const char *path) -> File;
+```
+
+- **`AU_NEEDS_TRUSTED("the promise")`**: only trusted code may call the function, or take its address. This is Rust's `unsafe fn`. A constructor with this mark is also found when a template calls it, as in `optional<View>().emplace(p, 100)`.
+- **`AU_NULL_TERMINATED`** on a `const char *` parameter: the argument has to be a string literal, `c_str()`, or something else with this mark. On a function, it says this about its result. In a template it only counts for types that are char pointers. Text inside another object, such as a `pair`, is not followed.
+- **Nothing finds a mark that was forgotten.** If a `SAFETY` reason says "the caller", the function probably needs one.
+
+## Projects with modules
+
+Modules must be compiled by the same major version of Clang that auvld is built from, which is 23.
+
+A compiled module only keeps its annotations if it was built with `-D__auxid_validator__`. Without them the checker would accept wrong code, so it reports an error for each such module. Give the validator its own build directory:
+
+```bash
+cmake -B build-validator -G Ninja "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST -fsanitize=undefined -fsanitize-trap=undefined" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+```
+
+## Running it with sanitizers
+
+The checks above read the code. `--sanitize` also builds it again with sanitizers in a temporary directory and runs it. That covers trusted code too, but only finds mistakes that happen during that run. It is off unless you ask for it, because it runs your program and takes as long as a full build.
+
+```bash
+auvld check --sanitize -p build-validator src/main.cpp
+```
+
+- **A CMake project** (`-p`) is configured with the same settings, built, and its tests are run with `ctest`. Your build directory is not changed.
+- **Single files** (flags after `--`) are built into one program, which is run. They need a `main`.
+
+| Option | Does |
+|--------|------|
+| `--sanitize` | Finds wrong memory use and undefined behavior (`address,undefined`) |
+| `--sanitize=address,undefined,thread` | Also finds data races, in a second build |
+| `--sanitize=off` | Turns it off |
+| `--sanitize-cmake=-DNAME=VALUE` | Adds a CMake setting, for example to turn off a custom allocator |
+| `--sanitize-ctest=--exclude-regex=NAME` | Skips tests that cannot work with sanitizers |
+| `--sanitize-dir=DIR` | Builds in `DIR` and keeps it, so that the next run is faster |
+| `--sanitize-timeout=SECONDS` | Stops a test that takes longer. The default is 300 |
+
+Reports are errors with the rule `sanitizer`. A test that fails for another reason is an error too, and so is a project without tests. It needs Clang or GCC, and has only been tried on macOS.
+
+## Arithmetic
+
+C++ leaves it undefined when a signed number overflows, when something is divided by zero, when a shift is too far, and when a floating-point number does not fit the integer it is converted to. Strict code may only do these if the program stops when they go wrong (`unchecked-arithmetic`):
+
+```sh
+-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow
+-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow
+```
+
+The second flag turns a failed check into one instruction that stops the program, so no sanitizer library is needed and the flags are meant for the program you ship. The program must be built with the same flags that the validator sees.
+
+- **Not reported:** arithmetic on unsigned numbers, which wraps, and an operation whose constants show that it is fine, such as `n / 7`.
+- **The library:** a call to a function outside the model is followed into its body, so `std::byte` shifts and `std::chrono` arithmetic need the flags too.
+- **Not enough:** `-fwrapv` defines overflow, but not `INT_MIN / -1`. A list of exceptions, or `-fsanitize-skip-hot-cutoff`, leaves places without a check.
+- **Refused:** `-ffast-math` and `-ffinite-math-only`, and a value that an enum without a fixed type may not hold (`enum-range`).
+- **Cost:** in a small test on Auxid, containers and text took about as long as before, except that filling a vector took a third longer. Tight loops that sum or convert integers took 2.4 to 3.4 times as long, because the compiler no longer runs them on several numbers at once.
+- **MSVC** has no such flags, so Strict code with this kind of arithmetic needs Clang or GCC. It has only been tried with Clang.
+
+## Attributes, pragmas and `__auxid_validator__`
+
+- Strict code may only use attributes and pragmas from a [list](src/cpp/written.cpp) of harmless ones, such as `[[nodiscard]]` and `#pragma GCC diagnostic`. Any other is an error, also one that Clang does not know. Trusted functions and blocks may use any attribute.
+- Code that depends on `__auxid_validator__` is an error (`hidden-code`), except the definitions of macros that start with `AU_`. Otherwise a file could show the validator other code than the compiler.
+
+## Statement expressions
+
+`({ ... })`, the GNU extension behind Auxid's `AU_TRY`, can be used in Strict code. It is checked like any block, and its value may not borrow from what it declares. It can hold declarations, `if`, `return` and expressions, but no loops, `switch`, `break` or `continue`.
+
+One that returns in the middle of a larger expression leaves the rest unfinished, and which parts have run by then is not defined. So nothing else in that expression may need to be destroyed:
+
+```cpp
+const int n = AU_TRY(count(path));            // fine
+return add(AU_TRY(first()), AU_TRY(second())); // fine if both are numbers
+return AU_TRY(name(1)) + AU_TRY(name(2));      // an error if they are strings: give one a variable first
+```
+
+## Several files
+
+A file is checked on its own, and believes what a declaration says about code in another file. So all files given to one run are compared with each other afterwards, by the names that the linker uses:
+
+| Rule | Reported when |
+|------|---------------|
+| `link-mismatch` | Two files disagree about the type, lifetimes or thread marks of a function or class, or about the members or code of something in a header |
+| `not-send` | A class went to another thread, and one of its functions, defined in another file, has trusted code |
+| `profile` | Strict code declares something that a Standard or Legacy file defines |
+| `unchecked-global` | Strict code reads a global that a Standard or Legacy file declares |
+| `init-order` | Strict code reads a global that only gets its value when the program starts |
+| `build-mismatch` | A file is built without the arithmetic checks that Strict files of the same program have. The linker keeps one copy of an inline function, and may keep the one without checks |
+| `not-linked` | Strict code uses something that no given file defines, such as a C library. This is a warning, or an error with `--compliance=error` |
+
+If the project is built with Ninja, the validator asks it which files belong to which program or library, and only compares those. This builds nothing. Otherwise all files are treated as one program. Give it every C++ file of the project:
+
+```sh
+auvld check -p build $(git ls-files '*.cpp' '*.ixx')
+```
+
+C files and libraries without source are not read, so what is declared about them is only believed. The hash that Clang uses to compare code can be equal for different code, though that is unlikely.
+
+## Code that is not ready yet
+
+A file that was not checked must never look as if it had passed. Two warnings make sure of that, for every file of the project and every header it uses:
+
+- `not-checked`: the file was not borrow checked, because it has no `AU_PROFILE` or because its profile is not checked yet. It also counts the borrows that still need a lifetime, and lists them. In a Strict file, a missing lifetime is an error (`missing-lifetime`), because the function or class cannot be checked without it.
+- `not-compliant`: the file does not follow the rules of the Rigid C++ contract that are not about borrows, so some checks may be skipped. It lists every place.
+
+| Compliance rule | Not reported |
+|-----------------|--------------|
+| Functions use a trailing return type: `auto f() -> int` | Constructors, destructors, conversions, lambdas, defaulted functions, and `extern "C"`, which a C header may share |
+| No global `new` or `delete` | Placement new, and a class's own operators |
+| Exceptions are off, and there is no `throw` or `try` | |
+| RTTI is off, and there is no `dynamic_cast` or `typeid` | |
+| `<iostream>` is not included | |
+| In Strict, no `default` in a `switch` over the project's own enum | |
+
+`--compliance=error` turns both into errors, for CI. `--compliance=off` leaves out `not-compliant`, but still says what was not checked.
+
+## Trying it on an existing project
+
+`tools/survey.py <auvld> <build directory> <source root> [path filter]` checks every file as Strict and prints how many functions pass, and which reasons block the most of the rest. It changes nothing.
+
+On [Auxid](https://github.com/auxid-org/Auxid), all 1579 functions of the library pass, without the vendored code. That leaves out functions that are trusted as a whole, and 35 reports about classes and other declarations, such as unions and raw pointers in fields, which are not in that number. It also counts what `AU_UNSAFE` marks as trusted, so it shows how much of the language is covered, not how much of Auxid is proven safe. The number is for a build with the library's own checks turned on.
+
+## What is missing
+
+**Strict, not supported yet, and reported as an error:** explicit iterators, base classes that hold borrows, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, moving an element out of a container, structured bindings, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
+
+**Not checked at all yet:** Standard and Legacy files. The tool says so for each one. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
+
+**Known holes:** clean Strict code can still have undefined behavior. The programs are in [tests/holes](tests/holes).
+
+- The destructor of a global can read another global that is already destroyed.
+- Files are only compared if they are given to the same run. See [Several files](#several-files).
+
+**Why not "sound":**
+
+- The rules exist only as code. They have not been written down in full and reviewed.
+- Attacks keep finding ways past it. While writing the first tests, its author found seven. Later attacks by the same author found none, but two other AI models then found 35 more in about 20 minutes each, and a third round found more again. Those that are fixed are kept in [tests/attacks](tests/attacks) and [tests/strict/attacks.cpp](tests/strict/attacks.cpp). There are probably more.
+- The library model is written by hand and has not been checked against the library. Outside it, the validator goes by types and a list of functions known to have other rules. A function with a rule that is missing from that list is accepted.
+- A template is only checked for the types it is used with. One that is never used gets a warning.
+
+**Only checked when the program runs:** an index that is out of range, `front()` of an empty `vector`, or `*` on an empty `optional`. The library stops the program at these, but only when it is built with its own checks. See [Empty values and bounds](#empty-values-and-bounds).
+
+**Lean, not translated yet:** range-based `for`, a `break` in the middle of a `switch` case, methods, templates, references that change something, floating point, and any class that is not a plain struct. All are errors. Nothing is dropped quietly.
+
+## Tests
+
+| Suite | Checks |
+|-------|--------|
+| `rules` | Every report on every line of the test programs, with none missing and none extra |
+| `attacks` | Programs written to get past the checker are all still refused, for the same reasons |
+| `hardening` | A standard library built without its own checks is an error, for every function that relies on them |
+| `compliance` | Code that is not compliant, or was not checked, is always reported |
+| `arithmetic` | Undefined arithmetic is an error without the flags, and stops the program with them |
+| `link` | Files of one program that disagree are refused, and files that agree are not |
+| `sanitize` | `--sanitize` finds mistakes that only show when the code runs, in single files and in projects |
+| `proofs` | The examples are proven. Broken C++ and dishonest proofs are refused |
+| `compare` | C++ functions and their Lean translations give the same results, and panic exactly where C++ is undefined |
+| `modules` | Lifetimes are read from imported modules, and a module built without them is an error |
+| `normal` | Ordinary builds get no warnings and the same machine code as with no macros |
 
 ## License
 
