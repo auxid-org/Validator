@@ -22,6 +22,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace av
@@ -44,6 +45,23 @@ namespace av
     std::string text;
   };
 
+  // Text to put into a file.
+  struct Insertion
+  {
+    std::string file;
+    unsigned offset;
+    std::string text;
+  };
+
+  // How to write a missing lifetime. auvld does not know which of the sources are right, only which there are.
+  struct Offer
+  {
+    std::string name;              // Of the lifetime, as in the texts. It can also be "static".
+    std::vector<Insertion> always; // On the result, or on the class and its field.
+    std::vector<std::pair<std::string, std::vector<Insertion>>> sources; // Parameters that it could come from.
+    std::vector<std::pair<std::string, std::vector<Insertion>>> results; // Functions of the class that could return it.
+  };
+
   struct Diagnostic
   {
     std::string file;
@@ -54,6 +72,7 @@ namespace av
     std::string text;
     std::vector<Note> notes;
     std::string function = ""; // That was being checked, if any.
+    std::optional<Offer> offer = std::nullopt;
   };
 
   struct TrustedEntry
@@ -216,7 +235,8 @@ public:
     std::string function;        // The one being checked.
     std::set<std::string> found; // What the errors in the function being checked say, even if reported before.
 
-    auto error(clang::SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes = {}) -> void;
+    auto error(clang::SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes = {},
+               std::optional<Offer> offer = std::nullopt) -> void;
     auto warning(clang::SourceLocation loc, std::string rule, std::string text) -> void;
     // Notes that the program relies on `f` to stop it when it is called wrongly. Reported once per file.
     auto need_hardening(const clang::FunctionDecl *f, clang::SourceLocation loc) -> void;
@@ -265,8 +285,8 @@ private:
 
     auto need(unsigned needs, clang::SourceLocation loc) -> void;
 
-    auto report(bool is_error, clang::SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes)
-        -> void;
+    auto report(bool is_error, clang::SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes,
+                std::optional<Offer> offer = std::nullopt) -> void;
     auto read_profiles(const clang::DeclContext *dc) -> void;
   };
 

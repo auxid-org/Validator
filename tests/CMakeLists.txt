@@ -20,6 +20,7 @@ set(suites
     hardening
     agent
     migrate
+    fix
     remove
     cli
     debug

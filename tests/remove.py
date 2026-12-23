@@ -174,7 +174,7 @@ with tempfile.TemporaryDirectory() as tmp:
              'const char *s = TEXT(AU_NEEDS_SEND);\n', [], 1, "other machine code"),
             ("does not compile", "#include <auxid/validator.hpp>\nAU_PROFILE(strict);\nbroken\n", [], 2, "as it is"),
             ("compiles only with them", "#include <auxid/validator.hpp>\nstatic_assert(__LINE__ == 2);\n"
-             "auto f(int x) -> void { AU_ASSERT(x); }\n", ["-Werror", "-Wunused-parameter"], 2, "without annotations")):
+             "auto f(int x) -> void { AU_ASSERT(x); }\n", ["-Werror", "-Wunused-parameter"], 2, "does not compile without them")):
         d = top / name.replace(" ", "_")
         project(d, both | {"src/main.cpp": text}, flags)
         code, out = run(d, "--write")

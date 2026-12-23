@@ -54,7 +54,7 @@ cd Hello && auxid validate
 | `new <type> <name>` | Makes a project with Auxid that builds, and passes as Strict. `auxid new` lists the types |
 | `validate [files]` | Runs `auvld check` on the project, or on some files or folders of it |
 | `prove`, `report`, `explain` | The same commands of auvld |
-| `migrate report`, `baseline`, `check`, `remove` | Runs [auxid-migrate](#moving-an-existing-project-to-strict) |
+| `migrate report`, `baseline`, `check`, `fix`, `remove` | Runs [auxid-migrate](#moving-an-existing-project-to-strict) |
 | `debug why`, `who`, `hang` | [Asks one question about one run](#asking-about-a-run) of a program |
 | `doctor` | Says what is missing on this computer |
 
@@ -437,6 +437,33 @@ auxid-migrate check -p=build
 - **Every file is read by itself**, so files are not compared with each other. `auvld check` with all files does that.
 
 On [Auxid](https://github.com/auxid-org/Auxid), all 1579 functions of the library pass, without the vendored code. That leaves out functions that are trusted as a whole, and 35 reports about classes and other declarations, such as unions and raw pointers in fields, which are not in that number. It also counts what `AU_UNSAFE` marks as trusted, so it shows how much of the language is covered, not how much of Auxid is proven safe. The number is for a build with the library's own checks turned on.
+
+### What it can write for you
+
+```bash
+auxid-migrate fix -p=build
+```
+
+This writes only what follows from the code:
+
+- **Lifetimes.** For a function that returns a borrow, it marks every parameter that could be the source, and takes away each one that the function also passes without. A class that keeps a borrow in one field gets `AU_LIFETIME`, with the marks on its constructors and on the functions that return it.
+- **`AU_PROFILE(strict)`**, in files where everything passes and that only use Strict and Trusted files.
+
+```
+src/text.h:9
+  - const std::string &pick(const std::string &a, const std::string &b);
+  + const std::string &AU_IN(a) pick(const std::string &AU_IN(a) a, const std::string &b);
+```
+
+It first shows every line that it would change. Add `--write` to do it. Before that, auvld reads the whole project with the new text, and the machine code has to be the same as before, as for `remove` below.
+
+- **Look at the lifetimes before you keep them.** They say what the code does today, and callers will rely on them. If a function may return something else later, write that instead.
+- **It decides nothing where auvld finds another problem in the same function**, because then auvld may not have seen all of it. It says how many lifetimes are left for a person. The same goes for a class with several borrowed fields, for code in macros, and for a function whose code is not in the project.
+- **It never writes `AU_TRUSTED`**, since nobody has checked a reason for it.
+- **It can show real mistakes** that were hidden, because callers can now be looked into. It lists them.
+- **The include path must have Auxid's `include` directory.** Module units need an `#include` of Auxid that is already there.
+
+`auvld check --json` has the same places in `offer`, for editors and agents that want to choose themselves.
 
 ### And out again
 

@@ -177,8 +177,8 @@ namespace av
     return {p.isValid() ? p.getFilename() : "", p.isValid() ? p.getLine() : 0, std::move(text)};
   }
 
-  auto Unit::report(bool is_error, SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes)
-      -> void
+  auto Unit::report(bool is_error, SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes,
+                    std::optional<Offer> offer) -> void
   {
     const auto &sm = ctx.getSourceManager();
     const PresumedLoc p = sm.getPresumedLoc(sm.getExpansionLoc(loc));
@@ -189,16 +189,18 @@ namespace av
                  std::move(rule),
                  std::move(text),
                  std::move(notes),
-                 function};
+                 function,
+                 std::move(offer)};
     if (results.seen.insert(d.file + ":" + std::to_string(d.line) + ":" + std::to_string(d.column) + d.rule + d.text)
             .second)
       results.diagnostics.push_back(std::move(d));
   }
 
-  auto Unit::error(SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes) -> void
+  auto Unit::error(SourceLocation loc, std::string rule, std::string text, std::vector<Note> notes,
+                   std::optional<Offer> offer) -> void
   {
     found.insert(rule + ": " + text);
-    report(true, loc, std::move(rule), std::move(text), std::move(notes));
+    report(true, loc, std::move(rule), std::move(text), std::move(notes), std::move(offer));
   }
 
   // libc++ writes how it was configured into the ABI tag of its functions, such as "fqe230107". The first letter is

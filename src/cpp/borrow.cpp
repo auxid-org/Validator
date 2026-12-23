@@ -31,6 +31,7 @@
 #include "common.hpp"
 
 #include <clang/AST/RecursiveASTVisitor.h>
+#include <clang/Lex/Lexer.h>
 
 #include <functional>
 #include <memory>
@@ -902,6 +903,157 @@ namespace av
             param_name(n);
       }
       return sig;
+    }
+
+    // ---- What could be written --------------------------------------------------------------------
+
+    // Collects places in files of the project. One that cannot be written to, such as in a macro, spoils it.
+    struct Writer
+    {
+      Unit &unit;
+      bool ok = true;
+
+      auto put(std::vector<Insertion> &to, SourceLocation loc, std::string text, bool after = false) -> void
+      {
+        const auto &sm = unit.ctx.getSourceManager();
+        if (loc.isInvalid() || loc.isMacroID() || !unit.is_checked(loc))
+        {
+          ok = false;
+          return;
+        }
+        if (after)
+          loc = Lexer::getLocForEndOfToken(loc, 0, sm, unit.ctx.getLangOpts());
+        const auto [file, offset] = sm.getDecomposedLoc(loc);
+        const auto entry = sm.getFileEntryRefForID(file);
+        if (loc.isInvalid() || !entry)
+          ok = false;
+        else
+          to.push_back({entry->getName().str(), offset, std::move(text)});
+      }
+
+      auto put_after(std::vector<Insertion> &to, SourceLocation type_end, const std::string &lifetime) -> void
+      {
+        if (type_end.isInvalid() || type_end.isMacroID())
+        {
+          ok = false;
+          return;
+        }
+        const char last = *unit.ctx.getSourceManager().getCharacterData(type_end);
+        put(to, type_end, (last == '&' || last == '*' ? "AU_IN(" : " AU_IN(") + lifetime + ")", true);
+      }
+
+      // AU_IN before the name of a parameter or field, or after its type if it has none.
+      auto mark(std::vector<Insertion> &to, const DeclaratorDecl *d, const std::string &lifetime) -> void
+      {
+        const auto &sm = unit.ctx.getSourceManager();
+        const TypeSourceInfo *info = d->getTypeSourceInfo();
+        const SourceLocation end = info ? info->getTypeLoc().getEndLoc() : SourceLocation();
+        const SourceLocation name = d->getIdentifier() ? d->getLocation() : SourceLocation();
+        // In int (&x)[3], a part of the type follows the name.
+        if (end.isInvalid() || (name.isValid() && !sm.isBeforeInTranslationUnit(end, name)))
+          ok = false;
+        else if (name.isValid())
+          put(to, name, "AU_IN(" + lifetime + ") ");
+        else
+          put_after(to, end, lifetime);
+      }
+
+      auto mark_result(std::vector<Insertion> &to, const FunctionDecl *f, const std::string &lifetime) -> void
+      {
+        const FunctionTypeLoc type = f->getFunctionTypeLoc();
+        const SourceLocation end = type ? type.getReturnLoc().getEndLoc() : SourceLocation();
+        if (end.isInvalid() || end.isMacroID())
+          ok = false;
+        else if (type.getTypePtr()->castAs<FunctionProtoType>()->hasTrailingReturn())
+          put_after(to, end, lifetime);
+        else
+          put(to, f->getQualifierLoc() ? f->getQualifierLoc().getBeginLoc() : f->getNameInfo().getBeginLoc(),
+              "AU_IN(" + lifetime + ") ");
+      }
+    };
+
+    // A lifetime can be written on it once, and then says all there is to say.
+    auto is_single(const Shape &s) -> bool
+    {
+      return s.outer.empty() ? s.slots.size() == 1 : s.slots.empty();
+    }
+
+    // How the result of a function could say what it borrows from.
+    auto offer_for(Unit &unit, const FunctionDecl *written, const FunctionDecl *actual, const Signature &sig)
+        -> std::optional<Offer>
+    {
+      if (!is_single(sig.result) || written->getNumParams() != actual->getNumParams() ||
+          is_annotated(written->getReturnType()))
+        return std::nullopt;
+      std::set<std::string> taken;
+      for (const DeclContext *c = written->getDeclContext(); c; c = c->getParent())
+        if (const auto *r = dyn_cast<CXXRecordDecl>(c))
+          for (const std::string &name : lifetimes_of(r))
+            taken.insert(name);
+      Offer offer;
+      for (char c = 'a'; c <= 'z' && offer.name.empty(); ++c)
+        if (!taken.count(std::string(1, c)))
+          offer.name = std::string(1, c);
+      Writer w{unit};
+      for (const FunctionDecl *f : written->redecls())
+        w.mark_result(offer.always, f, offer.name);
+      for (unsigned i = 0; i < written->getNumParams(); ++i)
+      {
+        const ParmVarDecl *p = written->getParamDecl(i);
+        if (is_annotated(p->getType())) // Somebody has begun to write them, and knows more.
+          return std::nullopt;
+        if (!is_single(sig.params[i]) || p->isParameterPack())
+          continue;
+        std::vector<Insertion> places;
+        for (const FunctionDecl *f : written->redecls())
+          w.mark(places, f->getParamDecl(i), offer.name);
+        offer.sources.emplace_back(p->getIdentifier() ? p->getNameAsString() : "#" + std::to_string(i + 1),
+                                   std::move(places));
+      }
+      return w.ok && !offer.name.empty() ? std::optional(std::move(offer)) : std::nullopt;
+    }
+
+    // The same for a class that keeps a borrow in one field. What its constructors take could be the source.
+    auto offer_for(Unit &unit, const CXXRecordDecl *r, const FieldDecl *field) -> std::optional<Offer>
+    {
+      if (const CXXRecordDecl *pattern = r->getTemplateInstantiationPattern())
+        r = pattern;
+      if (!lifetimes_of(r).empty() || r->getQualifierLoc() || !r->getIdentifier() ||
+          isa<ClassTemplateSpecializationDecl>(r))
+        return std::nullopt;
+      const auto *written = cast<FieldDecl>(pattern_of(field));
+      Offer offer;
+      offer.name = "a";
+      Writer w{unit};
+      w.put(offer.always, r->getLocation(), "AU_LIFETIME(a) ");
+      w.mark(offer.always, written, "a");
+      for (const CXXConstructorDecl *c : r->ctors())
+        if (!c->isImplicit() && !c->isDeleted() && !c->isCopyOrMoveConstructor())
+          for (unsigned i = 0; i < c->getNumParams(); ++i)
+          {
+            const QualType t = c->getParamDecl(i)->getType();
+            if (t->isDependentType() || is_annotated(t) ||
+                !is_single(shape_of(t, t, [](const char *) { return std::string("?"); })))
+              continue;
+            std::vector<Insertion> places;
+            for (const FunctionDecl *f : c->redecls())
+              w.mark(places, f->getParamDecl(i), "a");
+            offer.sources.emplace_back(c->getParamDecl(i)->getNameAsString(), std::move(places));
+          }
+      for (const CXXMethodDecl *m : r->methods())
+      {
+        const QualType t = m->getReturnType();
+        if (m->isImplicit() || m->isStatic() || t->isDependentType() || is_annotated(t) ||
+            !is_single(shape_of(t, t, [](const char *) { return std::string("?"); })))
+          continue;
+        std::vector<Insertion> places;
+        Writer other{unit};
+        for (const FunctionDecl *f : m->redecls())
+          other.mark_result(places, f, "a");
+        if (other.ok)
+          offer.results.emplace_back(m->getQualifiedNameAsString(), std::move(places));
+      }
+      return w.ok ? std::optional(std::move(offer)) : std::nullopt;
     }
 
     // ---- State ------------------------------------------------------------------------------------
@@ -5739,7 +5891,8 @@ namespace av
       m_sig = signature_of(first, m_f);
       if (!m_sig.problem.empty())
       {
-        m_unit.error(loc, "missing-lifetime", "this function was not borrow checked: " + m_sig.problem);
+        m_unit.error(loc, "missing-lifetime", "this function was not borrow checked: " + m_sig.problem, {},
+                     offer_for(m_unit, first, m_f, m_sig));
         return;
       }
       const FunctionDecl *here = m_f->getTemplateInstantiationPattern() ? nullptr : m_f;
@@ -6102,6 +6255,7 @@ namespace av
                          "the library would use this class's own operator new or delete, so it must be trusted");
         if (r->hasAttr<PackedAttr>())
           m_unit.error(loc, "banned", "a packed class has members that a reference cannot refer to");
+        std::vector<const FieldDecl *> nameless; // Those that hold a borrow, but do not say so.
         for (const FieldDecl *f : r->fields())
         {
           const QualType t = f->getType();
@@ -6123,9 +6277,7 @@ namespace av
             names.insert(n.begin(), n.end());
           for (const auto &n : names)
             if (n.empty())
-              m_unit.error(f->getLocation(), "missing-lifetime",
-                           "this field holds a borrow. Give " + name +
-                               " a lifetime with AU_LIFETIME, and the field AU_IN");
+              nameless.push_back(f);
             else if (n != "static" && std::find(slots.begin(), slots.end(), n) == slots.end())
               m_unit.error(f->getLocation(), "missing-lifetime", name + " has no lifetime '" + n + "'");
           if (const Expr *init = f->getInClassInitializer(); init && !init->isValueDependent())
@@ -6141,6 +6293,11 @@ namespace av
               Checker(m_unit, nullptr, m_lambdas).run_constant(init, t, true);
           }
         }
+        for (const FieldDecl *f : nameless)
+          m_unit.error(
+              f->getLocation(), "missing-lifetime",
+              "this field holds a borrow. Give " + name + " a lifetime with AU_LIFETIME, and the field AU_IN", {},
+              nameless.size() == 1 ? offer_for(m_unit, r, f) : std::nullopt); // Several could have more than one.
       }
     };
   } // namespace

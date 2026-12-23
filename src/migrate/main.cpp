@@ -11,6 +11,7 @@
 // the code from being checked. How the code looks is the business of its authors, so nothing here is about style.
 
 #include "database.hpp"
+#include "fix.hpp"
 #include "remove.hpp"
 #include "rules.hpp"
 #include "system.hpp"
@@ -50,7 +51,7 @@ static cl::opt<std::string> g_baseline("baseline", cl::desc("The baseline file (
                                        cl::init("auxid-baseline.json"), cl::cat(g_category));
 static cl::opt<bool> g_accept("accept-new", cl::desc("Let 'baseline' add problems to a baseline that exists"),
                               cl::cat(g_category));
-static cl::opt<bool> g_write("write", cl::desc("Let 'remove' change the files"), cl::cat(g_category));
+static cl::opt<bool> g_write("write", cl::desc("Let 'fix' and 'remove' change the files"), cl::cat(g_category));
 static cl::opt<bool> g_json("json", cl::desc("Print the report as JSON"), cl::cat(g_category));
 static cl::opt<unsigned> g_limit("limit", cl::desc("How many lines of each list to print, or 0 for all (default: 15)"),
                                  cl::init(15), cl::cat(g_category));
@@ -111,6 +112,7 @@ namespace
     std::map<std::string, std::string> unreadable; // And why.
     std::map<std::string, std::string> settings;   // What the build has to change, by rule.
     unsigned read = 0;
+    std::vector<migrate::Offered> offers;
   };
 
   // About how the program is built, so one change solves it everywhere.
@@ -253,6 +255,30 @@ namespace
           continue;
         }
         const std::string name = shorten(text(o, "file"));
+        if (const json::Object *offer = o.getObject("offer"); offer && is_counted(name))
+        {
+          const auto places = [&](const json::Array *all) {
+            std::vector<migrate::Insertion> out;
+            for (const json::Value &i : *all)
+              out.push_back({shorten(text(*i.getAsObject(), "file")),
+                             static_cast<size_t>(i.getAsObject()->getInteger("offset").value_or(0)),
+                             text(*i.getAsObject(), "text")});
+            return out;
+          };
+          const std::string said = text(o, "text");
+          migrate::Offered to{stable(text(o, "function")),
+                              quoted(StringRef(said)).str(),
+                              text(*offer, "lifetime"),
+                              places(offer->getArray("insert")),
+                              {},
+                              {}};
+          for (const json::Value &s : *offer->getArray("sources"))
+            to.sources.push_back(places(s.getAsObject()->getArray("insert")));
+          for (const json::Value &s : *offer->getArray("results"))
+            to.results.emplace_back(stable(text(*s.getAsObject(), "function")),
+                                    places(s.getAsObject()->getArray("insert")));
+          project.offers.push_back(std::move(to));
+        }
         if (is_ours(name))
           project.files[name].problems.insert({static_cast<unsigned>(o.getInteger("line").value_or(0)),
                                                static_cast<unsigned>(o.getInteger("column").value_or(0)), rule,
@@ -284,7 +310,8 @@ namespace
     errs() << "auxid-migrate: " << why << "\n";
   }
 
-  auto read_project(Project &project, const std::string &auvld) -> bool
+  // The C++ files of the project that are compiled.
+  auto find_sources(std::set<std::string> &sources) -> bool
   {
     std::string why;
     const std::set<std::string> all = av::compiled_files(g_build, why);
@@ -293,7 +320,6 @@ namespace
       fail(why + ". The build directory is -p=<dir>");
       return false;
     }
-    std::set<std::string> sources;
     unsigned in_c = 0;
     for (const std::string &file : all)
       if (is_ours(shorten(file)))
@@ -310,7 +336,13 @@ namespace
     }
     if (in_c != 0)
       errs() << in_c << " C files are left out\n";
+    return true;
+  }
 
+  // `overlay` has other texts for some files, if it is not empty.
+  auto read_files(Project &project, const std::string &auvld, const std::set<std::string> &sources, unsigned jobs,
+                  const std::string &overlay) -> bool
+  {
     SmallString<128> dir;
     if (sys::fs::createUniqueDirectory("auxid-migrate", dir))
     {
@@ -322,10 +354,12 @@ namespace
       others.push_back("--exclude=" + e);
     for (const std::string &b : g_believe)
       others.push_back("--believe=" + b);
+    if (!overlay.empty())
+      others.push_back("--overlay=" + overlay);
     std::mutex lock;
     std::vector<std::string> files(sources.begin(), sources.end());
     {
-      DefaultThreadPool pool(hardware_concurrency(g_jobs));
+      DefaultThreadPool pool(hardware_concurrency(jobs));
       for (size_t i = 0; i < files.size(); ++i)
         pool.async([&, i] {
           const std::string base = (dir + "/" + Twine(i)).str();
@@ -374,6 +408,14 @@ namespace
       pool.wait();
     }
     sys::fs::remove_directories(dir);
+    return true;
+  }
+
+  auto read_project(Project &project, const std::string &auvld) -> bool
+  {
+    std::set<std::string> sources;
+    if (!find_sources(sources) || !read_files(project, auvld, sources, g_jobs, ""))
+      return false;
     if (project.read == 0)
     {
       fail("no file could be read. The first one: " + project.unreadable.begin()->first + ": " +
@@ -977,26 +1019,79 @@ namespace
     return 0;
   }
 
+  // ---- What follows from the code
+
+  auto fix(const std::string &auvld) -> int
+  {
+    std::set<std::string> sources;
+    if (!find_sources(sources))
+      return 2;
+    migrate::Fix f{g_build,
+                   {sources.begin(), sources.end()},
+                   g_write,
+                   g_jobs,
+                   g_limit.getNumOccurrences() ? size_t(g_limit) : 0,
+                   {},
+                   {}};
+    f.read = [&](const std::string &source, const std::string &overlay) {
+      Project p;
+      migrate::Reading r;
+      r.ok = read_files(p, auvld, {source}, 1, overlay) && p.read == 1;
+      if (!p.unreadable.empty())
+        r.why = p.unreadable.begin()->second;
+      for (const auto &[name, file] : p.files)
+      {
+        r.files.insert(name);
+        for (const std::string &function : file.functions)
+          r.functions.insert(StringRef(function).split(' ').second.str());
+        for (const Problem &x : file.problems)
+          r.problems[x.function].insert(name + ": " + x.key());
+      }
+      r.offers = std::move(p.offers);
+      return r;
+    };
+    f.ready = [&](const std::string &overlay) {
+      std::set<std::string> ready;
+      Project p;
+      if (!read_files(p, auvld, sources, g_jobs, overlay) || !p.unreadable.empty() || !p.settings.empty())
+      {
+        if (!p.settings.empty())
+          outs() << "No file can be Strict before the build is changed. 'auxid-migrate report' says how\n";
+        return ready;
+      }
+      std::vector<Part> parts = find_parts(p);
+      put_in_order(parts);
+      for (const Part &part : parts)
+        for (const std::string &file : part.files)
+          if (part.ready && !part.done && is_counted(file))
+            ready.insert(file);
+      return ready;
+    };
+    return migrate::write_annotations(f);
+  }
+
   constexpr const char *USAGE =
       "usage: auxid-migrate <command> [options] [files or folders]\n"
       "\n"
       "  report    how much would pass as Strict today, what stands in the way, and what to do first\n"
       "  baseline  write down the problems of today in auxid-baseline.json\n"
       "  check     fail only for problems that are not in the baseline\n"
+      "  fix       write the lifetimes that follow from the code, and AU_PROFILE(strict) where all passes. Changes\n"
+      "            files only with --write\n"
       "  remove    take all annotations out again, and compare the machine code. Changes files only with --write\n"
       "\n"
       "  -p=DIR          the build directory, with compile_commands.json (default: build)\n"
       "  --exclude=PATH  files or folders of other libraries, such as third_party/\n"
       "  --believe=PATH  the same for libraries that are checked in a project of their own, such as Auxid\n"
       "\n"
-      "Run it from the top of the project. Only remove --write changes your code.\n";
+      "Run it from the top of the project. Only --write changes your code.\n";
 } // namespace
 
 auto main(int argc, const char **argv) -> int
 {
   const InitLLVM init(argc, argv);
   const std::string command = argc > 1 ? argv[1] : "";
-  if (command != "report" && command != "baseline" && command != "check" && command != "remove")
+  if (command != "report" && command != "baseline" && command != "check" && command != "fix" && command != "remove")
   {
     errs() << USAGE;
     return 2;
@@ -1029,6 +1124,8 @@ auto main(int argc, const char **argv) -> int
     return 2;
   }
 
+  if (command == "fix")
+    return fix(auvld);
   Project project;
   if (!read_project(project, auvld))
     return 2;

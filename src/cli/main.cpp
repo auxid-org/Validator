@@ -379,7 +379,7 @@ namespace
   auto migrate(const std::string &program, Project &p, const Args &given) -> int
   {
     if (given.empty() || StringRef(given[0]).starts_with("-"))
-      return fail("usage: auxid migrate report|baseline|check|remove [options] [files or folders]");
+      return fail("usage: auxid migrate report|baseline|check|fix|remove [options] [files or folders]");
     if (!prepare(p))
       return 2;
     Args args = {given[0], "-p=" + p.build};
@@ -732,7 +732,7 @@ namespace
                                 "  prove [files]       also check the proofs\n"
                                 "  report [files]      also list trusted code and what needs a proof\n"
                                 "  explain [rules]     say what rules want\n"
-                                "  migrate <command>   move a project to Strict: report, baseline, check, or remove\n"
+                                "  migrate <command>   move a project to Strict: report, baseline, check, fix, remove\n"
                                 "  debug <question>    ask about one run of a program: why, hang or who\n"
                                 "  doctor              say what is missing on this computer\n"
                                 "\n"

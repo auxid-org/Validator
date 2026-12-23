@@ -21,6 +21,7 @@
 #include <clang/Serialization/ModuleManager.h>
 #include <clang/Tooling/ArgumentsAdjusters.h>
 #include <clang/Tooling/CommonOptionsParser.h>
+#include <llvm/Support/VirtualFileSystem.h>
 #include <clang/Tooling/Tooling.h>
 
 #include <llvm/Support/FileSystem.h>
@@ -56,6 +57,9 @@ static llvm::cl::opt<unsigned> g_limit("limit",
                                        llvm::cl::init(50), llvm::cl::cat(g_category));
 static llvm::cl::opt<std::string> g_since(
     "since", llvm::cl::desc("Warn about changes since this git commit that make auvld check less"),
+    llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string> g_overlay(
+    "overlay", llvm::cl::desc("A file that gives other texts for some files, as for Clang's -ivfsoverlay"),
     llvm::cl::cat(g_category));
 static llvm::cl::list<std::string> g_exclude(
     "exclude", llvm::cl::desc("Files or folders of other libraries, which are treated like system headers"),
@@ -299,6 +303,43 @@ namespace
     }
   };
 
+  // A build command can name files from its own directory, which says nothing to somebody in another one. Clang names
+  // headers after these paths too.
+  auto complete_paths(CommandLineArguments args, StringRef source, const fs::path &here, const fs::path &start)
+      -> CommandLineArguments
+  {
+    std::error_code failed;
+    if (here.empty() || fs::equivalent(here, start, failed))
+      return args;
+    const auto complete = [&](StringRef path) {
+      const fs::path p = path.str();
+      if (path.empty() || p.is_absolute() || !fs::exists(here / p, failed))
+        return path.str();
+      const fs::path full = (here / p).lexically_normal();
+      // Not the same if a directory before a .. is a link.
+      return (fs::equivalent(full, here / p, failed) ? full : here / p).string();
+    };
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      const StringRef arg = args[i];
+      for (const StringRef option : {"-isystem", "-iquote", "-idirafter", "-include", "-I", "-F"})
+        if (arg == option && i + 1 < args.size())
+        {
+          ++i;
+          args[i] = complete(args[i]);
+          break;
+        }
+        else if (arg.starts_with(option) && arg != option && !arg.starts_with("-include-"))
+        {
+          args[i] = option.str() + complete(arg.drop_front(option.size()));
+          break;
+        }
+      if (args[i] == source || (!arg.starts_with("-") && av::file_name(args[i]) == av::file_name(source.str())))
+        args[i] = complete(args[i]);
+    }
+    return args;
+  }
+
   struct Factory : FrontendActionFactory
   {
     Factory(av::Results &results, const av::Options &options) : results(results), options(options)
@@ -324,14 +365,29 @@ namespace
         llvm::json::Array notes;
         for (const auto &n : d.notes)
           notes.push_back(llvm::json::Object{{"file", n.file}, {"line", n.line}, {"text", n.text}});
-        diagnostics.push_back(llvm::json::Object{{"file", d.file},
-                                                 {"line", d.line},
-                                                 {"column", d.column},
-                                                 {"severity", d.error ? "error" : "warning"},
-                                                 {"rule", d.rule},
-                                                 {"text", d.text},
-                                                 {"function", d.function},
-                                                 {"notes", std::move(notes)}});
+        llvm::json::Object problem{
+            {"file", d.file}, {"line", d.line}, {"column", d.column},     {"severity", d.error ? "error" : "warning"},
+            {"rule", d.rule}, {"text", d.text}, {"function", d.function}, {"notes", std::move(notes)}};
+        if (d.offer)
+        {
+          const auto list = [](const std::vector<av::Insertion> &all) {
+            llvm::json::Array out;
+            for (const av::Insertion &i : all)
+              out.push_back(llvm::json::Object{{"file", i.file}, {"offset", i.offset}, {"text", i.text}});
+            return out;
+          };
+          llvm::json::Array sources;
+          for (const auto &[name, edits] : d.offer->sources)
+            sources.push_back(llvm::json::Object{{"parameter", name}, {"insert", list(edits)}});
+          llvm::json::Array returned;
+          for (const auto &[name, edits] : d.offer->results)
+            returned.push_back(llvm::json::Object{{"function", name}, {"insert", list(edits)}});
+          problem["offer"] = llvm::json::Object{{"lifetime", d.offer->name},
+                                                {"insert", list(d.offer->always)},
+                                                {"sources", std::move(sources)},
+                                                {"results", std::move(returned)}};
+        }
+        diagnostics.push_back(std::move(problem));
       }
       llvm::json::Object files;
       for (const auto &[file, s] : r.sources)
@@ -681,7 +737,19 @@ auto main(int argc, const char **argv) -> int
   }
 
   av::Results results;
-  ClangTool tool(parsed->getCompilations(), parsed->getSourcePathList());
+  llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> disk = llvm::vfs::getRealFileSystem();
+  if (!g_overlay.empty())
+  {
+    auto text = llvm::MemoryBuffer::getFile(g_overlay);
+    disk = text ? llvm::vfs::getVFSFromYAML(std::move(*text), nullptr, g_overlay, nullptr, disk) : nullptr;
+    if (!disk)
+    {
+      llvm::errs() << "auvld: cannot read " << g_overlay << "\n";
+      return 2;
+    }
+  }
+  ClangTool tool(parsed->getCompilations(), parsed->getSourcePathList(), std::make_shared<PCHContainerOperations>(),
+                 disk);
   std::vector<std::string> extra = {"-D__auxid_validator__", "-Wno-everything", "-resource-dir", AUXID_RESOURCE_DIR};
 #if defined(__APPLE__)
   extra.push_back("-isysroot");
@@ -702,6 +770,10 @@ auto main(int argc, const char **argv) -> int
   tool.appendArgumentsAdjuster(getClangStripOutputAdjuster());
   tool.appendArgumentsAdjuster(getClangSyntaxOnlyAdjuster());
   tool.appendArgumentsAdjuster(getClangStripDependencyFileAdjuster());
+  tool.appendArgumentsAdjuster([disk, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
+    const auto here = disk->getCurrentWorkingDirectory(); // Clang goes to the directory of the command first.
+    return complete_paths(args, file, here ? *here : "", start);
+  });
   tool.appendArgumentsAdjuster(getInsertArgumentAdjuster(extra, ArgumentInsertPosition::BEGIN));
 
   options.find_promises = g_sanitize != "off";
