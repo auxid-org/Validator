@@ -15,8 +15,10 @@
 
 #include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/StringSwitch.h>
+#include <llvm/Config/llvm-config.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/InitLLVM.h>
+#include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
@@ -393,6 +395,134 @@ namespace
     return code == 127 ? fail(program + " was not found") : code < 0 ? fail("auxid-migrate crashed") : code;
   }
 
+  // ---- debug
+
+  // The LLDB that belongs to the Clang that builds the project, or else any other.
+  auto find_lldb() -> std::string
+  {
+    const std::string clang = AUXID_CLANG;
+    const size_t at = clang.rfind("clang++");
+    for (const std::string &name : {at == std::string::npos ? "" : clang.substr(0, at) + "lldb" + clang.substr(at + 7),
+                                    std::string("lldb"), "lldb-" + std::to_string(LLVM_VERSION_MAJOR)})
+      if (const auto found = name.empty() ? std::nullopt : av::find_program(name);
+          found && sys::fs::can_execute(*found))
+        return *found;
+    return "";
+  }
+
+  // On macOS without developer mode, LLDB waits without a word for somebody to answer a dialog of the system.
+  auto may_debug() -> bool
+  {
+#if defined(__APPLE__)
+    SmallString<128> log;
+    if (sys::fs::createTemporaryFile("auxid", "txt", log))
+      return true;
+    const int code = run("/usr/sbin/DevToolsSecurity", {"-status"}, log.str().str());
+    const bool off = code == 0 && StringRef(read(log.str().str()).value_or("")).contains("disabled");
+    sys::fs::remove(log);
+    return !off;
+#else
+    return true;
+#endif
+  }
+
+  constexpr const char *NO_DEBUGGING = "macOS only lets a debugger run programs in developer mode, which is off. "
+                                       "To turn it on: sudo DevToolsSecurity -enable";
+
+  auto debug_usage() -> int
+  {
+    errs() << "usage: auxid debug why [--seconds=N] <program> [arguments]\n"
+              "       auxid debug hang [--seconds=N] <program> [arguments]\n"
+              "       auxid debug who [--seconds=N] <value> <file>:<line> <program> [arguments]\n"
+              "\n"
+              "  why    where and with what values it crashes\n"
+              "  hang   what every thread waits for, if it is still running after N seconds\n"
+              "  who    which code changes a value, from the first time that the program gets to that line\n"
+              "\n"
+              "N is 10 if it is not given. The program has to be built with -g.\n";
+    return 2;
+  }
+
+  // Runs a program once in LLDB, and prints the answer to one question.
+  auto debug(Args given) -> int
+  {
+    if (given.empty() || (given[0] != "why" && given[0] != "hang" && given[0] != "who"))
+      return debug_usage();
+    const std::string ask = given[0];
+    given.erase(given.begin());
+    unsigned seconds = 10;
+    while (!given.empty() && StringRef(given[0]).starts_with("-"))
+    {
+      StringRef option = given[0];
+      if (!option.consume_front("--seconds=") || option.getAsInteger(10, seconds) || seconds == 0 || seconds > 86400)
+        return debug_usage();
+      given.erase(given.begin());
+    }
+    const size_t before = ask == "who" ? 2 : 0;
+    if (given.size() <= before || (before && !Regex(".:[0-9]+$").match(given[1])))
+      return debug_usage();
+    const std::string program = fs::absolute(given[before]).string();
+    if (!fs::is_regular_file(program) || !sys::fs::can_execute(program))
+      return fail(program + " is not a program");
+    const std::string lldb = find_lldb();
+    if (lldb.empty())
+      return fail("LLDB was not found. It comes with LLVM and with Xcode");
+    if (!may_debug())
+      return fail(NO_DEBUGGING);
+    std::string why;
+    const auto project = read_project(why);
+    if (!project)
+      return fail(why);
+
+    SmallString<128> dir;
+    if (sys::fs::createUniqueDirectory("auxid-debug", dir))
+      return fail("cannot create a temporary directory");
+    const fs::path temp = dir.str().str();
+    json::Array args;
+    for (size_t i = before + 1; i < given.size(); ++i)
+      args.push_back(given[i]);
+    json::Object question{{"ask", ask},
+                          {"program", program},
+                          {"args", std::move(args)},
+                          {"seconds", seconds},
+                          {"root", project->root.string()},
+                          {"output", (temp / "output.txt").string()},
+                          {"answer", (temp / "answer.txt").string()}};
+    if (before)
+    {
+      question["value"] = given[0];
+      question["at"] = given[1];
+    }
+    std::string text;
+    raw_string_ostream(text) << json::Value(std::move(question));
+    av::set_env("AUXID_ASK", text);
+    write(temp / "output.txt", "");
+    const std::string log = (temp / "lldb.txt").string();
+    const std::string script = (fs::path(AUXID_ROOT_DIR) / "src/cli/debug.py").string();
+    const std::vector<std::string> line = {lldb, "--no-lldbinit", "--batch", "-o",
+                                           "command script import '" + script + "'"};
+    const std::vector<StringRef> refs(line.begin(), line.end());
+    // The script ends by itself. This is for an LLDB that is stuck.
+    const int code =
+        sys::ExecuteAndWait(lldb, refs, std::nullopt, {StringRef(""), StringRef(log), StringRef(log)}, seconds + 60);
+    const std::string answer = read((temp / "answer.txt").string()).value_or("");
+    const auto [first, rest] = StringRef(answer).split('\n');
+    int result = 2;
+    if (answer.empty())
+    {
+      print_end(log);
+      fail(code == -2 ? "LLDB was stuck, and was stopped" : "LLDB did not answer");
+    }
+    else
+    {
+      outs() << rest;
+      first.getAsInteger(10, result);
+    }
+    std::error_code failed;
+    fs::remove_all(temp, failed);
+    return result;
+  }
+
   // ---- doctor
 
   auto doctor(const char *program) -> int
@@ -438,6 +568,11 @@ namespace
     line(!git.empty(), false, "git", git.empty() ? "only for 'auxid new' and --since" : git);
     const std::string lean = version("lean", {"--version"});
     line(!lean.empty(), false, "Lean", lean.empty() ? "only for proofs. See https://lean-lang.org" : lean);
+    const std::string lldb = find_lldb();
+    line(!lldb.empty() && may_debug(), false, "LLDB",
+         lldb.empty()  ? "only for 'auxid debug'"
+         : may_debug() ? lldb
+                       : NO_DEBUGGING);
     sys::fs::remove(log);
 
     std::string why;
@@ -582,6 +717,7 @@ namespace
                                 "  report [files]      also list trusted code and what needs a proof\n"
                                 "  explain [rules]     say what rules want\n"
                                 "  migrate <command>   move an existing project to Strict: report, baseline or check\n"
+                                "  debug <question>    ask about one run of a program: why, hang or who\n"
                                 "  doctor              say what is missing on this computer\n"
                                 "\n"
                                 "Options of auvld and auxid-migrate, such as --agent, work here too. Settings of the\n"
@@ -597,6 +733,8 @@ auto main(int argc, const char **argv) -> int
     return make_project(given);
   if (command == "doctor")
     return doctor(argv[0]);
+  if (command == "debug")
+    return debug(given);
   const std::string auvld = tool(argv[0], "auvld");
   if (command == "explain")
   {

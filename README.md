@@ -55,6 +55,7 @@ cd Hello && auxid validate
 | `validate [files]` | Runs `auvld check` on the project, or on some files or folders of it |
 | `prove`, `report`, `explain` | The same commands of auvld |
 | `migrate report`, `baseline`, `check` | Runs [auxid-migrate](#moving-an-existing-project-to-strict) |
+| `debug why`, `who`, `hang` | [Asks one question about one run](#asking-about-a-run) of a program |
 | `doctor` | Says what is missing on this computer |
 
 Options such as `--agent` and `--sanitize` work here too, and beat the settings of the project. Those are in `auxid.toml` at its top, and all of them can be left out:
@@ -87,6 +88,27 @@ Only `auxid` reads this file. It passes the settings to the other programs as op
 **Only believe what really is checked.** A mistake in a library that is believed is not found here, also not when one of its templates is used with a type of yours. The output says how many files were believed. auvld has the same two settings as `--exclude=PATH` and `--believe=PATH`.
 
 It needs CMake, or a `build.directory` with a `compile_commands.json`.
+
+### Asking about a run
+
+`auxid debug` runs a program once in LLDB, answers one question in a few lines, and ends by itself. It is made for scripts and AI agents, which lose a lot of time in a debugger that waits for the next command.
+
+| Question | Answer |
+|----------|--------|
+| `auxid debug why <program>` | Where it crashes, with the variables of each function, and the end of its output |
+| `auxid debug who <value> <file>:<line> <program>` | Which code changes a value, from the first time that the program gets to that line |
+| `auxid debug hang <program>` | Where every thread is, if it is still running after 10 seconds |
+
+```
+$ auxid debug who b.total value.cpp:36 ./value
+'b.total' was 0 at value.cpp:36. It changed 200 times, in 2 places, until its function returned. The rarest first:
+  1x value.cpp:15 rename_bank <- value.cpp:41 main
+      9453 -> 9216
+  199x value.cpp:8 deposit <- value.cpp:39 main
+      first 0 -> 1, last 19464 -> 19663
+```
+
+`--seconds=N` before the program changes the time limit. It exits with 1 if the program crashes, fails or hangs, and with 2 if there is no answer. The program has to be built with `-g`, and best without optimization. On Linux with glibc, `hang` also says who holds the lock that a thread waits for, and names a deadlock. macOS needs developer mode, and `auxid doctor` says if it is off. It is not tested on macOS or Windows yet.
 
 ## What it looks like
 

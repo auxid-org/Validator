@@ -21,6 +21,7 @@ set(suites
     agent
     migrate
     cli
+    debug
     sanitize
     compliance
     arithmetic
@@ -38,3 +39,6 @@ endforeach()
 
 # Builds Auxid, twice.
 set_tests_properties(cli PROPERTIES TIMEOUT 900)
+
+# Without a debugger that may run programs.
+set_tests_properties(debug PROPERTIES SKIP_RETURN_CODE 77)
