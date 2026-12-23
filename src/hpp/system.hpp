@@ -25,6 +25,12 @@ namespace av
 
   auto set_env(const char *name, const std::string &value) -> void;
 
+  // What another tool printed. On Windows, many tools still use the system's old encoding, even for some lines only.
+  auto to_utf8(llvm::StringRef text) -> std::string;
+
+  // On Windows, false if the system's old encoding lacks a letter of this path. Some tools cannot open it then.
+  auto is_plain_path(const std::string &path) -> bool;
+
   // The part of a path after the last separator.
   auto file_name(llvm::StringRef path) -> std::string;
 

@@ -36,7 +36,7 @@ namespace av
     auto read(const std::string &path) -> std::string
     {
       auto file = MemoryBuffer::getFile(path);
-      return file ? (*file)->getBuffer().str() : std::string();
+      return file ? to_utf8((*file)->getBuffer()) : std::string();
     }
 
     auto tail(const std::string &text, size_t lines) -> std::string
@@ -148,7 +148,7 @@ namespace av
           const StringRef line = lines[i].rtrim();
           if (undefined.match(line, &m))
           {
-            put(m[1], m[2], m[3], m[4].str(), {});
+            put(known(m[1]), m[2], m[3], m[4].str(), {});
             continue;
           }
           if (!starts.match(line, &m))
@@ -175,11 +175,11 @@ namespace av
             }
             if (next.ltrim().starts_with("#"))
             {
-              if (!taken && frame.match(next, &m) && ours(m[1]))
+              if (!taken && frame.match(next, &m) && ours(known(m[1])))
               {
                 unsigned number = 0;
                 m[2].getAsInteger(10, number);
-                places.push_back({locate(m[1]), number, heading.empty() ? "it happens here" : heading});
+                places.push_back({locate(known(m[1])), number, heading.empty() ? "it happens here" : heading});
                 taken = true;
               }
             }
@@ -223,6 +223,17 @@ namespace av
       unsigned m_count = 0;
 
       std::map<std::string, std::set<std::string>> m_files;
+
+      // On Windows, some tools print '?' for a letter that the system's old encoding does not have. No path can
+      // have one, so only the name of the file is of use.
+      static auto known(StringRef file) -> StringRef
+      {
+#if defined(_WIN32)
+        if (file.contains('?'))
+          return sys::path::filename(file);
+#endif
+        return file;
+      }
 
       auto ours(StringRef file) const -> bool
       {
@@ -421,6 +432,26 @@ namespace av
     }
   } // namespace
 
+  namespace
+  {
+    // A new directory whose name the sanitizers can read, or nothing.
+    auto make_scratch() -> std::string
+    {
+      SmallString<128> temporary;
+      sys::path::system_temp_directory(true, temporary);
+      std::vector<std::string> parents = {temporary.str().str()};
+      if (const char *shared = std::getenv("ProgramData")) // For users whose own directory has such a name.
+        parents.push_back(shared);
+      for (const std::string &parent : parents)
+      {
+        SmallString<128> made;
+        if (is_plain_path(parent) && !sys::fs::createUniqueDirectory(parent + "/auxid-sanitize", made))
+          return made.str().str();
+      }
+      return "";
+    }
+  } // namespace
+
   auto sanitize(Results &results, const SanitizeOptions &o) -> SanitizeResult
   {
     const auto kinds = kinds_of(o.kinds);
@@ -433,22 +464,28 @@ namespace av
       return {false, ""};
     }
 
-    SmallString<128> scratch;
-    if (o.keep_dir.empty() && sys::fs::createUniqueDirectory("auxid-sanitize", scratch))
+    if (!o.keep_dir.empty() && !is_plain_path(fs::absolute(o.keep_dir).string()))
+    {
+      errs() << "the sanitizers cannot read the name of " << o.keep_dir
+             << ", because Windows' old encoding does not have all its letters. Use another directory\n";
+      return {false, ""};
+    }
+    const std::string scratch = o.keep_dir.empty() ? make_scratch() : "";
+    if (o.keep_dir.empty() && scratch.empty())
     {
       errs() << "cannot create a temporary directory\n";
       return {false, ""};
     }
     // Only what was made here is removed.
     const scope_exit clean([&] {
-      if (o.keep_dir.empty())
+      if (!scratch.empty())
         sys::fs::remove_directories(scratch);
     });
 
     SanitizeResult out{true, ""};
     for (const Kind &kind : kinds)
     {
-      const std::string base = o.keep_dir.empty() ? scratch.str().str() : fs::absolute(o.keep_dir).string();
+      const std::string base = o.keep_dir.empty() ? scratch : fs::absolute(o.keep_dir).string();
       const std::string dir = base + "/" + (kind.thread ? "thread" : "memory");
       const std::string reports = dir + "/reports";
       const std::string log = dir + "/log.txt";

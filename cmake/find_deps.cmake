@@ -37,6 +37,15 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT DEFINED LLVM_FORCE_VC_REVISION
         set(LLVM_FORCE_VC_REVISION "${CMAKE_MATCH_1}" CACHE STRING "")
     endif()
 endif()
+# The name of the system has to match as well: LLVM says x86_64-unknown-linux-gnu, and Ubuntu x86_64-pc-linux-gnu.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT DEFINED LLVM_DEFAULT_TARGET_TRIPLE)
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-target-triple
+                    OUTPUT_VARIABLE triple OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(triple)
+        set(LLVM_DEFAULT_TARGET_TRIPLE "${triple}" CACHE STRING "")
+    endif()
+endif()
 # Must match Auxid, which compiles its importers with -fno-exceptions and -fno-rtti.
 set(LLVM_ENABLE_EH OFF CACHE BOOL "")
 set(LLVM_ENABLE_RTTI OFF CACHE BOOL "")

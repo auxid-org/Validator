@@ -95,15 +95,15 @@ def file_case(name, source, option, code, wanted, place=None):
             failures.append(f"{name}: left {left} behind")
 
 
-def project_case(name, source, rest, option, code, wanted, place=None, keep=False):
+def project_case(name, source, rest, option, code, wanted, place=None, keep=False, folder="with spaces, ü and 日本"):
     with tempfile.TemporaryDirectory() as d:
-        root = pathlib.Path(d).resolve() / "with spaces, ü and 日本"
+        root = pathlib.Path(d).resolve() / folder
         root.mkdir()
         (root / "a.cpp").write_text(source)
         (root / "CMakeLists.txt").write_text(CMAKE % (ROOT.as_posix(), rest))
         made = subprocess.run(["cmake", "-S", root, "-B", root / "b", "-G", "Ninja", f"-DCMAKE_CXX_COMPILER={CLANG}",
                                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_BUILD_TYPE=Debug",
-                               "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ " + " ".join(FLAGS[2:5])], capture_output=True, text=True)
+                               "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ " + " ".join(FLAGS[2:5])], capture_output=True, text=True, errors="replace")
         if made.returncode:
             failures.append(f"{name}: {made.stderr}")
             return
@@ -155,12 +155,13 @@ CASES = [
      "1 tests ran, 0 problems"),
     (*P, "extra argument", CLEAN + "#ifndef EXTRA\n#error EXTRA is off\n#endif\n".replace("error", "warning") + "\nAU_TRUSTED(\"x\") auto main() -> int\n{\n#ifdef EXTRA\n  return 0;\n#else\n  return 1;\n#endif\n}\n",
      TEST, [*ON, "--sanitize-cmake=-DEXTRA=ON"], 0, "1 tests ran, 0 problems"),
-    (*P, "kept directory", FREED + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 1, "heap-use-after-free", "a.cpp:13", True),
+    (*P, "kept directory", FREED + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 1, "heap-use-after-free", "a.cpp:13", True, "with spaces and ü"),
     (*P, "does not build", CLEAN + "#ifndef __auxid_validator__\n#error no\n#endif\n" + MAIN % "f()", TEST, ON, 2, "could not be built with sanitizers"),
     (json_case,),
 ]
 if WINDOWS:  # It has no ThreadSanitizer.
     CASES = [c for c in CASES if not any("thread" in o for a in c if isinstance(a, list) for o in a)]
+    CASES.append((*P, "unreadable directory", CLEAN + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 2, "Use another directory"))
     CASES.append((*F, "no such sanitizer", CLEAN + MAIN % "f()", ["--sanitize=thread"], 2, "does not work on Windows"))
 with ThreadPoolExecutor(6) as pool:
     for done in [pool.submit(c[0], *c[1:]) for c in CASES]:
