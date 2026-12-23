@@ -1,0 +1,228 @@
+{
+  "version": 4,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28
+  },
+  "configurePresets": [
+    {
+      "name": "auvld-x64-linux",
+      "displayName": "auvld Linux x64 (Clang)",
+      "inherits": "x64-linux",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-linux-clang.cmake"
+      }
+    },
+    {
+      "name": "auvld-arm64-linux",
+      "displayName": "auvld Linux ARM64 (Clang Cross)",
+      "inherits": "arm64-linux",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-linux-clang.cmake"
+      }
+    },
+    {
+      "name": "auvld-x64-linux-gcc",
+      "displayName": "auvld Linux x64 (GCC 15.2)",
+      "inherits": "x64-linux-gcc",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-linux-gcc.cmake"
+      }
+    },
+    {
+      "name": "auvld-arm64-linux-gcc",
+      "displayName": "auvld Linux ARM64 (GCC 15.2 Cross)",
+      "inherits": "arm64-linux-gcc",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-linux-gcc.cmake"
+      }
+    },
+    {
+      "name": "auvld-x64-windows-mingw-gcc",
+      "displayName": "auvld Windows x64 (MinGW GCC 15.2)",
+      "inherits": "x64-windows-mingw-gcc",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-windows-mingw-gcc.cmake"
+      }
+    },
+    {
+      "name": "auvld-x64-windows-msvc",
+      "displayName": "auvld Windows x64 (Ninja MSVC)",
+      "inherits": "x64-windows-msvc",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-windows-msvc.cmake"
+      }
+    },
+    {
+      "name": "auvld-x64-windows-clang",
+      "displayName": "auvld Windows x64 (Ninja Clang)",
+      "inherits": "x64-windows-clang",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-windows-clang.cmake"
+      }
+    },
+    {
+      "name": "auvld-arm64-windows-clang",
+      "displayName": "auvld Windows ARM64 (Ninja Clang Cross)",
+      "inherits": "arm64-windows-clang",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-windows-clang.cmake"
+      }
+    },
+    {
+      "name": "auvld-arm64-windows-msvc",
+      "displayName": "auvld Windows ARM64 (Ninja MSVC)",
+      "inherits": "arm64-windows-msvc",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-windows-msvc.cmake"
+      }
+    },
+    {
+      "name": "auvld-x64-windows",
+      "displayName": "auvld Windows x64 (Visual Studio 2026)",
+      "inherits": "x64-windows",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-windows-msvc.cmake"
+      }
+    },
+    {
+      "name": "auvld-arm64-windows",
+      "displayName": "auvld Windows ARM64 (Visual Studio 2026)",
+      "inherits": "arm64-windows",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-windows-msvc.cmake"
+      }
+    },
+    {
+      "name": "auvld-wasm32-emscripten",
+      "displayName": "auvld WebAssembly (Emscripten)",
+      "inherits": "wasm32-emscripten",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/wasm32-emscripten-clang.cmake"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "auvld-x64-linux",
+      "configurePreset": "auvld-x64-linux"
+    },
+    {
+      "name": "auvld-arm64-linux",
+      "configurePreset": "auvld-arm64-linux"
+    },
+    {
+      "name": "auvld-x64-linux-gcc",
+      "configurePreset": "auvld-x64-linux-gcc"
+    },
+    {
+      "name": "auvld-arm64-linux-gcc",
+      "configurePreset": "auvld-arm64-linux-gcc"
+    },
+    {
+      "name": "auvld-x64-windows-mingw-gcc",
+      "configurePreset": "auvld-x64-windows-mingw-gcc"
+    },
+    {
+      "name": "auvld-x64-windows-msvc",
+      "configurePreset": "auvld-x64-windows-msvc"
+    },
+    {
+      "name": "auvld-x64-windows-clang",
+      "configurePreset": "auvld-x64-windows-clang"
+    },
+    {
+      "name": "auvld-arm64-windows-clang",
+      "configurePreset": "auvld-arm64-windows-clang"
+    },
+    {
+      "name": "auvld-arm64-windows-msvc",
+      "configurePreset": "auvld-arm64-windows-msvc"
+    },
+    {
+      "name": "auvld-x64-windows",
+      "configurePreset": "auvld-x64-windows"
+    },
+    {
+      "name": "auvld-arm64-windows",
+      "configurePreset": "auvld-arm64-windows"
+    },
+    {
+      "name": "auvld-wasm32-emscripten",
+      "configurePreset": "auvld-wasm32-emscripten"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "auvld-x64-linux",
+      "configurePreset": "auvld-x64-linux",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "auvld-x64-linux-gcc",
+      "configurePreset": "auvld-x64-linux-gcc",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "auvld-x64-windows-mingw-gcc",
+      "configurePreset": "auvld-x64-windows-mingw-gcc",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "auvld-x64-windows",
+      "configurePreset": "auvld-x64-windows",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "auvld-x64-windows-msvc",
+      "configurePreset": "auvld-x64-windows-msvc",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "auvld-x64-windows-clang",
+      "configurePreset": "auvld-x64-windows-clang",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "auvld-wasm32-emscripten",
+      "configurePreset": "auvld-wasm32-emscripten",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ],
+  "include": [
+    "libauxid/CMakePresets.json"
+  ]
+}
