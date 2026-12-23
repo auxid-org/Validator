@@ -18,6 +18,7 @@ set(suites
     hardening
     compliance
     arithmetic
+    link
 )
 
 foreach(suite IN LISTS suites)

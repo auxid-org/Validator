@@ -107,6 +107,7 @@ namespace
       av::check_unit(unit);
       av::check_written(unit, written);
       av::find_unmarked(unit);
+      av::record_unit(unit);
       if (options.compliance != av::Compliance::Off)
         av::check_compliance(unit);
       else
@@ -298,6 +299,7 @@ auto main(int argc, const char **argv) -> int
   }
   std::vector<const char *> args = {argv[0]};
   args.insert(args.end(), argv + 2, argv + argc);
+  const bool fixed_flags = std::any_of(argv, argv + argc, [](const char *a) { return StringRef(a) == "--"; });
   int count = static_cast<int>(args.size());
   auto parsed = CommonOptionsParser::create(count, args.data(), g_category);
   if (!parsed)
@@ -352,6 +354,22 @@ auto main(int argc, const char **argv) -> int
 
   Factory factory(results, options);
   const int status = tool.run(&factory);
+  std::string compared;
+  if (status == 0)
+  {
+    std::map<std::string, std::string> sources;
+    std::string dir;
+    if (!fixed_flags)
+      for (const CompileCommand &c : parsed->getCompilations().getAllCompileCommands())
+        if (!c.Output.empty())
+        {
+          dir = c.Directory;
+          sources[(fs::path(c.Output).is_absolute() ? fs::path(c.Output) : fs::path(c.Directory) / c.Output)
+                      .lexically_normal()
+                      .string()] = c.Filename;
+        }
+    compared = av::compare_files(results, options, dir, sources);
+  }
   av::summarize(results, options);
   std::stable_sort(results.diagnostics.begin(), results.diagnostics.end(), [](const auto &a, const auto &b) {
     return std::tie(a.file, a.line, a.column) < std::tie(b.file, b.line, b.column);
@@ -369,6 +387,8 @@ auto main(int argc, const char **argv) -> int
   if (!g_json)
   {
     llvm::outs() << results.checked.size() << " Strict functions checked, " << results.errors() << " errors\n";
+    if (!compared.empty())
+      llvm::outs() << compared << "\n";
     const auto skipped = std::count_if(results.sources.begin(), results.sources.end(), [](const auto &s) {
       return s.second.profile == av::Profile::Standard || s.second.profile == av::Profile::Legacy;
     });
