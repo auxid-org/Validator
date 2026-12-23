@@ -343,6 +343,10 @@ private:
 
   auto is_proven(const clang::FunctionDecl *f) -> bool;
 
+  // Whether AU_REQUIRES and the like call this function, which does nothing. It takes the condition, whose variables
+  // may have types that Strict does not accept, as in a trusted function.
+  auto is_macro_helper(const clang::FunctionDecl *f) -> bool;
+
   // Whether AU_INVARIANT made this function.
   auto is_invariant(const clang::FunctionDecl *f) -> bool;
 

@@ -360,6 +360,13 @@ namespace av
            unit.origin_of(d->getLocation()) != Origin::Believed;
   }
 
+  auto is_macro_helper(const FunctionDecl *f) -> bool
+  {
+    const auto *ns = dyn_cast<NamespaceDecl>(f->getDeclContext());
+    const auto *body = dyn_cast_or_null<CompoundStmt>(f->getBody());
+    return ns && ns->getQualifiedNameAsString() == "au::validator" && body && body->body_empty();
+  }
+
   auto is_invariant(const FunctionDecl *f) -> bool
   {
     const auto marks = f->specific_attrs<AnnotateAttr>();

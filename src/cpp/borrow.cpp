@@ -6102,7 +6102,7 @@ namespace av
 
       auto VisitFunctionDecl(FunctionDecl *f) -> bool
       {
-        if (f->isImplicit() || !f->doesThisDeclarationHaveABody())
+        if (f->isImplicit() || !f->doesThisDeclarationHaveABody() || is_macro_helper(f))
           return true;
         const Profile p = m_unit.profile_of(f);
         if (p == Profile::System)

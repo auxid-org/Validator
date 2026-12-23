@@ -67,6 +67,9 @@ missing = {d["line"] for d in found if d["rule"] == "missing-lifetime" and d["se
 expect("Strict fails without lifetimes", code == 1 and missing == marked("no_profile.cpp", "not-checked"), found)
 expect("Strict was checked", not any(d["rule"] == "not-checked" for d in found), found)
 
+code, found = check("conditions", "conditions.cpp", ["--profile=strict", "--compliance=off"])
+expect("a condition in trusted code is trusted too", code == 0, found)
+
 code, _ = check("clean", "clean.cpp", ["--compliance=error"])
 expect("clean code passes --compliance=error", code == 0, code)
 

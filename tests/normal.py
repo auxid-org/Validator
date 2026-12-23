@@ -29,6 +29,12 @@ def report(name, ok, detail=""):
     print(("ok: " if ok else "FAIL: ") + name + ("" if ok else "\n" + detail))
 
 
+# Auxid ships a copy, so that its users have the macros too.
+copy = ROOT / "libauxid/include/auxid/validator.hpp"
+if copy.exists():
+    report("the copy in Auxid is the same", copy.read_bytes() == (ROOT / "include/auxid/validator.hpp").read_bytes(),
+           "copy include/auxid/validator.hpp to Auxid, and update libauxid")
+
 with tempfile.TemporaryDirectory() as tmp:
     tmp = pathlib.Path(tmp)
     (tmp / "auxid").mkdir()
