@@ -374,6 +374,21 @@ namespace av
                        [](const AnnotateAttr *a) { return a->getAnnotation() == "au::invariant"; });
   }
 
+  auto invariants_of(const CXXRecordDecl *r) -> std::vector<const CXXMethodDecl *>
+  {
+    std::vector<const CXXMethodDecl *> all;
+    for (const CXXMethodDecl *m : r->methods())
+      if (is_invariant(m))
+        all.push_back(m);
+    return all;
+  }
+
+  auto keeps_invariant(const CXXMethodDecl *m) -> bool
+  {
+    return m->getAccess() == AS_public && !m->isStatic() && !m->isConst() && !isa<CXXDestructorDecl>(m) &&
+           m->getRefQualifier() != RQ_RValue && !m->getParent()->isLambda();
+  }
+
   auto spec_kind(const Stmt *s) -> Spec
   {
     const CallExpr *call = spec_call(s);

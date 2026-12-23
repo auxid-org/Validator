@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <vector>
 
 AU_PROFILE(strict);
 
@@ -83,11 +84,85 @@ namespace
     AU_ENSURES(r, r == s.size());
     return s.size();
   }
+
+  // Only right because of what the constructor and the other functions do.
+  class Even
+  {
+    std::vector<int> m_items;
+    AU_INVARIANT(m_items.size() % 2 == 0);
+
+public:
+    explicit Even(int n)
+    {
+      AU_REQUIRES(n >= 0 && n < 10);
+      m_items.resize(static_cast<std::size_t>(n) * 2);
+    }
+
+    ~Even() {}
+
+    auto add(int item) -> void
+    {
+      m_items.push_back(item);
+      half_done();
+      m_items.push_back(item);
+    }
+
+    auto half_done() -> void {}
+
+    auto get(std::size_t i) const -> int
+    {
+      AU_REQUIRES(i < m_items.size());
+      AU_ENSURES(r, r == m_items[i ^ 1]);
+      return m_items[i];
+    }
+  };
+
+  // Its conditions stand in the body, which runs after the initializers.
+  class Late
+  {
+    int m_twice;
+
+public:
+    explicit Late(int n) : m_twice(n * 2)
+    {
+      AU_REQUIRES(n > 0 && n < 100);
+    }
+
+    auto half() const -> int
+    {
+      AU_ENSURES(r, r > 0 && r < 100);
+      return m_twice / 2;
+    }
+  };
+
+  class Hidden
+  {
+    Hidden() = default;
+
+public:
+    static auto make() -> Hidden
+    {
+      return Hidden();
+    }
+
+    auto one() const -> int
+    {
+      AU_ENSURES(r, r == 1);
+      return 1;
+    }
+  };
 } // namespace
+
+auto made() -> int
+{
+  Even e(1);
+  e.add(2);
+  return e.get(0) + Late(1).half();
+}
 
 AU_TRUSTED("the program") auto main(int argc, char **) -> int
 {
   if (argc == 100)
     return stop(1) + forever(1) + never(1) + counted(1);
-  return static_cast<int>(count_digits(5) + text("a")) + *next(1) + (ratio(1) ? 1 : 0) - 5;
+  return static_cast<int>(count_digits(5) + text("a")) + *next(1) + (ratio(1) ? 1 : 0) - 6 + Hidden::make().one() + made();
 }

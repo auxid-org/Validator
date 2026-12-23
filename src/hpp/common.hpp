@@ -195,6 +195,7 @@ namespace av
     std::map<std::string, PromisedFile> promised; // By the path of the file. Only for --sanitize.
 
     std::map<std::string, Tried> tried; // By place, name and type.
+    std::set<std::string> tried_errors; // The places of what was found that way.
 
     std::set<std::string> seen; // Diagnostics already reported, because headers are parsed many times.
 
@@ -360,6 +361,10 @@ private:
 
   // Whether AU_INVARIANT made this function.
   auto is_invariant(const clang::FunctionDecl *f) -> bool;
+  auto invariants_of(const clang::CXXRecordDecl *r) -> std::vector<const clang::CXXMethodDecl *>;
+
+  // Whether the object must be right when `m` returns.
+  auto keeps_invariant(const clang::CXXMethodDecl *m) -> bool;
 
   // Which translation unit is being read. What is remembered about declarations is only valid for one of them, and the
   // address of its ASTContext does not tell, because the next one can get the same address.

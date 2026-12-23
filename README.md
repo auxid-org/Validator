@@ -314,7 +314,7 @@ It is checked when a public function that can change the object returns, and aft
 
 ### Inputs that auvld makes up
 
-A test only checks the calls that it makes. `--inputs=200` makes up to 200 calls for each function that has an `AU_REQUIRES` or `AU_ENSURES`, with values that its `AU_REQUIRES` accepts. `--sanitize` does this too, unless you pass `--inputs=0`:
+A test only checks the calls that it makes. `--inputs=200` makes up to 200 calls for each function that has an `AU_REQUIRES` or `AU_ENSURES`, or that has to keep an `AU_INVARIANT`, with values that its `AU_REQUIRES` accepts. `--sanitize` does this too, unless you pass `--inputs=0`:
 
 ```
 src/math.cpp:12:3: error: AU_ENSURES failed: r > x, because f(7) returns 7 [runtime]
@@ -323,7 +323,9 @@ src/math.cpp:30:10: error: value 2147483648 is outside the range of representabl
 
 - **Nothing really runs.** Clang evaluates the functions as it does `constexpr` ones, although they need not be `constexpr`. So a function that deletes files is safe to have here, and no build is needed.
 - **It notices** false conditions, also in the functions that are called, undefined behavior, and checks of the standard library that stop the program.
-- **It takes** functions whose parameters are numbers, `bool`, enums, or simple structs of those. Member functions are left out, and so is what Clang cannot evaluate, such as C functions, `reinterpret_cast` and global variables. The summary names what was not tried, and why.
+- **It takes** functions whose parameters are numbers, `bool`, enums, simple structs of those, or `AU_NULL_TERMINATED` text. What Clang cannot evaluate is left out, such as C functions, `reinterpret_cast` and global variables. The summary names what was not tried, and why.
+- **For a member function, it makes objects as your users would**: with a public constructor, and then up to four public calls. After each of them, the `AU_INVARIANT` of the class has to hold. The report shows the shortest way it found: `AU_INVARIANT failed: m_count == m_items.size(), in Stack x; x.push(0); x.clear()`.
+- **Functions with an `AU_NEEDS_TRUSTED` are only called** if an `AU_REQUIRES` says the same in code.
 - **The values are the same every time**, and start with the simplest. They include the numbers in the function and those next to them.
 
 ### What to know about these checks

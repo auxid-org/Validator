@@ -91,23 +91,6 @@ namespace av
       }
     };
 
-    // The functions that AU_INVARIANT makes.
-    auto invariants_of(const CXXRecordDecl *r) -> std::vector<const CXXMethodDecl *>
-    {
-      std::vector<const CXXMethodDecl *> all;
-      for (const CXXMethodDecl *m : r->methods())
-        if (is_invariant(m))
-          all.push_back(m);
-      return all;
-    }
-
-    // Whether the object must be right when `m` returns.
-    auto keeps_invariant(const CXXMethodDecl *m) -> bool
-    {
-      return m->getAccess() == AS_public && !m->isStatic() && !m->isConst() && !isa<CXXDestructorDecl>(m) &&
-             m->getRefQualifier() != RQ_RValue && !m->getParent()->isLambda();
-    }
-
     class Finder : public RecursiveASTVisitor<Finder>
     {
   public:

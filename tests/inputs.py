@@ -26,7 +26,7 @@ def check(file, *options):
     return done.returncode, done.stdout + done.stderr
 
 
-for file in ("bad.cpp", "good.cpp"):
+for file in ("bad.cpp", "bad_members.cpp", "good.cpp"):
     wanted = {n: line.split("// wrong: ")[1] for n, line in enumerate((HERE / file).read_text().splitlines(), 1)
               if "// wrong: " in line and not line.startswith("//")}
     code, out = check(HERE / file, "--inputs=200", "--json")
@@ -38,9 +38,9 @@ for file in ("bad.cpp", "good.cpp"):
     expect(f"{file}: exit code", code == bool(wanted), code)
 
 _, out = check(HERE / "good.cpp", "--inputs=200")
-expect("counts what it did", "3 functions with conditions tried, 600 calls. Not tried: " in out, out)
-for name, why in {"stop": "it calls something that Clang cannot evaluate", "counted": "it uses a global variable",
-                  "forever": "it takes too long", "never": "no value was found", "text": "no values can be made"}.items():
+expect("counts what it did", re.search(r"9 functions with conditions tried, [0-9]{4} calls\. Not tried: .* and 1 more", out), out)
+for name, why in {"stop": "Clang cannot evaluate 'exit'", "counted": "it uses a global variable",
+                  "forever": "it takes too long", "never": "no value was found", "one": "no object can be made"}.items():
     expect(f"says why it did not try {name}", re.search(rf"{name} \([^)]*{why}", out), out)
 expect("the same every time", check(HERE / "bad.cpp", "--inputs=50") == check(HERE / "bad.cpp", "--inputs=50"))
 

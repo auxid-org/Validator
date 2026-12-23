@@ -18,8 +18,15 @@ namespace
 
 public:
     Range() = default;
-    constexpr Range(int low, int high) : m_low(low), m_high(high < low ? low : high) {}
-    explicit Range(int high) : Range(0, high) {}
+    constexpr Range(int low, int high) : m_low(low), m_high(high < low ? low : high)
+    {
+      AU_REQUIRES(low > -1000 && low < 1000 && high < 1000);
+    }
+
+    explicit Range(int high) : Range(0, high)
+    {
+      AU_REQUIRES(high < 1000); // The other constructor runs before this.
+    }
 
     auto width() const -> int { return m_high - m_low; }
     auto low() const -> int
@@ -30,20 +37,22 @@ public:
     // Breaks it for a moment, while it calls other public functions.
     auto move_to(int low) -> int
     {
-      AU_REQUIRES(low < 1000);
+      AU_REQUIRES(low > -1000 && low < 1000);
       AU_ENSURES(r, r == low);
       const int w = width();
       m_low = low + w + 1;
       nothing();
-      set_high(low + w);
       m_low = low;
+      m_high = low;
+      set_high(low + w);
       return m_low;
     }
 
-    auto set_high(int high) -> void { m_high = high; }
+    auto set_high(int high) -> void { m_high = high < m_low ? m_low : high > 9000 ? 9000 : high; }
     auto nothing() -> void {}
     auto operator+=(int n) -> Range &
     {
+      AU_REQUIRES(n >= 0 && n < 1000 && m_high < 5000);
       m_high += n;
       return *this;
     }
