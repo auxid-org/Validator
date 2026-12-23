@@ -236,7 +236,7 @@ def json_case():
             failures.append(f"json: {found}")
 
 
-ON = ["--sanitize"]
+ON = ["--sanitize", "--inputs=0"]  # That has a suite of its own.
 F = (file_case,)
 P = (project_case,)
 CASES = [
@@ -271,6 +271,7 @@ CASES = [
     (*P, "panic that a test wants", REQUIRES + MAIN % "f(Text(), 5)", HIDDEN, ON, 0, "0 problems, and 1 runtime checks failed in tests that passed"),
     (*F, "promise", ENSURES + MAIN % "f(7)", ON, 1, "AU_ENSURES failed: r > x [runtime]", "a.cpp:8"),
     (*F, "promise, caller", ENSURES + MAIN % "f(7)", ON, 1, "called from here", "a.cpp:17"),
+    (*F, "promise that no test breaks", ENSURES + MAIN % "f(8)", ["--sanitize"], 1, "because f(7) returns 7", "a.cpp:8"),
     (*F, "promise that holds", ENSURES + MAIN % "f(8)", ON, 0, "0 errors"),
     (*F, "promises of all kinds", PROMISES, ON, 0, "ran, 0 problems\n1 file"),
     (*F, "requirement that nothing checks", REQUIRES.replace("    AU_REQUIRES(i < 4);\n", "\n") + MAIN % "f(Text(), 3)", ON, 0, "nothing checks while running that 'i is below 4'", "a.cpp:9:"),

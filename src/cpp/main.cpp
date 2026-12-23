@@ -86,6 +86,11 @@ static llvm::cl::list<std::string> g_sanitize_ctest(
 static llvm::cl::opt<std::string> g_sanitize_dir(
     "sanitize-dir", llvm::cl::desc("Build with sanitizers here and keep it, instead of in a temporary directory"),
     llvm::cl::cat(g_category));
+static llvm::cl::opt<unsigned> g_inputs(
+    "inputs",
+    llvm::cl::desc("Try each function that has AU_REQUIRES or AU_ENSURES with this many generated inputs, "
+                   "without running it. The default is 200 with --sanitize, and otherwise 0"),
+    llvm::cl::cat(g_category));
 static llvm::cl::opt<unsigned> g_sanitize_timeout("sanitize-timeout",
                                                   llvm::cl::desc("Seconds for each test (default: 300)"),
                                                   llvm::cl::init(300), llvm::cl::cat(g_category));
@@ -189,6 +194,8 @@ namespace
       // Definitions of code that failed the checks would claim more than is known.
       if (options.emit_lean && results.errors() == before)
         av::emit_unit(unit);
+      if (options.inputs != 0)
+        av::try_inputs(unit);
     }
   };
 
@@ -777,6 +784,7 @@ auto main(int argc, const char **argv) -> int
   tool.appendArgumentsAdjuster(getInsertArgumentAdjuster(extra, ArgumentInsertPosition::BEGIN));
 
   options.find_promises = g_sanitize != "off";
+  options.inputs = g_inputs.getNumOccurrences() != 0 ? g_inputs.getValue() : options.find_promises ? 200 : 0;
   Factory factory(results, options);
   const int status = tool.run(&factory);
   av::SanitizeResult sanitized{true, ""};
@@ -840,7 +848,7 @@ auto main(int argc, const char **argv) -> int
       agent.incomplete = "the changes could not be read: " + not_compared;
     if (!believed.empty())
       agent.summaries.push_back(believed);
-    for (const std::string &s : {compared, sanitized.summary})
+    for (const std::string &s : {compared, av::tried_summary(results), sanitized.summary})
       if (!s.empty())
         agent.summaries.push_back(s);
     av::print_agent(results, agent);
@@ -877,6 +885,8 @@ auto main(int argc, const char **argv) -> int
       llvm::outs() << believed << "\n";
     if (!compared.empty())
       llvm::outs() << compared << "\n";
+    if (const std::string tried = av::tried_summary(results); !tried.empty())
+      llvm::outs() << tried << "\n";
     if (!sanitized.summary.empty())
       llvm::outs() << sanitized.summary << "\n";
     if (skipped != 0)

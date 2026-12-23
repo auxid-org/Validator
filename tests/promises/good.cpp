@@ -6,7 +6,7 @@
 AU_PROFILE(standard);
 auto a(int x) -> int
 {
-  AU_REQUIRES(x > 0);
+  AU_REQUIRES(x > 0 && x < 1000);
   AU_ENSURES(r, r == x + 1);
   AU_ENSURES(r,
              r > 0);
@@ -41,7 +41,7 @@ template<typename T> auto f(T x) -> T
   const auto g = [](T y) { return y; };
   return g(x);
 }
-template<typename T> auto h(T x, T y) { AU_ENSURES(r, r > x); return x + y; }
+template<typename T> auto h(T x, T y) { AU_REQUIRES(x < 1000 && y > 0 && y < 1000); AU_ENSURES(r, r > x); return x + y; }
 template<typename T> struct C
 {
   T m = 1;

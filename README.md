@@ -312,6 +312,22 @@ It is checked when a public function that can change the object returns, and aft
 
 `--sanitize` warns about an `AU_NEEDS_TRUSTED` without an `AU_REQUIRES`, unless the function takes a pointer: the sanitizers themselves watch the memory behind it.
 
+### Inputs that auvld makes up
+
+A test only checks the calls that it makes. `--inputs=200` makes up to 200 calls for each function that has an `AU_REQUIRES` or `AU_ENSURES`, with values that its `AU_REQUIRES` accepts. `--sanitize` does this too, unless you pass `--inputs=0`:
+
+```
+src/math.cpp:12:3: error: AU_ENSURES failed: r > x, because f(7) returns 7 [runtime]
+src/math.cpp:30:10: error: value 2147483648 is outside the range of representable values of type 'int', in distance(-2147483648, 0) [runtime]
+```
+
+- **Nothing really runs.** Clang evaluates the functions as it does `constexpr` ones, although they need not be `constexpr`. So a function that deletes files is safe to have here, and no build is needed.
+- **It notices** false conditions, also in the functions that are called, undefined behavior, and checks of the standard library that stop the program.
+- **It takes** functions whose parameters are numbers, `bool`, enums, or simple structs of those. Member functions are left out, and so is what Clang cannot evaluate, such as C functions, `reinterpret_cast` and global variables. The summary names what was not tried, and why.
+- **The values are the same every time**, and start with the simplest. They include the numbers in the function and those next to them.
+
+### What to know about these checks
+
 - **They find mistakes, but prove nothing.** Only calls that a test makes are checked. auvld also learns nothing from an `AU_ASSERT`, because the program you ship does not check it.
 - **A condition must not change anything**, or the two builds would behave differently. This is checked in Strict code, but not in trusted code.
 - **A test may want a check to fail.** So one that fails in a test that passes is not an error, but is counted in the summary.
@@ -530,6 +546,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 | `rules` | Every report on every line of the test programs, with none missing and none extra |
 | `attacks` | Programs written to get past the checker are all still refused, for the same reasons |
 | `hardening` | A standard library built without its own checks is an error, for every function that relies on them. With the checks, each such call on an empty object stops the program |
+| `inputs` | Functions that are wrong for some input are found without running them, and right ones are not reported |
 | `compliance` | Code that is not compliant, or was not checked, is always reported |
 | `arithmetic` | Undefined arithmetic is an error without the flags, and stops the program with them |
 | `link` | Files of one program that disagree are refused, and files that agree are not |

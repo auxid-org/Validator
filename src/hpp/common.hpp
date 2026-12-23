@@ -161,6 +161,14 @@ namespace av
     std::map<unsigned, Promised> members; // Those that have to keep an AU_INVARIANT.
   };
 
+  // A function with conditions that was called with generated inputs.
+  struct Tried
+  {
+    std::string name;
+    std::string problem; // Why that was not possible, if it was not.
+    unsigned calls = 0;
+  };
+
   // Everything one run finds, over all translation units.
   struct Results
   {
@@ -185,6 +193,8 @@ namespace av
     std::map<std::string, std::map<std::pair<std::string, Spot>, std::set<unsigned>>> untrusted;
 
     std::map<std::string, PromisedFile> promised; // By the path of the file. Only for --sanitize.
+
+    std::map<std::string, Tried> tried; // By place, name and type.
 
     std::set<std::string> seen; // Diagnostics already reported, because headers are parsed many times.
 
@@ -217,6 +227,7 @@ namespace av
     Profile default_profile = Profile::Legacy;
     bool emit_lean = false;
     bool find_promises = false;
+    unsigned inputs = 0;              // How many to generate for each function with conditions.
     std::vector<std::string> exclude; // Other libraries, treated like system headers.
     std::vector<std::string> believe; // Libraries that are checked in a project of their own.
   };
@@ -414,6 +425,10 @@ private:
   auto check_unit(Unit &unit) -> void;
   auto emit_unit(Unit &unit) -> void;
   auto check_compliance(Unit &unit) -> void;
+  // Calls the functions that have AU_REQUIRES or AU_ENSURES with generated inputs, without running them.
+  auto try_inputs(Unit &unit) -> void;
+  auto tried_summary(const Results &results) -> std::string;
+
   // Finds what AU_ENSURES and AU_INVARIANT are about, for --sanitize.
   auto find_promises(Unit &unit) -> void;
   // Finds the borrows that lack a lifetime in files that are not borrow checked.

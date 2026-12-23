@@ -26,6 +26,7 @@ set(suites
     debug
     sanitize
     compliance
+    inputs
     arithmetic
     link
 )
