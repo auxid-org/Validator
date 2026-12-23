@@ -17,6 +17,7 @@ What auvld still needs, roughly in the order it should be done. The rules and th
 
 ## Later
 
+- [ ] **Windows in CI.** It was taken out because it took too much time. Every suite passes with a packaged Clang, but in the full CI job `sanitize` once ran into its time limit of 5 minutes, and nobody knows why yet. That job used `ccache`, had Clang under `Program Files` and ran one suite at a time. The job is in the history before this entry
 - [ ] **Build modules ourselves.** auvld reads the modules that your build made, so they must come from the same Clang and be built with `-D__auxid_validator__`. If it built them itself, neither would matter
 - [ ] The Strict features that are not supported yet, listed under [What is missing](README.md#what-is-missing)
 - [ ] The rest of the Rigid C++ contract, such as layers, and `const` on variables that never change

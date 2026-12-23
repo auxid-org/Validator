@@ -15,7 +15,7 @@ cmake --build --preset auvld-arm64-darwin --config Release
 ctest --preset auvld-arm64-darwin -j4
 ```
 
-`cmake --list-presets` shows the presets for other platforms. macOS on ARM64, and Linux and Windows on x64, are tested. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that auvld uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
+`cmake --list-presets` shows the presets for other platforms. macOS on ARM64 and Linux on x64 are tested on every push. Windows on x64 builds and passed every test by hand on 2026-12-23, but is not tested regularly. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that auvld uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
 
 ```bash
 alias auvld=$PWD/out/build/auvld-arm64-darwin/bin/Release/auvld
