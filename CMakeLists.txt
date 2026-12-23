@@ -32,8 +32,12 @@ endif()
 
 auxid_setup_project()
 
+option(auvld_BUILD_TESTS "Add the test suites" ${auvld_IS_TOP_LEVEL})
 
 include(cmake/find_deps.cmake)
 
 add_subdirectory(src)
 
+if(auvld_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()
