@@ -74,6 +74,8 @@ def value(v, depth=1):
     if v.GetError().Fail():
         return "(cannot be read)"
     text = v.GetSummary() or v.GetValue()
+    if text and text.startswith(("error:", "size=error:")):  # A library that this LLDB does not know well.
+        return "(cannot be read)"
     if not text:
         n = v.GetNumChildren(7)
         if depth == 0 or n == 0:
@@ -127,6 +129,8 @@ class Run:
     def __init__(self, debugger):
         error = lldb.SBError()
         self.process = None
+        self.leaving = []  # Breakpoints where the program is about to exit.
+        self.status = None
         self.target = debugger.CreateTarget(ASK["program"], None, None, False, error)
         self.listener = lldb.SBListener("auxid")
         self.until = time.time() + LIMIT
@@ -141,6 +145,8 @@ class Run:
         info.AddOpenFileAction(0, os.devnull, True, False)
         info.AddOpenFileAction(1, ASK["output"], False, True)
         info.AddDuplicateFileAction(1, 2)
+        # LLDB can lose the connection to a program that ends quickly, and the exit status with it.
+        self.leaving = [self.target.BreakpointCreateByName(name) for name in ("_exit", "__exit")]
         error = lldb.SBError()
         self.until = time.time() + LIMIT
         self.process = self.target.Launch(info, error)
@@ -162,10 +168,24 @@ class Run:
                 return "exited"
             if state not in (lldb.eStateStopped, lldb.eStateCrashed):
                 continue
-            if self.stopped():
+            thread = self.stopped()
+            if thread and self.is_leaving(thread):
+                status = thread.GetFrameAtIndex(0).FindRegister("arg1")
+                if not status.IsValid():
+                    status = thread.GetFrameAtIndex(0).FindRegister("rdi")
+                if not status.IsValid():
+                    status = thread.GetFrameAtIndex(0).FindRegister("x0")
+                if status.IsValid():
+                    self.status = status.GetValueAsUnsigned() & 0xFF
+                return "exited"
+            if thread:
                 return "stopped"
             self.process.Continue()  # Such as a signal that the program handles itself.
         return "time"
+
+    def is_leaving(self, thread):
+        return thread.GetStopReason() == lldb.eStopReasonBreakpoint and any(
+            thread.GetStopReasonDataAtIndex(0) == b.GetID() for b in self.leaving)
 
     def stopped(self):
         """The thread that is why the process stopped."""
@@ -181,6 +201,8 @@ class Run:
         return None
 
     def ended(self):
+        if self.status is not None:
+            return f"exited with status {self.status}"
         status = self.process.GetExitStatus()
         text = self.process.GetExitDescription()
         return f"exited with status {status}" + (f" ({text})" if text else "")
@@ -198,7 +220,7 @@ def why(run):
     if how == "exited":
         say(f"it did not crash. It {run.ended()}")
         say_output()
-        return FOUND if run.process.GetExitStatus() else NOTHING
+        return FOUND if (run.process.GetExitStatus() if run.status is None else run.status) else NOTHING
     thread = run.stopped()
     say(f"it crashed: {thread.GetStopDescription(300)}, in thread {thread.GetIndexID()}")
     say_stack(thread, True)
@@ -309,6 +331,8 @@ def who(run):
         return value(run.target.CreateValueFromAddress("now", where, kind))
 
     run.target.DisableAllBreakpoints()
+    for b in run.leaving:
+        b.SetEnabled(True)
     if back:
         run.target.BreakpointCreateByAddress(back).SetThreadID(thread.GetThreadID())
     error = lldb.SBError()
@@ -344,6 +368,9 @@ def who(run):
         text = " <- ".join(show(f) for f in frames[:3]) or f"in {name_of(t.GetFrameAtIndex(0))}, outside of the project"
         places.setdefault(key, (text, []))[1].append((last, new))
         last = new
+    if run.process.GetState() in (lldb.eStateStopped, lldb.eStateCrashed) and now() != last:
+        say(f"LLDB missed changes: it last saw {last}, but '{path}' was {now()} when {end}. So there is no answer")
+        return FAILED
     n = sum(len(changes) for _, changes in places.values())
     if not n:
         say(f"nothing changed '{path}' after {ASK['at']}. It was {first} until {end}")
@@ -379,7 +406,10 @@ def main(debugger):
     return {"why": why, "hang": hang}[ASK["ask"]](run)
 
 
-def __lldb_init_module(debugger, _):
+def __lldb_init_module(_, __):
+    # The debugger that loads this has a thread that also reads the program at every stop, to print where it is. The
+    # two would work on the same data at once, which gave wrong values and crashed LLDB. A new one has no such thread.
+    debugger = lldb.SBDebugger.Create(False)
     code = FAILED
     try:
         code = main(debugger)
@@ -387,7 +417,8 @@ def __lldb_init_module(debugger, _):
         import traceback
         answer.append("this question could not be answered: " + repr(e))
         answer.append(traceback.format_exc())
-    if debugger.GetSelectedTarget().GetProcess().IsValid():
-        debugger.GetSelectedTarget().GetProcess().Kill()
+    for target in debugger:
+        if target.GetProcess().IsValid():
+            target.GetProcess().Kill()
     with open(ASK["answer"], "w") as f:
         f.write(f"{code}\n" + "\n".join(answer) + "\n")

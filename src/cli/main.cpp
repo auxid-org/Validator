@@ -379,7 +379,7 @@ namespace
   auto migrate(const std::string &program, Project &p, const Args &given) -> int
   {
     if (given.empty() || StringRef(given[0]).starts_with("-"))
-      return fail("usage: auxid migrate report|baseline|check [options] [files or folders]");
+      return fail("usage: auxid migrate report|baseline|check|remove [options] [files or folders]");
     if (!prepare(p))
       return 2;
     Args args = {given[0], "-p=" + p.build};
@@ -458,6 +458,11 @@ namespace
         return debug_usage();
       given.erase(given.begin());
     }
+#if defined(__APPLE__)
+    // On the Macs where this was tried, LLDB saw only some of the changes. No answer is better than a wrong one.
+    if (ask == "who")
+      return fail("'debug who' does not work on macOS yet, because LLDB misses changes there. It works on Linux");
+#endif
     const size_t before = ask == "who" ? 2 : 0;
     if (given.size() <= before || (before && !Regex(".:[0-9]+$").match(given[1])))
       return debug_usage();
@@ -502,16 +507,27 @@ namespace
     const std::vector<std::string> line = {lldb, "--no-lldbinit", "--batch", "-o",
                                            "command script import '" + script + "'"};
     const std::vector<StringRef> refs(line.begin(), line.end());
-    // The script ends by itself. This is for an LLDB that is stuck.
-    const int code =
-        sys::ExecuteAndWait(lldb, refs, std::nullopt, {StringRef(""), StringRef(log), StringRef(log)}, seconds + 60);
-    const std::string answer = read((temp / "answer.txt").string()).value_or("");
+    std::string answer;
+    std::string problem;
+    // LLDB sometimes crashes while it reads types. That says nothing about the program, so it gets a second chance.
+    for (int attempt = 0; attempt < 2 && answer.empty(); ++attempt)
+    {
+      if (attempt != 0)
+        errs() << "auxid: LLDB crashed, so the program is run a second time\n";
+      // The script ends by itself. The limit is for an LLDB that is stuck.
+      problem.clear();
+      const int code = sys::ExecuteAndWait(lldb, refs, std::nullopt, {StringRef(""), StringRef(log), StringRef(log)},
+                                           seconds + 60, 0, &problem);
+      answer = read((temp / "answer.txt").string()).value_or("");
+      if (code != -2 || StringRef(problem).contains("timed out"))
+        break;
+    }
     const auto [first, rest] = StringRef(answer).split('\n');
     int result = 2;
     if (answer.empty())
     {
       print_end(log);
-      fail(code == -2 ? "LLDB was stuck, and was stopped" : "LLDB did not answer");
+      fail("LLDB did not answer" + (problem.empty() ? "" : ": " + problem));
     }
     else
     {
@@ -716,7 +732,7 @@ namespace
                                 "  prove [files]       also check the proofs\n"
                                 "  report [files]      also list trusted code and what needs a proof\n"
                                 "  explain [rules]     say what rules want\n"
-                                "  migrate <command>   move an existing project to Strict: report, baseline or check\n"
+                                "  migrate <command>   move a project to Strict: report, baseline, check, or remove\n"
                                 "  debug <question>    ask about one run of a program: why, hang or who\n"
                                 "  doctor              say what is missing on this computer\n"
                                 "\n"

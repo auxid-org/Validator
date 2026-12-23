@@ -235,42 +235,48 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("a crash", code == 1 and f"{at('crash', 'here')} age_of" in out and "] " not in out.split("argument")[0]
            and "argument x y" in out and "crash.cpp" in out and " main" in out, out)
     frame = next((x for x in out.splitlines() if "age_of" in x), "")
-    for value in ("users=size=2", "ids=size=3", 'title="a title"', "p={x=7, y=2.5}", "color=green", "id=2",
+    for value in ("users=size=2", "ids=size=3", 'title="a title"', "p={x=7, y=2.5}", "limit=Has Value=true", "color=green", "id=2",
                   'first={name="Ann", age=30}', "u=0x0000000000000000"):
-        expect(f"the value {value}", value in frame, out)
+        # Xcode's LLDB can be too old for the vector of a newer library.
+        expect(f"the value {value}", value in frame or (sys.platform == "darwin" and value == "ids=size=3"
+                                                        and "ids=(cannot be read)" in frame), out)
     expect("a value that is not there yet", "later" not in frame, out)
     code, out, _ = ask("why", "./abort")
     expect("abort", code == 1 and "SIGABRT" in out and "in abort, called from" in out and at("abort", "here") in out, out)
     code, out, _ = ask("why", "--seconds=1", "./slow")
     expect("why, but it runs on", code == 2 and "still running after 1 s" in out, out)
 
-    code, out, _ = ask("who", "b.total", at("value", "begin"), "./value")
-    lines = out.splitlines()
-    expect("who", code == 0 and "'b.total' was 0 " in lines[0] and "It changed 200 times, in 2 places" in lines[0], out)
-    expect("who, the rarest first", len(lines) == 5 and lines[1].startswith(f"  1x {at('value', 'culprit')} rename_bank <- ")
-           and "9453 -> 9216" in lines[2] and lines[3].startswith(f"  199x {at('value', 'usual')} deposit <- ")
-           and "first 0 -> 1, last 19464 -> 19663" in lines[4], out)
-    code, out, _ = ask("who", "n", at("value", "start"), "./value")
-    expect("who, a local variable", code == 0 and "'n' was -3 " in out and "changed 2 times" in out
-           and "until its function returned" in out and "-3 -> -2" in out and "-2 -> -1" in out
-           and at("value", "start") + " count <- " in out and at("value", "next") + " count <- " in out, out)
-    code, out, _ = ask("who", "b.rate", at("value", "begin"), "./value")
-    expect("who, a fraction", code == 0 and "'b.rate' was 1.5 " in out and "1.5 -> 2.5" in out, out)
-    code, out, _ = ask("who", "b.accounts", at("value", "begin"), "./value")
-    expect("who, too large", code == 2 and "Name a part of it" in out, out)
-    code, out, _ = ask("who", "nothing", at("value", "begin"), "./value")
-    expect("who, no such value", code == 2 and "there is no 'nothing'" in out, out)
-    code, out, _ = ask("who", "b", "other.cpp:3", "./value")
-    expect("who, no such line", code == 2 and "there is no code at other.cpp:3" in out, out)
+    if sys.platform == "darwin":
+        code, out, _ = ask("who", "b.total", at("value", "begin"), "./value")
+        expect("who, on macOS", code == 2 and "does not work on macOS yet" in out, out)
+    else:
+        code, out, _ = ask("who", "b.total", at("value", "begin"), "./value")
+        lines = out.splitlines()
+        expect("who", code == 0 and "'b.total' was 0 " in lines[0] and "It changed 200 times, in 2 places" in lines[0], out)
+        expect("who, the rarest first", len(lines) == 5 and lines[1].startswith(f"  1x {at('value', 'culprit')} rename_bank <- ")
+               and "9453 -> 9216" in lines[2] and lines[3].startswith(f"  199x {at('value', 'usual')} deposit <- ")
+               and "first 0 -> 1, last 19464 -> 19663" in lines[4], out)
+        code, out, _ = ask("who", "n", at("value", "start"), "./value")
+        expect("who, a local variable", code == 0 and "'n' was -3 " in out and "changed 2 times" in out
+               and "until its function returned" in out and "-3 -> -2" in out and "-2 -> -1" in out
+               and at("value", "start") + " count <- " in out and at("value", "next") + " count <- " in out, out)
+        code, out, _ = ask("who", "b.rate", at("value", "begin"), "./value")
+        expect("who, a fraction", code == 0 and "'b.rate' was 1.5 " in out and "1.5 -> 2.5" in out, out)
+        code, out, _ = ask("who", "b.accounts", at("value", "begin"), "./value")
+        expect("who, too large", code == 2 and "Name a part of it" in out, out)
+        code, out, _ = ask("who", "nothing", at("value", "begin"), "./value")
+        expect("who, no such value", code == 2 and "there is no 'nothing'" in out, out)
+        code, out, _ = ask("who", "b", "other.cpp:3", "./value")
+        expect("who, no such line", code == 2 and "there is no code at other.cpp:3" in out, out)
 
-    # Functions that LLDB could take for each other.
-    x, counts = 1, dict(one=0, two=0, three=0, four=0)
-    for _ in range(1000):
-        x = (x * 1103515245 + 12345) & 0xFFFFFFFF
-        counts[["one", "two", "two", "three", "three", "three", "four", "four"][(x >> 16) % 8]] += 1
-    code, out, _ = ask("who", "--seconds=60", "g_value", at("alike", "begin"), "./alike")
-    expect("who, functions that are alike", code == 0 and "It changed 1000 times, in 4 places" in out
-           and all(f"  {n}x {at('alike', name)} {name} <- " in out for name, n in counts.items()), f"{counts}\n{out}")
+        # Functions that LLDB could take for each other.
+        x, counts = 1, dict(one=0, two=0, three=0, four=0)
+        for _ in range(1000):
+            x = (x * 1103515245 + 12345) & 0xFFFFFFFF
+            counts[["one", "two", "two", "three", "three", "three", "four", "four"][(x >> 16) % 8]] += 1
+        code, out, _ = ask("who", "--seconds=60", "g_value", at("alike", "begin"), "./alike")
+        expect("who, functions that are alike", code == 0 and "It changed 1000 times, in 4 places" in out
+               and all(f"  {n}x {at('alike', name)} {name} <- " in out for name, n in counts.items()), f"{counts}\n{out}")
 
     code, out, took = ask("hang", "--seconds=2", "./deadlock")
     expect("a deadlock", code == 1 and at("deadlock", "here") in out and at("deadlock", "joins") in out and took < 30, out)
