@@ -45,6 +45,66 @@ AU_TRUSTED("wrong on purpose") auto f() -> int
   return g_n;
 }
 '''
+# One is right. The others forget that a call can fail, one of them only the second time, and one breaks its promise.
+FAILS = START + '''#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
+AU_TRUSTED("wrong on purpose") auto right() -> int
+{
+  int *p = static_cast<int *>(std::malloc(4));
+  if (!p)
+    return 1;
+  std::free(p);
+  return 0;
+}
+AU_TRUSTED("wrong on purpose") auto careless() -> void
+{
+  int *p = static_cast<int *>(std::malloc(4));
+  *p = 5;
+  std::free(p);
+}
+AU_TRUSTED("wrong on purpose") auto second() -> int
+{
+  int sum = 0;
+  for (int i = 0; i < 2; ++i)
+  {
+    int *p = new (std::nothrow) int(i);
+    if (!p && i == 0)
+      return 0;
+    sum += *p;
+    delete p;
+  }
+  return sum;
+}
+AU_TRUSTED("wrong on purpose") auto size() -> int
+{
+  AU_ENSURES(r, r >= 0);
+  const int f = ::open("/dev/null", O_RDONLY);
+  if (f < 0)
+    return -1;
+  ::close(f);
+  return 0;
+}
+AU_TRUSTED("wrong on purpose") auto f(int) -> int
+{
+  careless();
+  return right() + second() + size();
+}
+'''
+RETRIES = START + '''#include <cstdlib>
+AU_TRUSTED("tries again") auto f() -> int
+{
+  static bool failed = false;
+  int tries = 0;
+  do
+  {
+    void *p = failed ? nullptr : std::malloc(4);
+    failed = !p;
+    std::free(p);
+  } while (failed && ++tries < 3);
+  return tries;
+}
+'''
 CLEAN = START + '''auto f() -> int
 {
   std::vector<int> v(3);
@@ -272,6 +332,15 @@ CASES = [
     (*F, "promise", ENSURES + MAIN % "f(7)", ON, 1, "AU_ENSURES failed: r > x [runtime]", "a.cpp:8"),
     (*F, "promise, caller", ENSURES + MAIN % "f(7)", ON, 1, "called from here", "a.cpp:17"),
     (*F, "promise that no test breaks", ENSURES + MAIN % "f(8)", ["--sanitize"], 1, "because f(7) returns 7", "a.cpp:8"),
+    (*F, "failing calls", FAILS + MAIN % "f(1)", [*ON, "--failures=20"], 1, "failures: 4 calls that can fail reached, 5 of 5 runs with one failing done, 3 problems", "a.cpp:19"),
+    (*F, "failing call, the second time", FAILS + MAIN % "f(1)", [*ON, "--failures=20"], 1, "when this new (nothrow) fails, call 2 of it", "a.cpp:28"),
+    (*F, "failing call, broken promise", FAILS + MAIN % "f(1)", [*ON, "--failures=20"], 1, "AU_ENSURES failed: r >= 0 [runtime]", "a.cpp:38"),
+    (*F, "failing calls, not asked for", FAILS + MAIN % "f(1)", ON, 0, "ran, 0 problems"),
+    (*F, "failing calls, only some", FAILS + MAIN % "f(1)", [*ON, "--failures=1"], 0, "1 of 5 runs"),
+    (*F, "failing calls, but none can", CLEAN + MAIN % "f()", [*ON, "--failures=5"], 0, "the files have none that can"),
+    (*F, "failing call, tried again", RETRIES + MAIN % "f()", [*ON, "--failures=5", "--sanitize-timeout=5"], 0, "0 problems"),
+    (*F, "failing call that never ends", RETRIES.replace("++tries < 3", "true") + MAIN % "f()", [*ON, "--failures=5", "--sanitize-timeout=5"], 0, "the tests do not end if this malloc fails", "a.cpp:13:1: warning"),
+    (*P, "failing calls in a project", FAILS + MAIN % "f(1)", TEST, [*ON, "--failures=20"], 1, "3 problems", "a.cpp:19"),
     (*F, "promise that holds", ENSURES + MAIN % "f(8)", ON, 0, "0 errors"),
     (*F, "promises of all kinds", PROMISES, ON, 0, "ran, 0 problems\n1 file"),
     (*F, "requirement that nothing checks", REQUIRES.replace("    AU_REQUIRES(i < 4);\n", "\n") + MAIN % "f(Text(), 3)", ON, 0, "nothing checks while running that 'i is below 4'", "a.cpp:9:"),

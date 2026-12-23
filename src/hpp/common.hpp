@@ -159,6 +159,7 @@ namespace av
     std::string real; // The path without symbolic links.
     std::map<unsigned, Promised> functions;
     std::map<unsigned, Promised> members; // Those that have to keep an AU_INVARIANT.
+    std::map<unsigned, Edit> calls;       // That can fail. Only for --failures.
   };
 
   // A function with conditions that was called with generated inputs.
@@ -228,6 +229,7 @@ namespace av
     Profile default_profile = Profile::Legacy;
     bool emit_lean = false;
     bool find_promises = false;
+    bool find_failures = false;
     unsigned inputs = 0;              // How many to generate for each function with conditions.
     std::vector<std::string> exclude; // Other libraries, treated like system headers.
     std::vector<std::string> believe; // Libraries that are checked in a project of their own.
@@ -436,6 +438,12 @@ private:
 
   // Finds what AU_ENSURES and AU_INVARIANT are about, for --sanitize.
   auto find_promises(Unit &unit) -> void;
+
+  // Finds the calls that can fail, for --failures.
+  auto find_failures(Unit &unit) -> void;
+
+  // Where to put changes to a file. Nothing if it is not a real file.
+  auto promised_file(Unit &unit, clang::FileID id) -> PromisedFile *;
   // Finds the borrows that lack a lifetime in files that are not borrow checked.
   auto find_unmarked(Unit &unit) -> void;
   // Turns what holds for whole files into reports, once every unit has been read.

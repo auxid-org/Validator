@@ -15,6 +15,7 @@ add_executable(auvld
     cpp/callers.cpp
     cpp/common.cpp
     cpp/compliance.cpp
+    cpp/failures.cpp
     cpp/inputs.cpp
     cpp/lean.cpp
     cpp/link.cpp

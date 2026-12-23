@@ -328,6 +328,21 @@ src/math.cpp:30:10: error: value 2147483648 is outside the range of representabl
 - **Functions with an `AU_NEEDS_TRUSTED` are only called** if an `AU_REQUIRES` says the same in code.
 - **The values are the same every time**, and start with the simplest. They include the numbers in the function and those next to them.
 
+### Calls that fail
+
+Memory runs out and files cannot be opened, but hardly ever while tests run. `--failures=100` runs the tests as `--sanitize` does, and then up to 100 times more. Each time, one call that the tests reach fails:
+
+```
+src/list.cpp:24:3: error: while running: store to null pointer of type 'int' [sanitizer]
+src/list.cpp:23: note: when this malloc fails, call 1 of it
+```
+
+- **Every call fails once at first**, and then also the second, third, fifth, ninth time that it is reached, and so on. The summary says how many such runs there are, and how many were done.
+- **It knows** `malloc` and its relatives, `new (std::nothrow)`, functions with `__attribute__((malloc))`, and system calls such as `open`, `read`, `write`, `mmap`, `socket` and `pthread_create`. Only the calls in the files given to auvld fail, not those inside libraries. A plain `new` is left out, because it throws.
+- **A test may fail or panic then.** Only what the sanitizers find is an error, and an `AU_REQUIRES`, `AU_ENSURES`, `AU_INVARIANT` or `AU_ASSERT` that fails.
+- **Tests that never end are a warning**, because a test may wait for a thread that has given up. A lower `--sanitize-timeout` helps here.
+- **The tests run many times**, so leave out those that must not, with `--sanitize-ctest=--exclude-regex=NAME`.
+
 ### What to know about these checks
 
 - **They find mistakes, but prove nothing.** Only calls that a test makes are checked. auvld also learns nothing from an `AU_ASSERT`, because the program you ship does not check it.

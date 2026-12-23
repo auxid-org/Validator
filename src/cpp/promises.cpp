@@ -168,15 +168,7 @@ namespace av
         m_file = m_sm.getFileID(where);
         m_edits.clear();
         m_problem.clear();
-        const auto entry = m_sm.getFileEntryRefForID(m_file);
-        if (!entry)
-          return nullptr;
-        llvm::SmallString<256> path = entry->getName();
-        m_sm.getFileManager().makeAbsolutePath(path);
-        llvm::sys::path::remove_dots(path, true);
-        PromisedFile &all = m_unit.results.promised[path.str().str()];
-        all.real = entry->getFileEntry().tryGetRealPathName().str();
-        return &all;
+        return promised_file(m_unit, m_file);
       }
 
       auto leave(Promised &p, SourceLocation at) -> void
@@ -360,6 +352,20 @@ namespace av
       }
     };
   } // namespace
+
+  auto promised_file(Unit &unit, FileID id) -> PromisedFile *
+  {
+    const auto &sm = unit.ctx.getSourceManager();
+    const auto entry = sm.getFileEntryRefForID(id);
+    if (!entry)
+      return nullptr;
+    llvm::SmallString<256> path = entry->getName();
+    sm.getFileManager().makeAbsolutePath(path);
+    llvm::sys::path::remove_dots(path, true);
+    PromisedFile &all = unit.results.promised[path.str().str()];
+    all.real = entry->getFileEntry().tryGetRealPathName().str();
+    return &all;
+  }
 
   auto find_promises(Unit &unit) -> void
   {

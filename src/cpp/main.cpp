@@ -91,6 +91,11 @@ static llvm::cl::opt<unsigned> g_inputs(
     llvm::cl::desc("Try each function that has AU_REQUIRES or AU_ENSURES with this many generated inputs, "
                    "without running it. The default is 200 with --sanitize, and otherwise 0"),
     llvm::cl::cat(g_category));
+static llvm::cl::opt<unsigned> g_failures(
+    "failures",
+    llvm::cl::desc("Like --sanitize, and then run the tests up to this many times more. Each time, one call "
+                   "that allocates memory or uses the system fails"),
+    llvm::cl::init(0), llvm::cl::cat(g_category));
 static llvm::cl::opt<unsigned> g_sanitize_timeout("sanitize-timeout",
                                                   llvm::cl::desc("Seconds for each test (default: 300)"),
                                                   llvm::cl::init(300), llvm::cl::cat(g_category));
@@ -187,6 +192,8 @@ namespace
                 .includes.insert(m.OriginalSourceFileName);
       if (options.find_promises)
         av::find_promises(unit);
+      if (options.find_failures)
+        av::find_failures(unit);
       if (options.compliance != av::Compliance::Off)
         av::check_compliance(unit);
       else
@@ -632,6 +639,7 @@ namespace
     o.ctest_args = {g_sanitize_ctest.begin(), g_sanitize_ctest.end()};
     o.keep_dir = g_sanitize_dir;
     o.seconds = g_sanitize_timeout;
+    o.failures = g_failures;
     for (const auto &f : parsed.getSourcePathList())
       o.files.push_back(fs::absolute(f).string());
     if (fixed_flags)
@@ -783,6 +791,9 @@ auto main(int argc, const char **argv) -> int
   });
   tool.appendArgumentsAdjuster(getInsertArgumentAdjuster(extra, ArgumentInsertPosition::BEGIN));
 
+  if (g_failures != 0 && g_sanitize == "off")
+    g_sanitize = "";
+  options.find_failures = g_failures != 0;
   options.find_promises = g_sanitize != "off";
   options.inputs = g_inputs.getNumOccurrences() != 0 ? g_inputs.getValue() : options.find_promises ? 200 : 0;
   Factory factory(results, options);

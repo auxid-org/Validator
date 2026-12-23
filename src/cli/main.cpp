@@ -361,8 +361,9 @@ namespace
       args.push_back("--exclude=" + e);
     for (const std::string &b : p.believe)
       args.push_back("--believe=" + b);
-    if (std::any_of(options.begin(), options.end(),
-                    [](const std::string &o) { return StringRef(o).starts_with("--sanitize"); }))
+    if (std::any_of(options.begin(), options.end(), [](const std::string &o) {
+          return StringRef(o).starts_with("--sanitize") || StringRef(o).starts_with("--failures");
+        }))
     {
       for (const std::string &c : p.sanitize_cmake)
         args.push_back("--sanitize-cmake=" + c);

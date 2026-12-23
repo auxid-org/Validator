@@ -26,6 +26,7 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <thread>
 
 using namespace llvm;
@@ -229,6 +230,15 @@ namespace av
         }
       }
 
+      // Reports the checks of auvld that failed, apart from those that failed before too. For runs in which something
+      // fails on purpose: a panic is a good answer to that, but a broken promise is not.
+      auto put_new_checks(const Reader &before) -> void
+      {
+        for (const auto &[at, notes] : m_panics)
+          if (StringRef(at[2]).starts_with("AU_") && !before.m_panics.count(at))
+            put_panic(at);
+      }
+
       // How many checks failed without being reported, because no failed test printed them.
       auto quiet_panics() const -> size_t
       {
@@ -243,13 +253,14 @@ namespace av
       }
 
       auto put(StringRef file, StringRef line, StringRef column, const std::string &text, std::vector<Note> notes,
-               const std::string &rule = "sanitizer") -> void
+               const std::string &rule = "sanitizer", bool error = true) -> void
       {
         unsigned at = 0;
         unsigned col = 0;
         line.getAsInteger(10, at);
         column.getAsInteger(10, col);
-        Diagnostic d{file.empty() ? "the program" : locate(file), at, col, true, rule, "while running: " + text, notes};
+        Diagnostic d{
+            file.empty() ? "the program" : locate(file), at, col, error, rule, "while running: " + text, notes};
         // The same mistake is often reached by many tests.
         if (m_results.seen.insert(rule + "|" + d.file + "|" + line.str() + "|" + text).second)
         {
@@ -373,7 +384,7 @@ namespace av
 
     // Configures the project again as it was configured before, with the sanitizers added.
     auto build_project(const Kind &kind, const SanitizeOptions &o, const std::string &dir, const std::string &log,
-                       const std::string &overlay, std::string &source) -> bool
+                       const std::string &overlay, const std::string &object, std::string &source) -> bool
     {
       const std::string old = fs::absolute(o.build_dir).lexically_normal().string();
       std::string flags;
@@ -424,6 +435,8 @@ namespace av
           if (const size_t at = value.find("-D__auxid_validator__"); at != std::string::npos)
             value.erase(at, StringRef("-D__auxid_validator__").size());
           value += " " + flags;
+          if (link.count(c.name) && !object.empty())
+            value += " \"" + object + "\"";
           if (compile.count(c.name))
             value += checked;
           done.insert(c.name);
@@ -432,12 +445,24 @@ namespace av
           continue; // Something that the first build made for itself.
         if (c.name == "CMAKE_C_COMPILER" && !c_compiler.empty())
           value = c_compiler;
+#if !defined(_WIN32)
+        // To be fast, this tool takes the directives of the original files and looks for them in the changed copies.
+        if (c.name == "CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS" && !overlay.empty() && fs::exists(value))
+        {
+          const std::string wrapper = dir + "/scan-deps.sh";
+          std::error_code ec;
+          raw_fd_ostream(wrapper, ec) << "#!/bin/sh\nexec \"" << value << "\" -mode=preprocess \"$@\"\n";
+          fs::permissions(wrapper, fs::perms::owner_all, ec);
+          if (!ec)
+            value = wrapper;
+        }
+#endif
         set(c.name, c.type == "UNINITIALIZED" ? "STRING" : c.type, value);
       }
       for (const auto &names : {compile, link})
         for (const auto &name : names)
           if (!done.count(name))
-            set(name, "STRING", flags + (compile.count(name) ? checked : ""));
+            set(name, "STRING", flags + (compile.count(name) ? checked : object.empty() ? "" : " \"" + object + "\""));
       std::error_code ec;
       {
         raw_fd_ostream out(dir + "/sanitize.cmake", ec);
@@ -469,7 +494,7 @@ namespace av
     }
 
     auto build_files(const Kind &kind, const SanitizeOptions &o, const std::string &dir, const std::string &log,
-                     const std::string &overlay) -> bool
+                     const std::string &overlay, const std::string &object) -> bool
     {
       std::vector<std::string> args = o.flags;
       for (const auto &f : flags_of(kind))
@@ -477,6 +502,8 @@ namespace av
       if (!overlay.empty())
         args.insert(args.end(), {"-w", "-ivfsoverlay", overlay});
       args.insert(args.end(), o.files.begin(), o.files.end());
+      if (!object.empty())
+        args.push_back(object);
       args.insert(args.end(), {"-o", dir + "/program" + EXE});
       const std::string compiler = compiler_for_files();
       find_runtime(compiler, dir + "/runtime.txt");
@@ -537,6 +564,9 @@ namespace av
                                            "runtime",
                                            "AU_INVARIANT is not checked after this function: " + f.problem,
                                            {}});
+        for (const auto &[at, e] : file.calls)
+          if (const auto [it, added] = edits.try_emplace(at, e); !added)
+            it->second.text = e.text == ")" ? e.text + it->second.text : it->second.text + e.text;
         const auto original = MemoryBuffer::getFile(path);
         if (edits.empty() || !original)
           continue;
@@ -561,6 +591,127 @@ namespace av
         return "";
       list.write(out);
       return all;
+    }
+
+    // Decides whether the call at `site` fails now. AUVLD_FAIL is "2 site" for the second time that it is reached, and
+    // AUVLD_SITES is a file that gets the same for every call that is reached.
+    constexpr const char *SWITCH = R"code(
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+int au_validator_fails(const char *site, unsigned *hits, const char *error) __asm__("au_validator_fails");
+
+__attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_fails(const char *site, unsigned *hits, const char *error)
+{
+  static const char *const chosen = std::getenv("AUVLD_FAIL");
+  static const char *const sites = std::getenv("AUVLD_SITES");
+  const int before = errno;
+  const unsigned hit = __atomic_add_fetch(hits, 1, __ATOMIC_RELAXED);
+  if (sites && *sites && (hit <= 2 || ((hit - 1) & (hit - 2)) == 0))
+    if (std::FILE *file = std::fopen(sites, "a"))
+    {
+      std::fprintf(file, "%u %s\n", hit, site);
+      std::fclose(file);
+    }
+  errno = before;
+  if (!chosen || !*chosen)
+    return 0;
+  char *rest = nullptr;
+  if (std::strtoul(chosen, &rest, 10) != hit || std::strcmp(rest + 1, site) != 0)
+  {
+    errno = before;
+    return 0;
+  }
+  const struct { const char *name; int value; } errors[] = {
+      {"ENOMEM", ENOMEM}, {"EMFILE", EMFILE}, {"EIO", EIO}, {"EAGAIN", EAGAIN}, {"ENOSPC", ENOSPC},
+      {"EADDRINUSE", EADDRINUSE}, {"ECONNREFUSED", ECONNREFUSED}};
+  for (const auto &e : errors)
+    if (std::strcmp(e.name, error) == 0)
+      errno = e.value;
+  return 1;
+}
+)code";
+
+    // Without anything from the C++ library, because it is linked into C programs too.
+    auto compile_switch(const std::string &compiler, const std::string &dir, std::string &object) -> bool
+    {
+      std::error_code ec;
+      fs::create_directories(dir, ec);
+      raw_fd_ostream(dir + "/failures.cpp", ec) << SWITCH;
+      object = dir + "/failures.o";
+      if (!ec && run(compiler,
+                     {"-std=c++20", "-fPIC", "-w", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-c",
+                      dir + "/failures.cpp", "-o", object},
+                     dir + "/failures.txt") == 0)
+        return true;
+      errs() << tail(read(dir + "/failures.txt"), 30) << "what makes calls fail could not be compiled\n";
+      return false;
+    }
+
+    // Runs the tests again and again, with another call failing each time. Returns what to say about it.
+    auto fail_calls(Results &results, const SanitizeOptions &o, bool project, const std::string &source,
+                    const std::string &reports, const std::string &sites, const std::string &dir, const Reader &before,
+                    const std::function<int(const std::string &)> &run_tests) -> std::string
+    {
+      // First every call the first time, then the second time, and so on.
+      std::set<std::pair<unsigned, std::string>> todo;
+      const std::string reached = read(sites);
+      SmallVector<StringRef> lines;
+      StringRef(reached).split(lines, '\n', -1, false);
+      std::set<std::string> calls;
+      for (const StringRef line : lines)
+      {
+        const auto [hit, site] = line.split(' ');
+        unsigned n = 0;
+        if (hit.getAsInteger(10, n))
+          continue;
+        todo.emplace(n, site.str());
+        calls.insert(site.str());
+      }
+      unsigned runs = 0;
+      unsigned problems = 0;
+      std::set<std::string> hangs;
+      for (const auto &[hit, site] : todo)
+      {
+        if (runs == o.failures)
+          break;
+        if (hangs.count(site))
+          continue;
+        ++runs;
+        std::error_code ec;
+        for (const auto &e : fs::directory_iterator(reports, ec))
+          fs::remove(e.path(), ec);
+        set_env("AUVLD_FAIL", std::to_string(hit) + " " + site);
+        const std::string log = dir + "/failing.txt";
+        run_tests(log);
+        set_env("AUVLD_FAIL", "");
+
+        const auto [place, name] = StringRef(site).rsplit(':');
+        const auto [file, line] = place.rsplit(':');
+        unsigned number = 0;
+        line.getAsInteger(10, number);
+        const size_t found = results.diagnostics.size();
+        Reader reader(results, source, project, o.files);
+        for (const auto &e : fs::directory_iterator(reports, ec))
+          reader.add(read(e.path().string()), false);
+        reader.put_new_checks(before);
+        if (const std::string printed = read(log);
+            StringRef(printed).contains("***Timeout") || StringRef(printed).contains("timed out"))
+        {
+          // Only a warning, because a test may wait for a thread that has given up, as it should.
+          reader.put(file, line, "1", "the tests do not end if this " + name.str() + " fails", {}, "sanitizer", false);
+          hangs.insert(site);
+        }
+        for (size_t i = found; i < results.diagnostics.size(); ++i)
+          results.diagnostics[i].notes.push_back(
+              {file.str(), number, "when this " + name.str() + " fails, call " + std::to_string(hit) + " of it"});
+        problems += reader.count();
+      }
+      return "failures: " + std::to_string(calls.size()) + (calls.size() == 1 ? " call" : " calls") +
+             " that can fail reached, " + std::to_string(runs) + " of " + std::to_string(todo.size()) +
+             " runs with one failing done, " + std::to_string(problems) + " problems";
     }
   } // namespace
 
@@ -598,6 +749,7 @@ namespace av
     const std::string base = o.keep_dir.empty() ? scratch : fs::absolute(o.keep_dir).string();
     std::string overlay = check_promises(results, base + "/checked");
     std::string unchecked;
+    std::string object; // What decides which call fails.
     if (!overlay.empty())
     {
       std::string compiler = compiler_for_files();
@@ -611,6 +763,8 @@ namespace av
         overlay.clear();
         unchecked = "AU_ENSURES and AU_INVARIANT were not checked while running, because that needs Clang";
       }
+      else if (o.failures != 0 && !compile_switch(compiler, base, object))
+        return {false, ""};
     }
     for (const Kind &kind : kinds)
     {
@@ -631,7 +785,8 @@ namespace av
 
       std::string source = fs::current_path().string();
       const auto build = [&] {
-        return project ? build_project(kind, o, dir, log, overlay, source) : build_files(kind, o, dir, log, overlay);
+        return project ? build_project(kind, o, dir, log, overlay, object, source)
+                       : build_files(kind, o, dir, log, overlay, object);
       };
       if (!build())
       {
@@ -670,7 +825,18 @@ namespace av
           args.insert(args.end(), {name.str(), value.str()}); // Before version 4, ctest only took these in two parts.
         else
           args.push_back(a.str());
-      const int code = project ? run("ctest", args, output) : run(dir + "/program" + EXE, {}, output, o.seconds);
+      const auto run_tests = [&](const std::string &log) {
+        return project ? run("ctest", args, log) : run(dir + "/program" + EXE, {}, log, o.seconds);
+      };
+      const std::string sites = dir + "/sites.txt";
+      const bool failing = !object.empty() && !overlay.empty() && !kind.thread;
+      if (failing)
+      {
+        fs::remove(sites, ec);
+        set_env("AUVLD_SITES", sites);
+      }
+      const int code = run_tests(output);
+      set_env("AUVLD_SITES", "");
       const std::string printed = read(output);
       Reader reader(results, source, project, o.files);
       for (const auto &e : fs::directory_iterator(reports, ec))
@@ -709,6 +875,13 @@ namespace av
                      std::to_string(reader.count()) + " problems";
       if (const size_t quiet = reader.quiet_panics(); quiet != 0)
         out.summary += ", and " + std::to_string(quiet) + " runtime checks failed in tests that passed";
+      if (o.failures != 0 && !failing)
+        out.summary += std::string("\nfailures: no call was made to fail, because ") +
+                       (kind.thread         ? "that is only done with the other sanitizers"
+                        : unchecked.empty() ? "the files have none that can"
+                                            : "the program could not be built that way");
+      if (failing)
+        out.summary += "\n" + fail_calls(results, o, project, source, reports, sites, dir, reader, run_tests);
     }
     if (!unchecked.empty())
       out.summary += "\n" + unchecked;
