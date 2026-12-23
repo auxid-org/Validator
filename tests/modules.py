@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """Checks that lifetimes are read from imported modules, and that a module built without them is an error."""
 import json
-import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CHECKED, CLANG, HARDENED, INCLUDE, ROOT, SDK
+
 TOOL = pathlib.Path(sys.argv[1])
-CLANG = os.environ.get("AUXID_CLANG", "/opt/homebrew/opt/llvm/bin/clang++")
-SDK = (["-isysroot", subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()]
-       if sys.platform == "darwin" else [])
-FLAGS = ["-std=c++20", "-fno-exceptions", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST", "-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", "-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", f"-I{ROOT}/include", *SDK]
+FLAGS = ["-std=c++20", "-fno-exceptions", *HARDENED, *CHECKED, INCLUDE, *SDK]
 bad = False
 
 

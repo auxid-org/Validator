@@ -9,6 +9,7 @@
 
 #include "link.hpp"
 #include "sanitize.hpp"
+#include "system.hpp"
 
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/FrontendActions.h>
@@ -21,6 +22,7 @@
 #include <clang/Tooling/Tooling.h>
 
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/InitLLVM.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
@@ -38,11 +40,11 @@ static llvm::cl::OptionCategory g_category("auvld options");
 static llvm::cl::opt<std::string> g_profile("profile",
                                             llvm::cl::desc("Profile of files that do not state one (default: legacy)"),
                                             llvm::cl::init("legacy"), llvm::cl::cat(g_category));
-static llvm::cl::opt<std::string>
-    g_compliance("compliance",
-                 llvm::cl::desc("Code that is not Rigid C++ compliant, or was not checked: warn, error, or off "
-                                "(default: warn)"),
-                 llvm::cl::init("warn"), llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string> g_compliance(
+    "compliance",
+    llvm::cl::desc("Code that is not Rigid C++ compliant, or was not checked: warn, error, or off "
+                   "(default: warn)"),
+    llvm::cl::init("warn"), llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_json("json", llvm::cl::desc("Print the results as JSON"), llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_verify("verify",
                                     llvm::cl::desc("Fail if a .gen.lean file is out of date, instead of writing it"),
@@ -51,21 +53,18 @@ static llvm::cl::opt<bool> g_bv("allow-bv-decide",
                                 llvm::cl::desc("Accept proofs that use bv_decide, which trusts compiled code"),
                                 llvm::cl::cat(g_category));
 
-static llvm::cl::opt<std::string>
-    g_sanitize("sanitize",
-               llvm::cl::desc("Also build with sanitizers and run the tests: address, undefined, thread, or off "
-                              "(default: off, and address,undefined when no value is given)"),
-               llvm::cl::ValueOptional, llvm::cl::init("off"), llvm::cl::cat(g_category));
-static llvm::cl::list<std::string>
-    g_sanitize_cmake("sanitize-cmake", llvm::cl::desc("An argument for CMake when building with sanitizers"),
-                     llvm::cl::cat(g_category));
-static llvm::cl::list<std::string>
-    g_sanitize_ctest("sanitize-ctest", llvm::cl::desc("An argument for ctest, such as --exclude-regex=name"),
-                     llvm::cl::cat(g_category));
-static llvm::cl::opt<std::string>
-    g_sanitize_dir("sanitize-dir",
-                   llvm::cl::desc("Build with sanitizers here and keep it, instead of in a temporary directory"),
-                   llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string> g_sanitize(
+    "sanitize",
+    llvm::cl::desc("Also build with sanitizers and run the tests: address, undefined, thread, or off "
+                   "(default: off, and address,undefined when no value is given)"),
+    llvm::cl::ValueOptional, llvm::cl::init("off"), llvm::cl::cat(g_category));
+static llvm::cl::list<std::string> g_sanitize_cmake(
+    "sanitize-cmake", llvm::cl::desc("An argument for CMake when building with sanitizers"), llvm::cl::cat(g_category));
+static llvm::cl::list<std::string> g_sanitize_ctest(
+    "sanitize-ctest", llvm::cl::desc("An argument for ctest, such as --exclude-regex=name"), llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string> g_sanitize_dir(
+    "sanitize-dir", llvm::cl::desc("Build with sanitizers here and keep it, instead of in a temporary directory"),
+    llvm::cl::cat(g_category));
 static llvm::cl::opt<unsigned> g_sanitize_timeout("sanitize-timeout",
                                                   llvm::cl::desc("Seconds for each test (default: 300)"),
                                                   llvm::cl::init(300), llvm::cl::cat(g_category));
@@ -349,14 +348,13 @@ namespace
   auto run(const std::string &program, std::vector<std::string> args, const std::string &lean_path,
            std::optional<StringRef> output = std::nullopt) -> int
   {
-    const auto found = program.find('/') == std::string::npos ? llvm::sys::findProgramByName(program)
-                                                              : llvm::ErrorOr<std::string>(program);
+    const auto found = av::find_program(program);
     if (!found)
     {
       llvm::errs() << "'" << program << "' was not found. Proofs need Lean: https://lean-lang.org\n";
       return 127;
     }
-    ::setenv("LEAN_PATH", lean_path.c_str(), 1);
+    av::set_env("LEAN_PATH", lean_path);
     args.insert(args.begin(), program);
     std::vector<StringRef> refs(args.begin(), args.end());
     llvm::outs().flush();
@@ -376,7 +374,7 @@ namespace
     std::vector<std::string> args = {module, "--"};
     for (const auto &n : names)
       args.push_back(n + ".proof");
-    if (run(bin + "leanexport", args, dir, StringRef(exported)) != 0)
+    if (run(bin + "leanexport" + av::EXE, args, dir, StringRef(exported)) != 0)
       return false;
     const llvm::json::Value config =
         llvm::json::Object{{"export_file_path", exported},
@@ -388,7 +386,7 @@ namespace
                            {"print_success_message", false}};
     std::string text;
     llvm::raw_string_ostream(text) << config;
-    return write(dir + "/nanoda.json", text) && run(bin + "nanoda_bin", {dir + "/nanoda.json"}, dir) == 0;
+    return write(dir + "/nanoda.json", text) && run(bin + "nanoda_bin" + av::EXE, {dir + "/nanoda.json"}, dir) == 0;
   }
 
   // Compiles the generated definitions and the proofs, then checks the proofs from outside.
@@ -536,6 +534,7 @@ namespace
 
 auto main(int argc, const char **argv) -> int
 {
+  const llvm::InitLLVM init(argc, argv); // On Windows, it also makes the arguments UTF-8.
   const std::string command = argc > 1 ? argv[1] : "";
   if (command != "check" && command != "emit-lean" && command != "prove" && command != "report")
   {
@@ -590,7 +589,8 @@ auto main(int argc, const char **argv) -> int
     for (size_t i = 0; i + 1 < args.size(); ++i)
       if (args[i] == "-o")
         results.object = args[i + 1];
-    results.objects.try_emplace(results.object, av::Object{static_cast<unsigned>(results.objects.size()), "", false, {}});
+    results.objects.try_emplace(results.object,
+                                av::Object{static_cast<unsigned>(results.objects.size()), "", false, {}});
     return args;
   });
   tool.appendArgumentsAdjuster(getClangStripOutputAdjuster());

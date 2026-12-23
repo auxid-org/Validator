@@ -8,12 +8,12 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CHECKED, HARDENED, INCLUDE, ROOT
+
 TOOL = pathlib.Path(sys.argv[1]).resolve()
 HERE = ROOT / "tests/link"
-CHECKS = "signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow"
-BASE = ["-std=c++20", f"-I{ROOT}/include", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST"]
-FLAGS = [*BASE, f"-fsanitize={CHECKS}", f"-fsanitize-trap={CHECKS}"]
+BASE = ["-std=c++20", INCLUDE, *HARDENED]
+FLAGS = [*BASE, *CHECKED]
 STRICT = "#include <auxid/validator.hpp>\nAU_PROFILE(strict);\n"
 TRUSTED = '#include <auxid/validator.hpp>\nAU_PROFILE(trusted, "a test");\n'
 bad = []

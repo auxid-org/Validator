@@ -17,6 +17,7 @@ add_executable(auvld
     cpp/lean.cpp
     cpp/link.cpp
     cpp/sanitize.cpp
+    cpp/system.cpp
     cpp/threads.cpp
     cpp/written.cpp
 )

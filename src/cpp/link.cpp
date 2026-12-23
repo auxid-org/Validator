@@ -39,12 +39,38 @@ namespace av
       return t.getCanonicalType().getAsString(policy);
     }
 
+    // Names as Linux and macOS have them, on every system. Those of Windows also have the type of the result and more,
+    // so files that disagree about it would not seem to be about the same function.
+    auto names_for(ASTContext &ctx) -> std::unique_ptr<MangleContext>
+    {
+      return std::unique_ptr<MangleContext>(ItaniumMangleContext::create(ctx, ctx.getDiagnostics()));
+    }
+
+    auto symbol_name(const NamedDecl *d, MangleContext &mangler) -> std::string
+    {
+      GlobalDecl whole;
+      if (const auto *c = dyn_cast<CXXConstructorDecl>(d))
+        whole = GlobalDecl(c, Ctor_Complete);
+      else if (const auto *c = dyn_cast<CXXDestructorDecl>(d))
+        whole = GlobalDecl(c, Dtor_Complete);
+      else if (const auto *f = dyn_cast<FunctionDecl>(d))
+        whole = GlobalDecl(f);
+      else
+        whole = GlobalDecl(cast<VarDecl>(d));
+      std::string name;
+      llvm::raw_string_ostream out(name);
+      if (mangler.shouldMangleDeclName(d))
+        mangler.mangleName(whole, out);
+      else
+        out << d->getName();
+      return name;
+    }
+
     class Recorder : public RecursiveASTVisitor<Recorder>
     {
   public:
       explicit Recorder(Unit &unit)
-          : m_unit(unit), m_names(unit.ctx), m_mangler(unit.ctx.createMangleContext()),
-            m_object(unit.results.objects.at(unit.results.object).id)
+          : m_unit(unit), m_mangler(names_for(unit.ctx)), m_object(unit.results.objects.at(unit.results.object).id)
       {
       }
 
@@ -83,7 +109,7 @@ namespace av
         if (s.defined && s.shared)
           s.hash = const_cast<FunctionDecl *>(from && from->hasBody() ? from : f)->getODRHash();
         const bool pure = f->isPureVirtual();
-        const std::string name = m_names.getName(f);
+        const std::string name = symbol_name(f, *m_mangler);
         if (!s.defined && !pure && !s.trusted && s.profile == Profile::Strict && f->isUsed() && !f->isDefined() &&
             !(from && from->isDefined()))
           use(name, f->getLocation());
@@ -105,7 +131,7 @@ namespace av
         s.lifetimes = lifetimes_text(v);
         s.constant = s.defined &&
                      (!v->getAnyInitializer() || (!v->getInit()->isValueDependent() && v->hasConstantInitialization()));
-        add(m_names.getName(v), std::move(s));
+        add(symbol_name(v, *m_mangler), std::move(s));
         return true;
       }
 
@@ -156,7 +182,6 @@ namespace av
 
   private:
       Unit &m_unit;
-      ASTNameGenerator m_names;
       std::unique_ptr<MangleContext> m_mangler;
       unsigned m_object;
 
@@ -541,8 +566,8 @@ namespace av
                        f->getNameAsString() + "' is a template that is not defined here, so it may have trusted code");
     const auto &sm = ctx.getSourceManager();
     const PresumedLoc p = sm.getPresumedLoc(sm.getExpansionLoc(loc));
-    results.untrusted[ASTNameGenerator(ctx).getName(f)][{p.getFilename(), spot(loc, r->getQualifiedNameAsString())}]
-        .insert(results.objects.at(results.object).id);
+    results.untrusted[symbol_name(f, *names_for(ctx))][{p.getFilename(), spot(loc, r->getQualifiedNameAsString())}].insert(
+        results.objects.at(results.object).id);
   }
 
   auto Unit::use_global(const VarDecl *v, SourceLocation loc) -> void
@@ -566,7 +591,7 @@ namespace av
                    {note(v->getLocation(), "it is declared here")});
     if (!v->isExternallyVisible() || v->isThisDeclarationADefinition() == VarDecl::Definition)
       return;
-    use_elsewhere(ASTNameGenerator(ctx).getName(v), loc);
+    use_elsewhere(symbol_name(v, *names_for(ctx)), loc);
   }
 
   auto record_unit(Unit &unit) -> void

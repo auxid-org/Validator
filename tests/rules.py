@@ -11,9 +11,10 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CHECKED, HARDENED, INCLUDE, ROOT
+
 TOOL = pathlib.Path(sys.argv[1])
-FLAGS = ["--", "-std=c++20", "-fno-exceptions", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST", "-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", "-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", f"-I{ROOT}/include"]
+FLAGS = ["--", "-std=c++20", "-fno-exceptions", *HARDENED, *CHECKED, INCLUDE]
 
 
 def run(path):

@@ -5,7 +5,6 @@ Every program that is accepted with the flags is also run, and has to stop.
 
 usage: arithmetic.py <auvld>
 """
-import os
 import pathlib
 import re
 import subprocess
@@ -13,13 +12,11 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CLANG, EXE, HARDENED, INCLUDE, SDK, stopped
+
 TOOL = sys.argv[1]
-CLANG = os.environ.get("AUXID_CLANG", "/opt/homebrew/opt/llvm/bin/clang++")
 START = "#include <auxid/validator.hpp>\nAU_PROFILE(strict);\n"
-BASE = ["-std=c++20", "-fno-exceptions", f"-I{ROOT}/include", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST"]
-SDK = ["-isysroot", subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()] \
-    if sys.platform == "darwin" else []
+BASE = ["-std=c++20", "-fno-exceptions", INCLUDE, *HARDENED]
 OVER, DIV, SHIFT, CONVERT = KINDS = ["signed-integer-overflow", "integer-divide-by-zero", "shift-exponent", "float-cast-overflow"]
 MIN, MAX = "(-2147483647 - 1)", "2147483647"
 
@@ -107,10 +104,10 @@ def wrong(case):
             program = f"{START}{source}\nauto main() -> int {{ volatile auto keep = sizeof(f({args})); (void)keep; " \
                       f"[[maybe_unused]] volatile bool same = f({args}) == f({args}); return 0; }}\n"
             (d / "b.cpp").write_text(program)
-            built = subprocess.run([CLANG, *SDK, *BASE, "-w", level, *stop(*needs), d / "b.cpp", "-o", d / "b"], capture_output=True, text=True)
+            built = subprocess.run([CLANG, *SDK, *BASE, "-w", level, *stop(*needs), d / "b.cpp", "-o", d / f"b{EXE}"], capture_output=True, text=True)
             if built.returncode:
                 return f"{source}: {built.stderr}"
-            if subprocess.run([d / "b"], capture_output=True).returncode >= 0:
+            if not stopped(subprocess.run([d / f"b{EXE}"], capture_output=True).returncode):
                 return f"{source}: the program went on at {level}"
     return ""
 

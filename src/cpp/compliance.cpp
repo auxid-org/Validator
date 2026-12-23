@@ -8,6 +8,7 @@
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 #include "common.hpp"
+#include "system.hpp"
 
 #include <clang/AST/RecursiveASTVisitor.h>
 
@@ -145,7 +146,7 @@ namespace av
       if (!entry.isFile() || !entry.getFile().getContentCache().OrigEntry)
         continue;
       const StringRef path = entry.getFile().getContentCache().OrigEntry->getName();
-      if (path.ends_with("/iostream"))
+      if (file_name(path) == "iostream")
         reader.add(entry.getFile().getIncludeLoc(), "iostream", "includes <iostream>");
     }
   }

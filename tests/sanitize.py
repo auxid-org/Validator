@@ -11,12 +11,11 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CHECKED, CLANG, HARDENED, INCLUDE, ROOT, SDK, WINDOWS
+
 TOOL = pathlib.Path(sys.argv[1]).resolve()
-CLANG = os.environ.get("AUXID_CLANG", "/opt/homebrew/opt/llvm/bin/clang++")
-FLAGS = ["-std=c++20", f"-I{ROOT}/include", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST", "-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", "-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow"]
-if sys.platform == "darwin":
-    FLAGS += ["-isysroot", subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()]
+FLAGS = ["-std=c++20", INCLUDE, *HARDENED, *CHECKED]
+FLAGS += SDK
 START = "#include <auxid/validator.hpp>\n#include <memory>\n#include <thread>\n#include <vector>\nAU_PROFILE(strict);\n"
 
 # All of these pass the other checks, because the mistake is in trusted code.
@@ -69,7 +68,8 @@ target_include_directories(t PRIVATE "%s/include")
 %s
 '''
 TEST = "add_test(NAME t COMMAND t)"
-HIDDEN = "add_test(NAME t COMMAND sh -c \"$<TARGET_FILE:t> > /dev/null 2>&1; exit 0\")"
+HIDDEN = """file(WRITE "${CMAKE_BINARY_DIR}/quiet.cmake" "execute_process(COMMAND \\${PROGRAM} OUTPUT_QUIET ERROR_QUIET)")
+add_test(NAME t COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:t> -P "${CMAKE_BINARY_DIR}/quiet.cmake")"""
 
 failures = []
 
@@ -89,7 +89,7 @@ def file_case(name, source, option, code, wanted, place=None):
         temporary = pathlib.Path(d) / "tmp"
         temporary.mkdir()
         (pathlib.Path(d) / "a.cpp").write_text(source)
-        done = tool([*option, "a.cpp", "--", *FLAGS], d, {"TMPDIR": str(temporary)})
+        done = tool([*option, "a.cpp", "--", *FLAGS], d, dict.fromkeys(["TMPDIR", "TMP", "TEMP"], str(temporary)))
         judge(name, done, code, wanted, place)
         if left := [p.name for p in temporary.iterdir() if p.name.startswith("auxid")]:
             failures.append(f"{name}: left {left} behind")
@@ -150,7 +150,7 @@ CASES = [
     (*P, "failing test", CLEAN + "\nAU_TRUSTED(\"the program\") auto main() -> int { return 3; }\n", TEST, ON, 1, "although it reports nothing: t"),
     (*P, "failing test, both kinds", CLEAN + "\nAU_TRUSTED(\"the program\") auto main() -> int { return 3; }\n", TEST, ["--sanitize=address,thread"], 1,
      "sanitizers (thread): 1 tests ran, 1 problems", "sanitizers (address): 1 tests ran, 1 problems"),
-    (*P, "skipped test", CLEAN + MAIN % "f()", TEST + "\nadd_test(NAME bad COMMAND false)", [*ON, "--sanitize-ctest=--exclude-regex=bad"], 0,
+    (*P, "skipped test", CLEAN + MAIN % "f()", TEST + "\nadd_test(NAME bad COMMAND ${CMAKE_COMMAND} -E false)", [*ON, "--sanitize-ctest=--exclude-regex=bad"], 0,
      "1 tests ran, 0 problems"),
     (*P, "extra argument", CLEAN + "#ifndef EXTRA\n#error EXTRA is off\n#endif\n".replace("error", "warning") + "\nAU_TRUSTED(\"x\") auto main() -> int\n{\n#ifdef EXTRA\n  return 0;\n#else\n  return 1;\n#endif\n}\n",
      TEST, [*ON, "--sanitize-cmake=-DEXTRA=ON"], 0, "1 tests ran, 0 problems"),
@@ -158,6 +158,9 @@ CASES = [
     (*P, "does not build", CLEAN + "#ifndef __auxid_validator__\n#error no\n#endif\n" + MAIN % "f()", TEST, ON, 2, "could not be built with sanitizers"),
     (json_case,),
 ]
+if WINDOWS:  # It has no ThreadSanitizer.
+    CASES = [c for c in CASES if "thread" not in "".join(c[3] if len(c) > 3 else [])]
+    CASES.append((*F, "no such sanitizer", CLEAN + MAIN % "f()", ["--sanitize=thread"], 2, "does not work on Windows"))
 with ThreadPoolExecutor(6) as pool:
     for done in [pool.submit(c[0], *c[1:]) for c in CASES]:
         done.result()

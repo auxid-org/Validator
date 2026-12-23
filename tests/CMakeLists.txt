@@ -26,7 +26,7 @@ set(suites
 
 foreach(suite IN LISTS suites)
     add_test(NAME ${suite} COMMAND Python3::Interpreter "${CMAKE_CURRENT_LIST_DIR}/${suite}.py" $<TARGET_FILE:auvld>)
-    set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
+    set_tests_properties(${suite} PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "PYTHONUTF8=set:1")
     # Some suites also compile code. They need Clang, and use the one that builds auvld if it is.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set_tests_properties(${suite} PROPERTIES ENVIRONMENT "AUXID_CLANG=${CMAKE_CXX_COMPILER}")

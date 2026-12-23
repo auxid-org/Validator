@@ -12,9 +12,9 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CHECKED, CLANG, EXE, HARDENED, INCLUDE, ROOT, SDK
+
 TOOL = pathlib.Path(sys.argv[1])
-CLANG = os.environ.get("AUXID_CLANG", "/opt/homebrew/opt/llvm/bin/clang++")
 SOURCES = [ROOT / "tests/lean/arith.cpp", ROOT / "tests/lean/loops.cpp", ROOT / "examples/arena/arena.cpp",
            ROOT / "examples/isqrt/isqrt.cpp"]
 CASES = 2000
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # A copy, so the checked-in .gen.lean files are not touched.
         for f in source.parent.glob("*.[ch]pp"):
             (tmp / f.name).write_text(f.read_text())
-        check([TOOL, "emit-lean", tmp / source.name, "--", "-std=c++20", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST", "-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", "-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", f"-I{ROOT}/include"])
+        check([TOOL, "emit-lean", tmp / source.name, "--", "-std=c++20", *HARDENED, *CHECKED, INCLUDE])
         cpp.append(f'#include "{source.name}"')
         lean.append(f"import «{source.stem}.gen»")
         for space, name, params, result in functions(source):
@@ -128,10 +128,9 @@ def main : IO Unit := do
     (tmp / "run.lean").write_text("\n".join(lean))
     stdin = "\n".join(data) + "\n"
 
-    sdk = ["-isysroot", check(["xcrun", "--show-sdk-path"]).strip()] if sys.platform == "darwin" else []
-    check([CLANG, *sdk, "-std=c++20", "-O0", "-w", "-fsanitize=undefined", "-fsanitize-trap=undefined",
-           f"-I{ROOT}/include", "-o", tmp / "run", tmp / "run.cpp"])
-    ours = check([tmp / "run"], input=stdin).splitlines()
+    check([CLANG, *SDK, "-std=c++20", "-O0", "-w", "-fsanitize=undefined", "-fsanitize-trap=undefined",
+           INCLUDE, "-o", tmp / f"run{EXE}", tmp / "run.cpp"])
+    ours = check([tmp / f"run{EXE}"], input=stdin).splitlines()
     pin = "+" + (ROOT / "lean-toolchain").read_text().strip()
     env = {**os.environ, "LEAN_PATH": str(tmp)}
     check(["lean", pin, f"--root={ROOT}/lean", "-o", tmp / "Auxid.olean", ROOT / "lean/Auxid.lean"], env=env)

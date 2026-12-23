@@ -4,11 +4,13 @@ What auvld still needs, roughly in the order it should be done. The rules and th
 
 ## Next
 
-- [ ] **Linux.** Make the `build-linux` job pass, then remove its `continue-on-error`. auvld has only been used on macOS with libc++, so libstdc++ needs testing too.
-- [ ] **Honest specifications.** Today `AU_REQUIRES` is only used by proofs. Nothing reports a call that breaks one, not even `--sanitize` ([tests/holes/req.cpp](tests/holes/req.cpp)), and one that can never be true proves anything ([tests/holes/empty_proof.cpp](tests/holes/empty_proof.cpp)).
-  - [ ] Check `AU_REQUIRES` when the program runs, at least in sanitizer builds
-  - [ ] Report an `AU_REQUIRES` that can never be true
-  - [ ] Add `AU_ASSERT`, `AU_INVARIANT` and `AU_ASSUME`
+- [ ] **Runtime validation (RTV).** Builds with `RIGID_RUNTIME_VALIDATION` are for finding mistakes, not for shipping, like builds with sanitizers. Only `AU_REQUIRES` does something in them so far, and `--sanitize` does not turn it on, so a call that breaks one is not reported ([tests/holes/req.cpp](tests/holes/req.cpp)). In every other build, all of these must compile to nothing.
+  - [ ] Let `--sanitize` build with it, and report what it finds like any other problem
+  - [ ] Check `AU_ENSURES` too, and add `AU_ASSERT` and `AU_INVARIANT`
+  - [ ] Check what trusted code promises: `AU_NEEDS_TRUSTED` with a condition, that `AU_NULL_TERMINATED` text ends, and `AU_ASSUME`
+  - [ ] Supply inputs: call a function with many values that fulfil its `AU_REQUIRES`, and see whether its `AU_ENSURES` holds. This also finds wrong statements before anybody tries to prove them
+  - [ ] Make allocations and system calls fail on purpose, and let threads take turns in unusual orders
+- [ ] **Impossible requirements.** Report an `AU_REQUIRES` that can never be true, because it proves anything ([tests/holes/empty_proof.cpp](tests/holes/empty_proof.cpp)).
 - [ ] **Globals.** Refuse a destructor of a global that reads another global which may already be destroyed ([tests/holes/destroyed_global.cpp](tests/holes/destroyed_global.cpp)).
 - [ ] **Standard and Legacy files.** Look for likely bugs in them. Today they are only reported as not checked.
 - [ ] **Forgotten marks.** Warn when trusted code uses a raw pointer parameter that has neither `AU_NEEDS_TRUSTED` nor `AU_NULL_TERMINATED`.
@@ -18,6 +20,10 @@ What auvld still needs, roughly in the order it should be done. The rules and th
 - [ ] The Strict features that are not supported yet, listed under [What is missing](README.md#what-is-missing)
 - [ ] The rest of the Rigid C++ contract, such as layers, and `const` on variables that never change
 - [ ] Lean: range-based `for`, methods, templates, references that change something, and floating point
+
+## Someday: reflection
+
+A language feature, not a safety feature, so it has a low priority. A tool would read marked classes and write headers about them while the project is built, as Unreal's header tool does. It would be a second program that shares auvld's code for reading C++, so that auvld itself never writes C++. Look at the reflection in C++26 (P2996) first: the macros should be able to use it once Clang has it.
 
 ## Last: write the rules down and prove them
 

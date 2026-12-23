@@ -66,13 +66,21 @@ namespace av
       return r && r->getDefinition() ? r->getDefinition() : r;
     }
 
+    // libstdc++ has the iterators of its containers in a second namespace.
+    auto is_library(const DeclContext *dc) -> bool
+    {
+      const auto *ns = dyn_cast<NamespaceDecl>(dc);
+      return dc->isStdNamespace() ||
+             (ns && ns->getParent()->getRedeclContext()->isTranslationUnit() && ns->getName() == "__gnu_cxx");
+    }
+
     // Also true for members of library classes, which Decl::isInStdNamespace is not.
     auto in_std(const Decl *d) -> bool
     {
       const DeclContext *dc = d->getDeclContext()->getEnclosingNamespaceContext();
-      while (dc->isNamespace() && !dc->isStdNamespace())
+      while (dc->isNamespace() && !is_library(dc))
         dc = dc->getParent()->getEnclosingNamespaceContext();
-      return dc->isStdNamespace();
+      return is_library(dc);
     }
 
     auto std_name(const CXXRecordDecl *r) -> std::string
@@ -84,7 +92,7 @@ namespace av
       while (dc->isInlineNamespace())
         dc = dc->getParent()->getEnclosingNamespaceContext();
       const auto *ns = dyn_cast<NamespaceDecl>(dc);
-      return ns && !ns->isStdNamespace() ? ns->getNameAsString() + "::" + r->getNameAsString() : r->getNameAsString();
+      return ns && !is_library(ns) ? ns->getNameAsString() + "::" + r->getNameAsString() : r->getNameAsString();
     }
 
     auto is_view(const CXXRecordDecl *r) -> bool
@@ -5327,7 +5335,13 @@ namespace av
       // to stop at end(). Other iterators are ordinary classes, with operators that are ordinary functions.
       const QualType type = begin->getType();
       const std::string library = std_name(record_of(type));
-      const bool plain = type->isPointerType() || library == "__wrap_iter" || library == "__normal_iterator";
+      static const std::set<std::string> pointers = {"__wrap_iter",                                     // libc++
+                                                     "__normal_iterator",                               // libstdc++
+                                                     "_Vector_iterator",      "_Vector_const_iterator", // Microsoft's
+                                                     "_String_iterator",      "_String_const_iterator",
+                                                     "_String_view_iterator", "_Span_iterator",
+                                                     "_Array_iterator",       "_Array_const_iterator"};
+      const bool plain = type->isPointerType() || pointers.count(library) != 0;
       const Root *it = nullptr;
       if (plain)
       {

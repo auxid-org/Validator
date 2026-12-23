@@ -17,6 +17,7 @@
 // Anything not listed here is an error, never a guess.
 
 #include "common.hpp"
+#include "system.hpp"
 
 #include <clang/AST/RecursiveASTVisitor.h>
 
@@ -1229,7 +1230,7 @@ namespace av
     if (!file)
       return;
     const std::string path = file->getName().str();
-    unit.results.lean[path] = emitter.text(llvm::StringRef(path).rsplit('/').second.empty() ? path : llvm::StringRef(path).rsplit('/').second.str());
+    unit.results.lean[path] = emitter.text(file_name(path));
     unit.results.lean_names[path] = emitter.names;
   }
 } // namespace av

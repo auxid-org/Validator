@@ -11,10 +11,12 @@
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 #include "sanitize.hpp"
+#include "system.hpp"
 
 #include <llvm/ADT/ScopeExit.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/Regex.h>
 #include <llvm/Support/raw_ostream.h>
@@ -49,8 +51,7 @@ namespace av
     auto run(const std::string &program, std::vector<std::string> args, const std::string &log, unsigned seconds = 0)
         -> int
     {
-      const auto found =
-          program.find('/') == std::string::npos ? sys::findProgramByName(program) : ErrorOr<std::string>(program);
+      const auto found = find_program(program);
       if (!found)
       {
         errs() << "'" << program << "' was not found\n";
@@ -75,7 +76,7 @@ namespace av
       static std::map<std::string, std::string> before;
       const char *now = std::getenv(name);
       const auto user = before.emplace(name, now ? now : "").first->second;
-      ::setenv(name, (options + (user.empty() ? "" : ":" + user)).c_str(), 1);
+      set_env(name, options + (user.empty() ? "" : ":" + user));
     }
 
     struct Cached
@@ -136,9 +137,9 @@ namespace av
       {
         SmallVector<StringRef> lines;
         StringRef(text).split(lines, '\n');
-        static const Regex undefined("([^ ]+):([0-9]+):([0-9]+): runtime error: (.*)$");
+        static const Regex undefined("([A-Za-z]:[^:]+|[^ ]+):([0-9]+):([0-9]+): runtime error: (.*)$");
         static const Regex starts("(ERROR|WARNING): (Address|Leak|Thread|Memory)Sanitizer:? (.*)$");
-        static const Regex frame("#[0-9]+ .* ([^ ():]+):([0-9]+)(:([0-9]+))?( \\(.*)?$");
+        static const Regex frame("#[0-9]+ .* ([A-Za-z]:[^:]+|[^ ():]+):([0-9]+)(:([0-9]+))?( \\(.*)?$");
         static const Regex summary("SUMMARY: (Address|Leak|Thread|Memory)Sanitizer: (.*)$");
         SmallVector<StringRef> m;
         for (size_t i = 0; i < lines.size(); ++i)
@@ -224,10 +225,18 @@ namespace av
 
       auto ours(StringRef file) const -> bool
       {
-        if (file.contains("/c++/v1/") || file.contains("/include/c++/") || file.contains("compiler-rt"))
+        const std::string path = sys::path::convert_to_slash(file);
+        const StringRef p = path;
+        if (p.contains("/c++/v1/") || p.contains("/include/c++/") || p.contains("compiler-rt"))
           return false;
-        return file.starts_with("/") ? file.starts_with(m_root)
-                                     : m_files.count(fs::path(file.str()).filename().string());
+        if (!sys::path::is_absolute(file))
+          return m_files.count(file_name(file));
+        const std::string root = sys::path::convert_to_slash(m_root);
+#if defined(_WIN32)
+        return p.starts_with_insensitive(root);
+#else
+        return p.starts_with(root);
+#endif
       }
 
       auto locate(StringRef file) const -> std::string
@@ -263,6 +272,13 @@ namespace av
           errs() << "--sanitize does not know '" << p << "'. It knows address, undefined, thread and off\n";
           return {};
         }
+#if defined(_WIN32)
+      if (thread)
+      {
+        errs() << "--sanitize=thread does not work on Windows, because Clang has no ThreadSanitizer there\n";
+        return {};
+      }
+#endif
       std::vector<Kind> all;
       if (!memory.empty())
         all.push_back({memory, false});
@@ -376,7 +392,7 @@ namespace av
       for (const auto &f : flags_of(kind))
         args.push_back(f);
       args.insert(args.end(), o.files.begin(), o.files.end());
-      args.insert(args.end(), {"-o", dir + "/program"});
+      args.insert(args.end(), {"-o", dir + "/program" + EXE});
       const char *own = std::getenv("CXX");
       if (run(own && *own ? own : AUXID_CLANG, args, log) == 0)
         return true;
@@ -433,10 +449,10 @@ namespace av
         return {false, ""};
 
       // Reports go to files as well, because a test may hide what it prints.
-      std::string common = "log_path=" + reports + "/report";
+      std::string common = "log_path=\"" + reports + "/report\"";
 #if !defined(__APPLE__) // There, only the system's own symbolizer finds debug information in object files.
-      if (const std::string s = fs::path(AUXID_CLANG).parent_path().string() + "/llvm-symbolizer"; fs::exists(s))
-        common += ":external_symbolizer_path=" + s;
+      if (const std::string s = fs::path(AUXID_CLANG).parent_path().string() + "/llvm-symbolizer" + EXE; fs::exists(s))
+        common += ":external_symbolizer_path=\"" + s + "\"";
 #endif
       set_options("ASAN_OPTIONS", common + ":detect_stack_use_after_return=1:strict_string_checks=1");
       set_options("UBSAN_OPTIONS", common + ":print_stacktrace=1");
@@ -452,8 +468,12 @@ namespace av
                                        std::to_string(o.seconds),
                                        "-C",
                                        "Debug"};
-      args.insert(args.end(), o.ctest_args.begin(), o.ctest_args.end());
-      const int code = project ? run("ctest", args, output) : run(dir + "/program", {}, output, o.seconds);
+      for (const StringRef a : o.ctest_args)
+        if (const auto [name, value] = a.split('='); name.starts_with("--") && name.ends_with("-regex"))
+          args.insert(args.end(), {name.str(), value.str()}); // Before version 4, ctest only took these in two parts.
+        else
+          args.push_back(a.str());
+      const int code = project ? run("ctest", args, output) : run(dir + "/program" + EXE, {}, output, o.seconds);
       const std::string printed = read(output);
       Reader reader(results, source, project, o.files);
       for (const auto &e : fs::directory_iterator(reports, ec))

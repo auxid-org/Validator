@@ -9,7 +9,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CHECKED, HARDENED, INCLUDE, ROOT
+
 HERE = ROOT / "tests/attacks"
 EXPECTED = HERE / "expected.txt"
 TOOL = next((a for a in sys.argv[1:] if not a.startswith("--")))
@@ -17,8 +18,8 @@ TOOL = next((a for a in sys.argv[1:] if not a.startswith("--")))
 
 def check(path):
     done = subprocess.run([TOOL, "check", path, "--", "-std=c++20", "-fno-exceptions",
-                           "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST", "-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", "-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow",
-                           f"-I{ROOT}/include"], capture_output=True, text=True, timeout=60)
+                           *HARDENED, *CHECKED,
+                           INCLUDE], capture_output=True, text=True, timeout=60)
     name = str(path.relative_to(HERE))
     found = {f"{name}:{m[1]} {m[2]}"
              for m in re.finditer(re.escape(str(path)) + r":(\d+):\d+: error: .*\[([\w-]+)\]", done.stdout)}

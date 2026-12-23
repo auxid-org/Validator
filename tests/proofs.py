@@ -10,7 +10,8 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CHECKED, HARDENED, INCLUDE, ROOT
+
 TOOL = pathlib.Path(sys.argv[1])
 
 HEAD = "import «arena.gen»\nopen Cpp.arena\n"
@@ -76,7 +77,7 @@ def run(case):
             (here / f"{example}.proof.lean").unlink()
         elif proof:
             (here / f"{example}.proof.lean").write_text(proof)
-        done = subprocess.run([TOOL, "prove", here / f"{example}.cpp", "--", "-std=c++20", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST", "-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", "-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", f"-I{ROOT}/include"],
+        done = subprocess.run([TOOL, "prove", here / f"{example}.cpp", "--", "-std=c++20", *HARDENED, *CHECKED, INCLUDE],
                               capture_output=True, text=True)
         out = done.stdout + done.stderr
         good = done.returncode == (0 if name.endswith("unchanged") else 1) and expected in out

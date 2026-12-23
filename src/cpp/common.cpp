@@ -186,13 +186,33 @@ namespace av
         // Older versions have no second letter for this: a failed check always stops the program.
         return t[0] != 'n' && (letters.size() == 2 || letters[1] == 'q' || letters[1] == 'e');
       }
-    // libstdc++. Defining the macro after its headers were read would change nothing, so it has to come from the
-    // command line or from the library itself.
-    if (const MacroInfo *m = pp.getMacroInfo(pp.getIdentifierInfo("_GLIBCXX_ASSERTIONS")))
-    {
+    // The other libraries have macros. Defining one after their headers were read would change nothing, so it has to
+    // come from the command line or from the library itself.
+    const auto macro = [&](StringRef name) -> const MacroInfo * {
+      const MacroInfo *m = pp.getMacroInfo(pp.getIdentifierInfo(name));
       const auto &sm = pp.getSourceManager();
-      return sm.isWrittenInCommandLineFile(m->getDefinitionLoc()) || sm.isWrittenInBuiltinFile(m->getDefinitionLoc()) ||
-             sm.isInSystemHeader(m->getDefinitionLoc());
+      return m && (sm.isWrittenInCommandLineFile(m->getDefinitionLoc()) ||
+                   sm.isWrittenInBuiltinFile(m->getDefinitionLoc()) || sm.isInSystemHeader(m->getDefinitionLoc()))
+                 ? m
+                 : nullptr;
+    };
+    if (macro("_GLIBCXX_ASSERTIONS"))
+      return true;
+    // Microsoft's library has one macro for each class. It is 0 or 1, or the name of the macro for all classes.
+    const auto *method = dyn_cast<CXXMethodDecl>(f);
+    const MacroInfo *m = method ? macro("_MSVC_STL_HARDENING_" + method->getParent()->getName().upper()) : nullptr;
+    for (int depth = 0; m && depth < 4; ++depth)
+    {
+      if (m->getNumTokens() != 1)
+        return false;
+      const Token &t = m->getReplacementToken(0);
+      if (t.isLiteral())
+      {
+        // What a failed check does can be replaced too, and then nothing says that it stops the program.
+        const MacroInfo *stop = pp.getMacroInfo(pp.getIdentifierInfo("_MSVC_STL_DOOM_FUNCTION"));
+        return pp.getSpelling(t) == "1" && stop && pp.getSourceManager().isInSystemHeader(stop->getDefinitionLoc());
+      }
+      m = t.getIdentifierInfo() ? macro(t.getIdentifierInfo()->getName()) : nullptr;
     }
     return false;
   }

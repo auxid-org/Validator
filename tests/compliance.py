@@ -9,10 +9,11 @@ import re
 import subprocess
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from common import CHECKED, HARDENED, INCLUDE, ROOT
+
 TOOL = pathlib.Path(sys.argv[1])
 HERE = ROOT / "tests/compliance"
-FLAGS = ["-std=c++20", f"-I{ROOT}/include", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST", "-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow", "-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow"]
+FLAGS = ["-std=c++20", INCLUDE, *HARDENED, *CHECKED]
 OFF = ["-fno-exceptions", "-fno-rtti"]
 bad = []
 
