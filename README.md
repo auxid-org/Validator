@@ -57,30 +57,36 @@ cd Hello && auxid validate
 | `migrate report`, `baseline`, `check` | Runs [auxid-migrate](#moving-an-existing-project-to-strict) |
 | `doctor` | Says what is missing on this computer |
 
-Options such as `--agent` and `--sanitize` work here too. Settings are in `auxid.json` at the top of the project, and all of them can be left out:
+Options such as `--agent` and `--sanitize` work here too, and beat the settings of the project. Those are in `auxid.toml` at its top, and all of them can be left out:
 
-```json
-{
-  "profile": "strict",
-  "compliance": "error",
-  "believe": ["libauxid/"],
-  "exclude": ["third_party/"],
-  "cmake": ["-DMY_OPTION=ON"]
-}
+```toml
+[validate]
+profile = "strict"
+compliance = "error"
+
+[libraries]
+believe = ["libauxid/"]     # Checked in its own project.
+exclude = ["third_party/"]
+
+[build]
+cmake = ["-DMY_OPTION=ON"]
 ```
 
 | Setting | Means |
 |---------|-------|
-| `profile`, `compliance` | As the options of auvld |
-| `paths` | Only check these files and folders |
-| `exclude` | Other people's libraries. They are treated like system headers: not checked, and Strict code needs a wrapper with trusted code to call them |
-| `believe` | Libraries that are checked in a project of their own, such as Auxid. Strict code may call them, and their lifetimes are taken as they are written |
-| `cmake` | Arguments for configuring `out/auxid`, the build directory that it makes |
-| `build` | Another build directory to use instead. `auxid` does not configure or build that one |
+| `validate.profile`, `validate.compliance` | As the options of auvld |
+| `validate.paths` | Only check these files and folders |
+| `libraries.exclude` | Other people's libraries. They are treated like system headers: not checked, and Strict code needs a wrapper with trusted code to call them |
+| `libraries.believe` | Libraries that are checked in a project of their own, such as Auxid. Strict code may call them, and their lifetimes are taken as they are written |
+| `build.cmake` | Arguments for configuring `out/auxid`, the build directory that it makes |
+| `build.directory` | Another build directory to use instead. `auxid` does not configure or build that one |
+| `sanitize.cmake`, `sanitize.ctest` | Arguments for `--sanitize`, as `--sanitize-cmake` and `--sanitize-ctest` of auvld |
+
+Only `auxid` reads this file. It passes the settings to the other programs as options, so those work without it. A setting that does not exist is an error. The file is [TOML](https://toml.io), of which `auxid` reads what is needed here: tables, texts, lists of texts and comments.
 
 **Only believe what really is checked.** A mistake in a library that is believed is not found here, also not when one of its templates is used with a type of yours. The output says how many files were believed. auvld has the same two settings as `--exclude=PATH` and `--believe=PATH`.
 
-It needs CMake, or a `build` with a `compile_commands.json`.
+It needs CMake, or a `build.directory` with a `compile_commands.json`.
 
 ## What it looks like
 

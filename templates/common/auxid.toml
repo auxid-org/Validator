@@ -1,0 +1,11 @@
+# Settings of the auxid command. Only it reads this file, and passes them on to the other tools.
+
+[validate]
+profile = "strict"
+compliance = "error"
+
+[libraries]
+# Checked in a project of their own, so their marks are taken as true.
+believe = ["libauxid/"]
+# Other people's code. Strict code needs a trusted wrapper to call it.
+exclude = ["libauxid/include/auxid/vendor/"]

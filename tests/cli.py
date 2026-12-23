@@ -3,13 +3,13 @@
 
 usage: cli.py <auvld>
 """
-import json
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 
 from common import ROOT
@@ -49,7 +49,7 @@ def new_projects(d):
         text = {f: f.read_text() for f in files}
         left = [str(f) for f in files if re.search(r"@[A-Z]+@", str(f) + text[f]) or "/dot." in f.as_posix()]
         expect(f"new {t}", code == 0 and not left and (d / f"New_{t}/.gitignore").exists()
-               and json.loads((d / f"New_{t}/auxid.json").read_text())["profile"] == "strict", out + str(left))
+               and tomllib.loads((d / f"New_{t}/auxid.toml").read_text())["validate"]["profile"] == "strict", out + str(left))
         expect(f"{t}: no iostream", not any("<iostream>" in x for x in text.values()))
         expect(f"{t}: tests", (d / f"New_{t}/tests").exists() == ("executable" not in t))
         expect(f"{t}: wasm", (d / f"New_{t}/wasm").exists() == ("wasm" in t))
@@ -96,7 +96,9 @@ def settings(d):
         "CMakeLists.txt": "cmake_minimum_required(VERSION 3.28)\nproject(Plain CXX)\nset(CMAKE_CXX_STANDARD 20)\n"
                           "add_compile_options(-fno-exceptions -fno-rtti -fsanitize=undefined -fsanitize-trap=undefined)\noption(EXTRA \"\" OFF)\nif(EXTRA)\n"
                           "add_compile_definitions(EXTRA)\nendif()\n"
-                          "add_executable(Plain src/main.cpp src/one.cpp other/old.cpp)\ntarget_include_directories(Plain PRIVATE .)\n",
+                          "add_executable(Plain src/main.cpp src/one.cpp other/old.cpp)\ntarget_include_directories(Plain PRIVATE .)\n"
+                          "enable_testing()\nadd_test(NAME fails COMMAND Plain)\nadd_test(NAME works COMMAND ${CMAKE_COMMAND} -E true)\n"
+                          "if(MORE)\nadd_test(NAME more COMMAND ${CMAKE_COMMAND} -E true)\nendif()\n",
         "src/main.cpp": '#include "lib/lib.hpp"\n#include "src/one.hpp"\nauto main() -> int { return one() + lib(); }\n',
         "src/one.hpp": "auto one() -> int;\n",
         "src/one.cpp": '#include "src/one.hpp"\nauto one() -> int\n{\n#ifdef EXTRA\n  const int *p = nullptr;\n  return *p;\n#endif\n  return 1;\n}\n',
@@ -106,21 +108,26 @@ def settings(d):
         (p / name).parent.mkdir(parents=True, exist_ok=True)
         (p / name).write_text(text)
 
-    def file(**values):
-        (p / "auxid.json").write_text(json.dumps(values))
+    def file(**tables):
+        """A list and a text are written the same way in TOML and in Python."""
+        (p / "auxid.toml").write_text("".join(
+            f"[{t}]\n" + "".join(f"{k} = {v!r}\n" for k, v in keys.items()) for t, keys in tables.items()))
+
+    strict = dict(profile="strict")
+    libraries = dict(exclude=["other/"], believe=["lib/"])
 
     code, out = run(p, "validate")
     expect("no project file", code == 0 and "3 files were not borrow checked" in out.replace("4 files", "3 files"), out)
-    file(profile="strict")
+    file(validate=strict)
     code, out = run(p, "validate")
     expect("the profile", code == 1 and "other/old.cpp" in out and "lib/lib.hpp" in out, out)
-    file(profile="strict", paths=["src"])
+    file(validate=dict(profile="strict", paths=["src"]))
     code, out = run(p, "validate")
     expect("paths", code == 1 and "old.cpp:1" not in out and "lib/lib.hpp" in out, out)
-    file(profile="strict", exclude=["other", "lib/"])
+    file(validate=strict, libraries=dict(exclude=["other", "lib/"]))
     code, out = run(p, "validate")
     expect("another library", code == 1 and "lib.hpp" not in out and "'lib' is a system function" in out, out)
-    file(profile="strict", exclude=["other/"], believe=["lib/"])
+    file(validate=strict, libraries=libraries)
     code, out = run(p, "validate")
     expect("a library that is checked elsewhere", code == 0 and "1 file of other projects believed, not checked" in out, out)
     code, out = run(p / "src", "validate", "one.cpp")
@@ -135,23 +142,55 @@ def settings(d):
     expect("migrate", code == 0 and "3 files" in out and "old.cpp" not in out and "lib.hpp" not in out, out)
     expect("migrate without a command", run(p, "migrate")[0] == 2)
     expect("baseline", run(p, "migrate", "baseline")[0] == 0 and run(p / "src", "migrate", "check")[0] == 0)
-    file(profile="strict", exclude=["other/"], believe=["lib/"], cmake=["-DEXTRA=ON"])
+    file(validate=strict, libraries=libraries, build=dict(cmake=["-DEXTRA=ON"]))
     code, out = run(p, "validate")
     expect("settings for CMake", code == 1 and "raw-pointer" in out, out)
     code, out = run(p, "migrate", "check")
     expect("a new problem", code == 1 and "FAILED: 1 new problem" in out, out)
-    file(profile="strict", build="out/auxid", exclude=["other/"], believe=["lib/"])
+    file(validate=strict, libraries=libraries, build=dict(directory="out/auxid"))
     code, out = run(p, "validate")
     expect("a build directory that is there", code == 1 and "configuring" not in out and "building" not in out, out)
 
-    for bad, why in ((dict(profil="strict"), "no setting 'profil'"), (dict(paths="src"), "a list"),
-                     (dict(build=1), "text"), (dict(build="b", cmake=["x"]), "names another one")):
-        file(**bad)
+    file(validate=strict, libraries=libraries,
+         sanitize=dict(cmake=["-DMORE=ON"], ctest=["--exclude-regex=fails"]))
+    code, out = run(p, "validate", "--sanitize")
+    expect("settings for the sanitizers", code == 0 and "2 tests ran, 0 problems" in out, out)
+
+    # Where TOML and this reader disagree, it has to be because this one refuses more.
+    for text, why in (('[validate]\nprofil = "strict"', ":2: there is no setting 'validate.profil'"),
+                      ('profile = "strict"', ":1: there is no setting 'profile'"),
+                      ('[validate]\n\npaths = "src"', ":3: 'paths' has to be a list"),
+                      ('[build]\ndirectory = ["b"]', ":2: 'directory' has to be one text"),
+                      ('[build]\ndirectory = 1', ":2: 'directory' has to be a text in quotes"),
+                      ('[build]\ndirectory = "b"\ncmake = ["x"]', "names another one"),
+                      ('[build]\n[build]', ":2: [build] is here for the second time"),
+                      ('[build]\ncmake = []\ncmake = []', ":3: 'cmake' is set for the second time"),
+                      ('[build', "a ']' is missing"), ('[a.b]', "not supported"), ('[[a]]', "not supported"),
+                      ('build.cmake = []', "not supported"), ('[build]\ncmake = ["a" "b"]', "a ',' or a ']'"),
+                      ('[build]\ncmake = ["a", 1]', "can only hold texts"), ('[build]\ncmake = ["a",\n\n', ":4: a ']'"),
+                      ('[build]\ncmake = [,]', "can only hold texts"), ('[build]\ncmake', "a '=' is missing"),
+                      ('[build]\ncmake = [] []', "something after the end"), ('[build] cmake = []', "something after"),
+                      ('[build]\ndirectory = "a\nb"', ':2: a " is missing'), ('[build]\ndirectory = "\\d"', "a \\"),
+                      ('[build]\ndirectory = "\\ud800"', "a \\"), ('[build]\ndirectory = """x"""', "not supported"),
+                      ('= 1', "a name is missing"), ('{"profile": "strict"}', "a name is missing")):
+        (p / "auxid.toml").write_text(text)
         code, out = run(p, "validate")
-        expect(f"project file {bad}", code == 2 and why in out, out)
+        expect(f"project file {text!r}", code == 2 and why in out and "building" not in out, out)
         expect("doctor says so too", run(p, "doctor")[0] == 1)
-    (p / "auxid.json").write_text("{")
-    expect("not JSON", run(p, "validate")[0] == 2)
+    for text in ("", "# Nothing\n", "\ufeff[validate]\r\nprofile = 'strict' # why\r\n",
+                 '  [ validate ]\n"profile"="strict"\n[libraries]\nbelieve = [ # why\n  "a\\u00e9\\t", # "x"\n\n  \'\\d\', ]',
+                 "[build]\ncmake=[]"):
+        (p / "auxid.toml").write_text(text, newline="")
+        tomllib.loads(text.removeprefix("\ufeff"))
+        code, out = run(p, "doctor")
+        expect(f"project file {text!r}", code == 0, out)
+    # Text that is read has to come out as it was meant.
+    (p / "li\u00e9").mkdir()
+    (p / "src/main.cpp").write_text((p / "src/main.cpp").read_text().replace("lib/lib.hpp", "li\u00e9/lib.hpp"))
+    shutil.move(p / "lib/lib.hpp", p / "li\u00e9/lib.hpp")
+    (p / "auxid.toml").write_text('[validate]\nprofile = "strict"\n[libraries]\nexclude = [\'other\']\nbelieve = ["li\\u00E9/"]\n')
+    code, out = run(p, "validate")
+    expect("an escape", code == 0 and "1 file of other projects believed" in out, out)
     file()
     (p / "src/one.cpp").write_text("broken\n")
     code, out = run(p, "validate", "--agent")

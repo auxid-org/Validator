@@ -11,12 +11,12 @@
 
 #include "database.hpp"
 #include "system.hpp"
+#include "toml.hpp"
 
 #include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/StringSwitch.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/InitLLVM.h>
-#include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
@@ -39,7 +39,7 @@ namespace
 {
   using Args = std::vector<std::string>;
 
-  constexpr const char *PROJECT_FILE = "auxid.json";
+  constexpr const char *PROJECT_FILE = "auxid.toml";
 
   auto fail(const Twine &why) -> int
   {
@@ -114,10 +114,12 @@ namespace
     Args believe; // and those that are checked in a project of their own.
     std::string profile;
     std::string compliance;
+    Args sanitize_cmake; // For --sanitize.
+    Args sanitize_ctest;
     bool found = false; // Whether there is a project file.
   };
 
-  // Reads auxid.json, here or above. It may be missing, because everything in it has a default.
+  // Reads auxid.toml, here or above. It may be missing, because everything in it has a default.
   auto read_project(std::string &why) -> std::optional<Project>
   {
     Project p;
@@ -136,61 +138,58 @@ namespace
     if (!p.found)
       return p;
     const std::string file = (p.root / PROJECT_FILE).string();
-    Expected<json::Value> v = json::parse(read(file).value_or(""));
-    if (!v)
+    const auto text = read(file);
+    if (!text)
     {
-      why = file + ": " + toString(v.takeError());
+      why = "cannot read " + file;
       return std::nullopt;
     }
-    if (!v->getAsObject())
+    const auto settings = cli::read_toml(*text, why);
+    if (!settings)
     {
-      why = file + " has to be an object";
+      why = file + ":" + why;
       return std::nullopt;
     }
     const std::map<std::string, std::string *> texts = {
-        {"build", &p.build}, {"profile", &p.profile}, {"compliance", &p.compliance}};
-    const std::map<std::string, Args *> lists = {
-        {"cmake", &p.cmake}, {"paths", &p.paths}, {"exclude", &p.exclude}, {"believe", &p.believe}};
-    for (const auto &[k, value] : *v->getAsObject())
+        {"build.directory", &p.build}, {"validate.profile", &p.profile}, {"validate.compliance", &p.compliance}};
+    const std::map<std::string, Args *> lists = {{"build.cmake", &p.cmake},
+                                                 {"validate.paths", &p.paths},
+                                                 {"libraries.believe", &p.believe},
+                                                 {"libraries.exclude", &p.exclude},
+                                                 {"sanitize.cmake", &p.sanitize_cmake},
+                                                 {"sanitize.ctest", &p.sanitize_ctest}};
+    for (const cli::Setting &s : *settings)
     {
-      const std::string key = k.str();
-      bool good = false;
-      if (const auto it = texts.find(key); it != texts.end())
-      {
-        if (const auto s = value.getAsString())
-        {
-          *it->second = s->str();
-          good = true;
-        }
-      }
-      else if (const auto at = lists.find(key); at != lists.end())
-      {
-        if (const json::Array *a = value.getAsArray())
-        {
-          good = true;
-          for (const json::Value &e : *a)
-            if (const auto s = e.getAsString())
-              at->second->push_back(s->str());
-            else
-              good = false;
-        }
-      }
-      else
+      const std::string name = s.table + "." + s.key;
+      const auto as_text = texts.find(name);
+      const auto as_list = lists.find(name);
+      if (as_text == texts.end() && as_list == lists.end())
       {
         // A typing mistake would turn off what it was meant to turn on.
-        why = file + ": there is no setting '" + key +
-              "'. There are believe, build, cmake, compliance, exclude, paths and profile";
+        std::string all;
+        for (const auto &[n, _] : texts)
+          all += (all.empty() ? "" : ", ") + n;
+        for (const auto &[n, _] : lists)
+          all += ", " + n;
+        why = file + ":" + std::to_string(s.line) + ": there is no setting '" + (s.table.empty() ? s.key : name) +
+              "'. There are " + all;
         return std::nullopt;
       }
-      if (!good)
+      if (s.is_list != (as_list != lists.end()))
       {
-        why = file + ": '" + key + "' has to be " + (texts.count(key) ? "text" : "a list of texts");
+        why = file + ":" + std::to_string(s.line) + ": '" + s.key + "' has to be " +
+              (s.is_list ? "one text" : "a list of texts, in [ ]");
         return std::nullopt;
       }
+      if (s.is_list)
+        *as_list->second = s.values;
+      else
+        *as_text->second = s.values[0];
     }
     if (!p.build.empty() && !p.cmake.empty())
     {
-      why = file + ": 'cmake' is for the build directory that auxid makes, and 'build' names another one";
+      why =
+          file + ": 'cmake' in [build] is for the build directory that auxid makes, and 'directory' names another one";
       return std::nullopt;
     }
     return p;
@@ -214,7 +213,7 @@ namespace
     if (!fs::exists("CMakeLists.txt"))
     {
       fail("there is no CMakeLists.txt in " + p.root.string() + ". With another build system, make a build directory " +
-           "with a compile_commands.json, and name it as \"build\" in " + PROJECT_FILE);
+           "with a compile_commands.json, and name it as 'directory' in [build] in " + PROJECT_FILE);
       return false;
     }
     p.build = "out/auxid";
@@ -264,7 +263,8 @@ namespace
         else
         {
           print_end(log);
-          fail("the project could not be configured. Settings for CMake go to \"cmake\" in " + Twine(PROJECT_FILE));
+          fail("the project could not be configured. Settings for CMake go to 'cmake' in [build] in " +
+               Twine(PROJECT_FILE));
         }
         return false;
       }
@@ -302,7 +302,7 @@ namespace
       if (a == "--")
         return fail("compiler flags come from the build directory. Use auvld itself to pass your own");
       if (a == "-p" || StringRef(a).starts_with("-p="))
-        return fail(Twine("the build directory is \"build\" in ") + PROJECT_FILE);
+        return fail(Twine("the build directory is 'directory' in [build] in ") + PROJECT_FILE);
       if (StringRef(a).starts_with("-"))
         options.push_back(a);
       else
@@ -359,6 +359,14 @@ namespace
       args.push_back("--exclude=" + e);
     for (const std::string &b : p.believe)
       args.push_back("--believe=" + b);
+    if (std::any_of(options.begin(), options.end(),
+                    [](const std::string &o) { return StringRef(o).starts_with("--sanitize"); }))
+    {
+      for (const std::string &c : p.sanitize_cmake)
+        args.push_back("--sanitize-cmake=" + c);
+      for (const std::string &c : p.sanitize_ctest)
+        args.push_back("--sanitize-ctest=" + c);
+    }
     args.insert(args.end(), options.begin(), options.end());
     for (const auto &[_, f] : chosen)
       args.push_back(f);
@@ -577,7 +585,7 @@ namespace
                                 "  doctor              say what is missing on this computer\n"
                                 "\n"
                                 "Options of auvld and auxid-migrate, such as --agent, work here too. Settings of the\n"
-                                "project are in auxid.json.\n";
+                                "project are in auxid.toml.\n";
 } // namespace
 
 auto main(int argc, const char **argv) -> int

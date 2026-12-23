@@ -45,7 +45,7 @@ target_compile_definitions(auvld PRIVATE
 
 # These run auvld, which has to be in the same directory.
 add_executable(auxid-migrate migrate/main.cpp cpp/rules.cpp)
-add_executable(auxid cli/main.cpp)
+add_executable(auxid cli/main.cpp cli/toml.cpp)
 
 foreach(tool IN ITEMS auxid-migrate auxid)
     target_sources(${tool} PRIVATE cpp/database.cpp cpp/system.cpp)
