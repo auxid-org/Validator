@@ -54,6 +54,9 @@ namespace av
          "Mark the class AU_LIFETIME(a), and the member AU_IN(a)."},
         {"hidden-code", "The validator must see the same code as the compiler.",
          "Do not use __auxid_validator__ outside of macros that start with AU_."},
+        {"ignored-result", "A [[nodiscard]] result says something that must not be missed, such as an error.",
+         "Use it. AU_TRY(f()) hands an error on to the caller. If it really does not matter, write "
+         "static_cast<void>(f()) and why."},
         {"init-order", "This may read a global before it has its value.",
          "Make the global constexpr or constinit, or create it inside a function."},
         {"invalidated-borrow",

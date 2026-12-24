@@ -959,6 +959,7 @@ own/caught_iterators.cpp:273 unknown-library
 own/caught_iterators.cpp:273 unsupported
 own/caught_iterators.cpp:283 unknown-library
 own/caught_iterators.cpp:288 conflicting-borrow
+own/caught_iterators.cpp:288 ignored-result
 own/caught_iterators.cpp:293 unknown-library
 own/caught_iterators.cpp:293 unsequenced
 own/caught_iterators.cpp:301 conflicting-borrow

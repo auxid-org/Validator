@@ -2644,6 +2644,7 @@ namespace av
       auto eval_from_chars(ArrayRef<const Expr *> args, const Expr *at, Result out) -> Result;
       auto check_before_ready(const Expr *e, const std::set<const FieldDecl *> &ready) -> void;
       auto check_abstract_this(const Stmt *s) -> void;
+      auto check_ignored(const Expr *e) -> void;
       auto declare_params() -> bool;
       auto eval_object(const Expr *e, bool arrow) -> Result;
       auto hidden_rule(const FunctionDecl *f, const Expr *object, ArrayRef<const Expr *> args, const Expr *at)
@@ -8851,6 +8852,7 @@ namespace av
         return visit_range_for(f);
       if (const auto *e = dyn_cast<Expr>(s))
       {
+        check_ignored(e);
         const auto from = m_temporaries.size();
         // A discarded glvalue is not read, but its borrows are still used.
         m_iterator = Iterator::Alone;
@@ -8981,6 +8983,40 @@ namespace av
                        "because a virtual call would find no function");
       };
       uses.TraverseStmt(const_cast<Stmt *>(s));
+    }
+
+    // Nothing uses the value of `e`. That must not be something that somebody has to look at, such as an error.
+    auto Checker::check_ignored(const Expr *e) -> void
+    {
+      e = e->IgnoreImplicit()->IgnoreParens()->IgnoreImplicit();
+      if (const auto *c = dyn_cast<ConditionalOperator>(e))
+      {
+        check_ignored(c->getTrueExpr());
+        check_ignored(c->getFalseExpr());
+      }
+      if (const auto *b = dyn_cast<BinaryOperator>(e); b && b->getOpcode() == BO_Comma)
+      {
+        check_ignored(b->getLHS());
+        check_ignored(b->getRHS());
+      }
+      if (const auto *c = dyn_cast<CXXFunctionalCastExpr>(e))
+        e = c->getSubExpr()->IgnoreImplicit(); // T(x)
+      std::string why;
+      if (const auto *c = dyn_cast<CallExpr>(e))
+      {
+        const auto *mark = c->getUnusedResultAttr(m_ctx).second;
+        if (!mark)
+          return;
+        why = mark->getMessage().str();
+      }
+      else if (const auto *c = dyn_cast<CXXConstructExpr>(e);
+               c && (c->getConstructor()->hasAttr<WarnUnusedResultAttr>() ||
+                     c->getConstructor()->getParent()->hasAttr<WarnUnusedResultAttr>()))
+        ;
+      else
+        return;
+      m_unit.error(e->getExprLoc(), "ignored-result",
+                   "nobody looks at this result, and it is [[nodiscard]]" + (why.empty() ? "" : ": " + why));
     }
 
     auto Checker::run() -> void

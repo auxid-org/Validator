@@ -61,14 +61,14 @@ namespace @NAME@
   };
 
   // String and StringView: split, trim, find, contains, starts_with, substr, ==, <. A StringView borrows its text.
-  // HashMap and HashSet: insert, contains, erase, size, and a loop, in no order.
+  // HashMap: insert_or_assign, get, get_mut, contains, erase, size, and a loop, in no order. insert() keeps an old value.
   auto count_words(StringView line, HashMap<String, u64> &counts) -> void
   {
     for (const StringView word : line.split(" \t"))
       if (auto count = counts.get_mut(word)) // Not const, or it cannot be changed.
         count->get() += 1;
       else
-        counts.insert(String(word), 1);
+        counts.insert_or_assign(String(word), 1);
   }
 
   // Vec is std::vector, and works with the algorithms of std (#include <algorithm>).

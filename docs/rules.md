@@ -590,7 +590,20 @@ union Either // refused: banned
 };
 ```
 
-**R34. There are no exceptions.** A failure is in the type of the result.
+**R34. There are no exceptions.** A failure is in the type of the result, and what is marked `[[nodiscard]]`, as Auxid's `Result` is, may not be dropped in silence.
+
+```cpp
+[[nodiscard]] auto save(int n) -> bool
+{
+  return n > 0;
+}
+
+auto saves(int n) -> void
+{
+  save(n); // refused: ignored-result
+  static_cast<void>(save(n));
+}
+```
 
 **R35. What the validator does not know is refused.** There is no part of C++ that it passes over in silence. The rule is `unsupported`, or the validator says that a file, a template or a definition was not checked: `not-checked`, `not-instantiated`, `not-linked`.
 
@@ -633,6 +646,7 @@ auto member(const Point &p) -> int
 | `exception` | R34 |
 | `hidden-borrow`, `missing-lifetime` | R12, R14 |
 | `hidden-code`, `module`, `not-checked`, `not-instantiated`, `not-linked`, `unsupported` | R35 |
+| `ignored-result` | R34 |
 | `invalidated-borrow` | R2, R4, R7, R9, R22, R26 |
 | `lifetime-mismatch` | R11, R13 |
 | `maybe-empty` | R19, R22 |

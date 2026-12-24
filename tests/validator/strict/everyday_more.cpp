@@ -81,7 +81,7 @@ auto h33(std::vector<std::string> &v) -> void { std::vector<std::string_view> o;
 auto h34(const std::vector<int> &v, std::vector<int> &o) -> bool { return std::equal(v.begin(), v.end(), o.begin()); } // expect: unknown-library
 struct W { int n; auto operator==(const W &) const -> bool { return true; } };
 auto h35(const std::vector<W> &v, const std::vector<W> &o) -> bool { return std::ranges::equal(v, o); } // expect: unknown-library
-auto h36(std::vector<int> &v) -> void { std::ranges::unique(v); const auto r = std::ranges::remove(v, 1); } // expect: unknown-library
+auto h36(std::vector<int> &v) -> void { std::ranges::unique(v); const auto r = std::ranges::remove(v, 1); } // expect: unknown-library expect: ignored-result
 auto h37(std::vector<int> &v) -> int { const auto r = std::ranges::copy(v, v.begin()); return 1; } // expect: unknown-library
 struct Fake { std::vector<int> c; using value_type = int; using reference = int &; using const_reference = const int &; using size_type = std::size_t; auto front() -> int & { return c[0]; } auto back() -> int & { return c[0]; } auto push_back(int x) -> void { c.push_back(x); } auto pop_front() -> void {} auto empty() const -> bool { return false; } };
 auto h38() -> int { std::queue<int, Fake> q; q.push(1); return q.front(); } // expect: unknown-library
