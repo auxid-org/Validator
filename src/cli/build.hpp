@@ -21,4 +21,6 @@ namespace cli
   auto prepare(Project &p, bool quiet = false) -> bool;
   // `auxid build`, `test` and `run`. An exit code, which is the one of the program for `run`.
   auto build(const std::string &command, const Args &given) -> int;
+  // Runs the written cases with the programs that were built in this folder, for the sanitizers of the validator.
+  auto run_cases_in(const std::string &folder) -> int;
 } // namespace cli

@@ -21,6 +21,7 @@ namespace av
     std::vector<std::string> flags;      // and how.
     std::vector<std::string> cmake_args; // Added when the project is configured.
     std::vector<std::string> ctest_args; // Added when its tests are run.
+    std::string cases;                   // The program that runs the written cases of the project, or nothing.
     std::string keep_dir;                // Where to build, instead of a temporary directory that is removed.
     unsigned failures = 0;               // How often to run them again with a call that fails.
     unsigned orders = 0;                 // How often to run them again with threads in another order.

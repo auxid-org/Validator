@@ -10,6 +10,7 @@
 // Only a front end. It finds out what to pass to the other programs, which all work without it.
 
 #include "build.hpp"
+#include "cases.hpp"
 #include "create.hpp"
 #include "edit.hpp"
 #include "database.hpp"
@@ -145,6 +146,9 @@ namespace
         args.push_back("--sanitize-cmake=" + c);
       for (const std::string &c : p.sanitize_ctest)
         args.push_back("--sanitize-ctest=" + c);
+      if (fs::exists(cli::CASES))
+        args.push_back("--sanitize-cases=" +
+                       (fs::path(validator).parent_path() / (std::string("auxid") + av::EXE)).string());
     }
     args.insert(args.end(), options.begin(), options.end());
     for (const auto &[_, f] : chosen)
@@ -431,6 +435,8 @@ auto main(int argc, const char **argv) -> int
     return cli::list_packages(given);
   if (command == "build" || command == "test" || command == "fuzz" || command == "run" || command == "profile")
     return cli::build(command, given);
+  if (command == "run-cases" && given.size() == 1) // For the validator, so it is not in the usage.
+    return cli::run_cases_in(given[0]);
   if (command == "help" && !given.empty())
     return cli::help(given);
   if (command == "doctor")

@@ -28,9 +28,6 @@ namespace cli
 {
   namespace
   {
-    // In seconds. A program that waits for more input than there is ends sooner, because the input ends.
-    constexpr unsigned LONGEST = 10;
-
     // \n \r \t \0 \\ \xHH, and \{text*20} for the text 20 times. False if there is something else.
     auto unescape(StringRef text, std::string &out) -> bool
     {
@@ -216,14 +213,14 @@ namespace cli
     }
 
     // What is wrong, one line each.
-    auto judge(const Case &c, const Program &program) -> std::vector<std::string>
+    auto judge(const Case &c, const Program &program, unsigned seconds) -> std::vector<std::string>
     {
-      const Outcome was = Running(c, {fs::absolute(program.file).string()}, LONGEST).end();
+      const Outcome was = Running(c, {fs::absolute(program.file).string()}, seconds).end();
       if (was.code == -1)
         return {"  cannot run " + program.file.string() + ": " + was.why};
       std::vector<std::string> bad;
       if (was.endless)
-        bad.push_back("  it did not end within " + std::to_string(LONGEST) + " seconds");
+        bad.push_back("  it did not end within " + std::to_string(seconds) + " seconds");
       else if (was.crashed)
         bad.push_back("  it crashed" + (was.why.empty() ? "" : ": " + was.why));
       else if (was.code != c.exit.value_or(0))
@@ -396,7 +393,8 @@ namespace cli
     return all;
   }
 
-  auto run_cases(const std::vector<Program> &programs, const Program *usual, const Args &names) -> Cases
+  auto run_cases(const std::vector<Program> &programs, const Program *usual, const Args &names, unsigned seconds)
+      -> Cases
   {
     Cases result;
     size_t untold = 0;
@@ -428,7 +426,7 @@ namespace cli
           bad = {c.program.empty() ? "  which program? Say it with a line '--- program <name>'"
                                    : "  there is no program '" + c.program + "'"};
         else
-          bad = judge(c, *program);
+          bad = judge(c, *program, seconds);
         if (bad.empty())
           continue;
         ++result.failed;

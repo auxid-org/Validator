@@ -931,4 +931,22 @@ namespace cli
         outs() << "  " << near(x.file, from) << "\n";
     return 0;
   }
+
+  auto run_cases_in(const std::string &folder) -> int
+  {
+    std::string why;
+    const auto p = read_project(why);
+    if (!p)
+      return fail(why);
+    std::error_code failed;
+    fs::current_path(p->root, failed);
+    const std::string cache = read((fs::path(folder) / "CMakeCache.txt").string()).value_or("");
+    const Tree tree{folder, StringRef(cache).contains("\nCMAKE_CONFIGURATION_TYPES:") ? "Debug" : ""};
+    const std::vector<Program> all = programs(*p, tree);
+    const std::vector<Program> fits = fitting(*p, Wanted(), all);
+    // Programs are several times slower with sanitizers.
+    const Cases cases = run_cases(all, fits.size() == 1 ? fits.data() : nullptr, {}, 100);
+    outs() << "cases: " << cases.ran << " ran, " << cases.failed << " failed\n";
+    return cases.broken ? 2 : cases.failed != 0 ? 1 : 0;
+  }
 } // namespace cli

@@ -246,7 +246,32 @@ def real_project(d, kind):
         # Auxid's allocator replaces malloc, and the sanitizers need their own.
         for kinds in ("address,undefined", "thread"):
             code, out = run(p, "validate", f"--sanitize={kinds}")
-            expect(f"the sanitizers {kinds}", code == 0 and "1 tests ran, 0 problems" in out, out)
+            expect(f"the sanitizers {kinds}", code == 0 and "1 tests and 1 cases ran, 0 problems" in out, out)
+        # Only one case gets to this mistake, and what it prints is right.
+        main, case = p / "src/cpp/main.cpp", p / "tests/cases/program.txt"
+        old, cases = main.read_text(), case.read_text()
+        main.write_text("#include <auxid/macros.hpp>\n" + old.replace("auto main()", """AU_TRUSTED("wrong on purpose") auto beyond(usize i) -> int
+{
+  const Vec<int> four(4);
+  return four.data()[i];
+}
+
+auto main()""").replace("  return io::print", """  if (const auto args = env::arguments(); args.is_ok() && args->size() > 1 && beyond(args->size() + 2) == 12345)
+    return 1;
+  return io::print"""))
+        case.write_text(cases + "\n=== too far\n--- args a\n--- out\nHello from Real! Twice 21 is 42.\n")
+        code, out = run(p, "validate", "--sanitize", "--agent")
+        expect("a mistake that only a case finds", code == 1 and "main.cpp:13:" in out and "heap-buffer-overflow" in out
+               and " error sanitizer: " in out, out)
+        main.write_text(old)
+        case.write_text(cases + "\n=== expects nothing\n")
+        code, out = run(p, "validate", "--sanitize")
+        expect("a case that cannot be read", code == 1 and "reports nothing: tests/cases/program.txt:" in out, out)
+        case.write_text(cases + "\n=== is wrong\n--- out\nx\n")
+        code, out = run(p, "validate", "--sanitize")
+        expect("a case that is wrong", code == 1 and "these tests fail with address,undefined, although it reports nothing: "
+               "tests/cases/program.txt:" in out and "1 tests and 2 cases ran" in out, out)
+        case.write_text(cases)
     code, out = run(p, "--test-dir", "out/auxid", program="ctest")
     expect(f"{kind}: its tests pass", code == 0 and "100% tests passed" in out, out)
     if "legacy" not in kind:

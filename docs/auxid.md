@@ -98,6 +98,7 @@ line 2: not a number
 - Empty lines before the next `===` do not count. If the output ends with one, write it as `\n\` in an escaped text
 - Each case runs in an empty folder of its own, with its files, for 10 seconds at most
 - `--- program <name>` chooses the program, if the project has several
+- `auxid validate --sanitize` runs all cases too, with sanitizers. That finds wrong memory use in trusted code, and data races with `--sanitize=thread`
 - `auxid test adds` only runs what has `adds` in its name, or in the name of its file
 
 ## Fuzzing

@@ -739,9 +739,10 @@ extern "C"
       SmallVector<StringRef> m;
       StringRef(printed).split(lines, '\n');
       const Regex one("^[ \t]+[0-9]+ - ([^ ]+) \\(");
+      const Regex written("^(failed|error) (tests/cases/[^ ]+:[0-9]+):? "); // The second is one that nobody can read.
       for (const StringRef l : lines)
-        if (one.match(l, &m))
-          failed += (failed.empty() ? "" : ", ") + m[1].str();
+        if (one.match(l, &m) || written.match(l, &m))
+          failed += (failed.empty() ? "" : ", ") + m.back().str();
       return failed;
     }
 
@@ -934,6 +935,11 @@ extern "C"
           fs::remove(e.path(), ec);
 
       std::string source = fs::current_path().string();
+      if (project && !o.cases.empty()) // CMake answers with the programs that there are.
+      {
+        fs::create_directories(dir + "/build/.cmake/api/v1/query", ec);
+        raw_fd_ostream(dir + "/build/.cmake/api/v1/query/codemodel-v2", ec);
+      }
       const auto build = [&] {
         return project ? build_project(kind, o, dir, log, overlay, object, source)
                        : build_files(kind, o, dir, log, overlay, object);
@@ -961,6 +967,7 @@ extern "C"
       set_options("TSAN_OPTIONS", common + ":halt_on_error=0");
 
       unsigned ran = 1;
+      unsigned cases = 0;
       const std::string output = dir + "/tests.txt";
       std::vector<std::string> args = {"--test-dir",
                                        dir + "/build",
@@ -976,7 +983,16 @@ extern "C"
         else
           args.push_back(a.str());
       const auto run_tests = [&](const std::string &log) {
-        return project ? run("ctest", args, log) : run(dir + "/program" + EXE, {}, log, o.seconds);
+        if (!project)
+          return run(dir + "/program" + EXE, {}, log, o.seconds);
+        const int code = run("ctest", args, log);
+        if (o.cases.empty())
+          return code;
+        const int second = run(o.cases, {"run-cases", dir + "/build"}, log + ".cases");
+        std::error_code ec;
+        raw_fd_ostream(log, ec, sys::fs::OF_Append) << read(log + ".cases");
+        // Without tests, the cases alone decide.
+        return code != 0 && !StringRef(read(log)).contains("No tests were found") ? code : second;
       };
       const std::string sites = dir + "/sites.txt";
       const bool failing = o.failures != 0 && !object.empty() && !overlay.empty() && !kind.thread;
@@ -998,13 +1014,15 @@ extern "C"
         ran = 0;
         if (Regex("tests passed.* out of ([0-9]+)").match(printed, &m))
           m[1].getAsInteger(10, ran);
-        if (ran == 0)
+        if (Regex("\ncases: ([0-9]+) ran").match(printed, &m))
+          m[1].getAsInteger(10, cases);
+        if (ran + cases == 0)
           reader.put("", "0", "0", "the project has no tests that ctest can run, so nothing was checked", {});
       }
-      if (code != 0 && ran != 0 && reader.count() == 0)
+      if (code != 0 && ran + cases != 0 && reader.count() == 0)
         reader.put_panics();
       // A test that fails for another reason may have stopped before the interesting part.
-      if (code != 0 && ran != 0 && reader.count() == 0)
+      if (code != 0 && ran + cases != 0 && reader.count() == 0)
       {
         errs() << tail(printed, 40);
         reader.put(
@@ -1014,7 +1032,8 @@ extern "C"
             {});
       }
       out.summary += (out.summary.empty() ? "" : "\n") + std::string("sanitizers (") + kind.name +
-                     "): " + (project ? std::to_string(ran) + " tests" : std::string("the program")) + " ran, " +
+                     "): " + (project ? std::to_string(ran) + " tests" : std::string("the program")) +
+                     (cases != 0 ? " and " + std::to_string(cases) + " cases" : "") + " ran, " +
                      std::to_string(reader.count()) + " problems";
       if (const size_t quiet = reader.quiet_panics(); quiet != 0)
         out.summary += ", and " + std::to_string(quiet) + " runtime checks failed in tests that passed";

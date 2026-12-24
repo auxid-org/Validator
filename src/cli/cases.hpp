@@ -85,5 +85,6 @@ private:
   // Runs the cases in tests/cases/*.txt of the project in the current directory, and prints what is wrong. With names,
   // only those that have one of them in their own name or in that of their file. A case that names no program runs
   // `usual`, which may be missing.
-  auto run_cases(const std::vector<Program> &programs, const Program *usual, const Args &names) -> Cases;
+  auto run_cases(const std::vector<Program> &programs, const Program *usual, const Args &names, unsigned seconds = 10)
+      -> Cases;
 } // namespace cli

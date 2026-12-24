@@ -269,7 +269,7 @@ The checks above read the code. `--sanitize` also builds it again with sanitizer
 auxid-validator check --sanitize -p build src/main.cpp
 ```
 
-- **A CMake project** (`-p`) is configured with the same settings, built, and its tests are run with `ctest`. Your build directory is not changed.
+- **A CMake project** (`-p`) is configured with the same settings, built, and its tests are run with `ctest`. `auxid validate --sanitize` also runs the [cases](auxid.md#cases) of the project. Your build directory is not changed.
 - **Single files** (flags after `--`) are built into one program, which is run. They need a `main`.
 
 | Option | Does |

@@ -95,6 +95,9 @@ static llvm::cl::list<std::string> g_sanitize_cmake(
     "sanitize-cmake", llvm::cl::desc("An argument for CMake when building with sanitizers"), llvm::cl::cat(g_category));
 static llvm::cl::list<std::string> g_sanitize_ctest(
     "sanitize-ctest", llvm::cl::desc("An argument for ctest, such as --exclude-regex=name"), llvm::cl::cat(g_category));
+// `auxid validate` passes itself, because it knows how to read tests/cases.
+static llvm::cl::opt<std::string> g_sanitize_cases("sanitize-cases", llvm::cl::desc("What runs the written cases"),
+                                                   llvm::cl::Hidden, llvm::cl::cat(g_category));
 static llvm::cl::opt<std::string> g_sanitize_dir(
     "sanitize-dir", llvm::cl::desc("Build with sanitizers here and keep it, instead of in a temporary directory"),
     llvm::cl::cat(g_category));
@@ -705,6 +708,7 @@ public:
     o.cmake_args = {g_sanitize_cmake.begin(), g_sanitize_cmake.end()};
     o.ctest_args = {g_sanitize_ctest.begin(), g_sanitize_ctest.end()};
     o.keep_dir = g_sanitize_dir;
+    o.cases = g_sanitize_cases;
     o.seconds = g_sanitize_timeout;
     o.failures = g_failures;
     o.orders = g_orders;
@@ -840,7 +844,8 @@ auto main(int argc, const char **argv) -> int
   extra.push_back(sdk ? sdk : "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
 #endif
   const av::Modules modules(parsed->getCompilations(), parsed->getSourcePathList(), extra, disk,
-                            g_overlay.empty() ? g_keep_modules.getValue() : ""); // Other texts stand there only this once.
+                            g_overlay.empty() ? g_keep_modules.getValue()
+                                              : ""); // Other texts stand there only this once.
   // One source file can be compiled into several programs, so files are told apart by what they are compiled into.
   ArgumentsAdjuster adjust = [](const CommandLineArguments &args, StringRef) { return args; };
   adjust = combineAdjusters(adjust, [&results](const CommandLineArguments &args, StringRef file) {
