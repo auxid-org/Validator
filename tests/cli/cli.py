@@ -187,6 +187,31 @@ def adding(d):
         path.write_text(before[path])
 
 
+# What AGENTS.md says about the library.
+FACTS = """HashMap<String, i32> map;
+      static_cast<void>(map.insert(String("a"), 1));
+      const bool kept = !map.insert(String("a"), 2) && map.get(StringView("a"))->get() == 1;
+      map.insert_or_assign(String("a"), 3);
+      usize parts = 0;
+      for (const StringView part : StringView(" a \\t b ").split(" \\t"))
+        parts += part.size();
+      usize all = 0;
+      for (const StringView part : StringView("a,,b,").split(",", SplitMode::KeepEmpty))
+        all += part.empty() ? 1 : 10;
+      const StringView view("abc");
+      const auto args = env::arguments();
+      return check(kept, "insert keeps the value") && check(map.get(StringView("a"))->get() == 3, "insert_or_assign") &&
+             check(parts == 2, "split leaves out empty parts") && check(all == 22, "KeepEmpty") &&
+             check(view.find("x") == StringView::npos && view.substr(3).empty() && view.substr(1, 1) == "b", "find") &&
+             check(StringView(" \\ta \\n").trim() == "a" && StringView("\\ta ").trim(" ") == "\\ta", "trim") &&
+             check(*parse_int<i64>("-7") == -7 && *parse_int<i64>("-0") == 0, "parse_int with a sign") &&
+             check(parse_int<i64>("+7").is_err() && parse_int<i64>(" 7").is_err() && parse_int<i64>("").is_err(),
+                   "parse_int refuses") &&
+             check(checked_div(i64{1}, i64{0}).is_err() && *checked_rem(i64{7}, i64{-2}) == 1, "checked") &&
+             check(checked_cast<u8>(256).is_err() && *checked_sub(i64{1}, i64{2}) == -1, "checked_cast") &&
+             check(args.is_ok() && !args->empty(), "arguments");"""
+
+
 def real_project(d, kind):
     """One that is built with the real Auxid. It has to pass without a change."""
     run(d, "new", kind, "Real", "--no-git")
@@ -232,6 +257,19 @@ def real_project(d, kind):
         code, out = run(p, "validate", "--agent")
         expect(f"{kind}: the library on one page", code == 0 and "0 errors, 0 warnings" in out, out)
         source.write_text(before)
+        # And so has what it says about the library in words.
+        listed = (p / "tests/CMakeLists.txt").read_text()
+        run(p, "add", "test", "facts")
+        facts = p / "tests/cpp/facts_test.cpp"
+        text = facts.read_text()
+        for old, new in (("      // TODO: Test something.\n", ""), ('return check(true, "it runs");', FACTS)):
+            expect(f"{kind}: a test has {old}", old in text)
+            text = text.replace(old, new)
+        facts.write_text(text)
+        code, out = run(p, "test", "facts", "--agent")
+        expect(f"{kind}: what is said about the library", code == 0 and "1 passed, 0 failed" in out, out + facts.read_text())
+        facts.unlink()
+        (p / "tests/CMakeLists.txt").write_text(listed)
         source.write_text(source.read_text().replace("return static_cast<i64>(value) * 2;",
                                                      "const i32 *p = nullptr;\n    return *p + value;"))
         code, out = run(p / "src", "validate", "--agent", "cpp/Real.cpp")

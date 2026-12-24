@@ -150,19 +150,43 @@ private:
     return sum;
   }
 
-  // Threads share what is in an Arc, and change what is in its Mutex.
-  auto in_threads(u64 count) -> Result<u64>
+  // Threads share what is in an Arc. It is const for them, so only a Mutex and an Atomic can change in it.
+  struct Work
   {
-    const auto sum = make_arc<Mutex<u64>>(0);
-    Vec<JThread> threads;
-    for (u64 i = 0; i < count; ++i)
-      threads.push_back(AU_TRY(JThread::create([sum, i]() -> void { *sum->lock() += i; })));
-    for (JThread &thread : threads)
-      thread.join();
-    return *sum->lock();
+    Vec<String> texts;
+    Atomic<usize> next;
+    Mutex<u64> sum;
+  };
+
+  auto total_size(Vec<String> texts, u32 threads) -> Result<u64>
+  {
+    const auto work = make_arc<Work>(std::move(texts));
+    Vec<JThread> workers;
+    for (u32 i = 0; i < threads; ++i)
+      workers.push_back(AU_TRY(JThread::create([work]() -> void {
+        u64 mine = 0;
+        for (usize at = work->next.fetch_add(1); at < work->texts.size(); at = work->next.fetch_add(1))
+          mine += work->texts[at].size();
+        *work->sum.lock() += mine; // To take a value out: std::exchange(*work->sum.lock(), 0).
+      })));
+    for (JThread &worker : workers)
+      worker.join();
+    return *work->sum.lock();
   }
 } // namespace @NAME@
 ```
+
+What is not obvious from the code above:
+
+- `read_line()`, `read_all()` and `read_file(path)` take up to 1 GiB. More is an error, or give a limit as the last argument. The text can have any bytes.
+- `io::print` collects the output, so printing many short lines is fast. `io::flush` writes it out, and says if that failed.
+- `split(" \t")` splits at each of these characters and leaves out empty parts. `split(",", SplitMode::KeepEmpty)` keeps them. To split only once, use `find`, which gives `StringView::npos` if there is nothing, and `substr(pos, count)`, which is empty if `pos` is at the end.
+- `trim()` takes away spaces, tabs and line breaks, and `trim(" ")` only spaces.
+- `parse_int<i64>` takes `-7` and also `-0`, but no `+`, no spaces and no empty text. If only digits are allowed, check that first.
+- A `HashMap<String, T>` finds a `StringView` without making a `String`. `get` and `get_mut` give an `Option` of a reference: `if (const auto x = map.get(key)) use(x->get());`.
+- `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_rem` and `checked_cast` return a `Result`. Ask it with `is_err()`, and get the value with `*result`.
+- `env::arguments()` gives a `Result<Vec<String>>`, and the first one is the program itself. `main` returns the exit code.
+- A function that calls itself once for each part of the input uses up the stack if the input is long, and the program crashes. Use a loop with a `Vec`, or limit the depth.
 
 ## How to write code here
 
