@@ -142,7 +142,7 @@ namespace av
          "Write or repair the proof in the .proof.lean file. Never change the statement to fit the code."},
         {"unsequenced", "C++ does not say which part of this expression runs first.", "Split it into two statements."},
         {"unsupported", "auvld cannot check this part of C++ yet, so Strict does not accept it.",
-         "Write it in a simpler way, such as a range-based for instead of iterators."},
+         "Write it in a simpler way, or move it into a small trusted function."},
         {"use-after-move", "What was moved from has no value that you can rely on.",
          "Use it before the move, give it a new value, or copy instead."},
     };

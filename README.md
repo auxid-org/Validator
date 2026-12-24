@@ -192,9 +192,27 @@ The library's own code is trusted and never checked. What a call does to your bo
 |-------|----------|------|
 | Has an exact rule | `string`, `string_view`, `span`, `vector`, `optional`, `unique_ptr`, `pair` | Checked by that rule |
 | Its type says enough | `popcount`, `numeric_limits`, `atomic`, `array`, `tuple`, `chrono`, `filesystem::path`, `swap`, `exchange` | Used by assuming the worst: the result borrows from every argument, and whatever is not `const` may have changed. A function that only takes and returns plain values cannot affect a borrow at all |
-| Has rules that its type does not show | iterators, `mutex`, `thread`, `shared_ptr`, `function`, raw pointers, `clamp`, wrong memory orders | An error (`unknown-library`). Call it from trusted code |
+| Has rules that its type does not show | iterators, except [these](#iterators), `mutex`, `thread`, `shared_ptr`, `function`, raw pointers, `clamp`, wrong memory orders | An error (`unknown-library`). Call it from trusted code |
 
 A class is only in the second group if nothing inside it is a pointer or a reference that its template arguments do not show, or if it is one of a few that are known to own what they point to. `report` lists every function that was used this way.
+
+### Iterators
+
+A range-based for needs none, so prefer it. Where you do need one, Strict accepts iterators of a `std::vector` or a `std::string`:
+
+```cpp
+for (auto it = items.begin(); it != items.end();)
+  if (*it == 0)
+    it = items.erase(it);
+  else
+    ++it;
+```
+
+- **An iterator ends when its container may have changed.** Changing an element, as in `*it = 3`, does not end it.
+- **`*it`, `it->`, `++it` and `erase(it)` need a comparison with `end()` first**, since the library does not check for the end. It has to be `end()` of the same container, by the same name.
+- **Algorithms** take a first iterator and `end()`: `find`, `count`, `lower_bound`, `upper_bound`, `binary_search`, `min_element`, `max_element`, `adjacent_find`, `sort`, `stable_sort`, `reverse`, `unique`, `fill` and `remove` for numbers and strings, and `find_if`, `find_if_not`, `count_if`, `all_of`, `any_of`, `none_of` and `remove_if` with a lambda for elements of any type. `sort` takes no floating-point numbers, because a NaN could make it leave the container.
+- **An iterator is a local variable.** It cannot be a parameter, a result, a member, or captured by a lambda. `++it` and `it = ...` are statements of their own.
+- **Refused:** `--it`, `it + n`, `it[n]`, `insert`, `sort` with a comparison of your own, `copy`, and iterators of other containers.
 
 ## Function pointers, spans and moves
 
@@ -577,7 +595,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 
 ## What is missing
 
-**Strict, not supported yet, and reported as an error:** explicit iterators, base classes that hold borrows, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, moving an element out of a container, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), lambdas that capture a structured binding, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
+**Strict, not supported yet, and reported as an error:** iterators other than [these](#iterators), base classes that hold borrows, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, moving an element out of a container, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), lambdas that capture a structured binding, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
 
 **Not checked:** Standard and Legacy files. The tool says so for each one, and `--hints` finds [likely bugs](#likely-bugs) in them. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
 

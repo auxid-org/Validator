@@ -306,6 +306,20 @@ namespace av
       return i > 0 && is_modelled(r) && std_name(r) != "pair";
     }
 
+    // An iterator of a vector or a string.
+    auto is_position(QualType t) -> bool
+    {
+      const std::string n = std_name(record_of(t.getNonReferenceType().getCanonicalType()));
+      return n == "__wrap_iter" || n == "__normal_iterator"; // libc++, libstdc++
+    }
+
+    // What such an iterator leads to.
+    auto element_at(QualType t) -> QualType
+    {
+      const auto *spec = cast<ClassTemplateSpecializationDecl>(record_of(t.getNonReferenceType().getCanonicalType()));
+      return spec->getTemplateArgs()[0].getAsType()->getPointeeType().getCanonicalType();
+    }
+
     // The slots of a type: the separate places where a value of it can hold borrows.
     //   a pointer or a view      one, named ""
     //   AU_LIFETIME(a) class     one per lifetime, named "a"
@@ -356,7 +370,7 @@ namespace av
     auto drop_uses(QualType t) -> bool
     {
       t = t.getCanonicalType();
-      if (slots_of(t).empty())
+      if (slots_of(t).empty() || is_position(t))
         return false;
       if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
         return drop_uses(a->getElementType());
@@ -1133,6 +1147,14 @@ namespace av
       return !to.isNull() && to->isArithmeticType();
     }
 
+    // Whether a borrow is an iterator, which is a position in a container.
+    enum class Position
+    {
+      None,
+      Some, // Any position, also the end.
+      End,
+    };
+
     struct Loan
     {
       Place place;
@@ -1143,6 +1165,9 @@ namespace av
       // it, even through a const reference. So such a lambda is always borrowed mutably, and never copied.
       bool captured = false;
       bool keeps = false; // The lambda may also leave there what it is called with.
+
+      Position position = Position::None;
+      bool kept = false; // Belongs to one iterator variable, and not to a result on its way there.
     };
 
     enum class EndedBy
@@ -1316,6 +1341,20 @@ namespace av
       };
 
       std::map<const VarDecl *, Range> m_ranges;
+
+      // Where the next expression to be evaluated may be an iterator.
+      enum class Iterator
+      {
+        Refused,
+        Alone,    // A statement of its own.
+        Followed, // By a range-based for, which knows where to stop.
+      };
+
+      Iterator m_iterator = Iterator::Refused;
+      Ids m_spared; // Iterators that the access under way leaves valid.
+      // The last comparison with end(): the iterator, and the answer that means that it is somewhere else.
+      std::optional<std::pair<const Expr *, std::pair<Place, bool>>> m_end_test;
+
       std::set<int> m_reported;
 
       // While checking the body of a lambda.
@@ -1493,7 +1532,7 @@ namespace av
       auto end_loans(const Place &p, bool write, EndedBy how, SourceLocation loc, int except = -1) -> void
       {
         for (const int i : m_state.made)
-          if (i != except && (write || m_loans[i].mut) && overlaps(p, m_loans[i].place))
+          if (i != except && (write || m_loans[i].mut) && overlaps(p, m_loans[i].place) && !m_spared.count(i))
             m_state.ended.emplace(i, Ended{how, loc, m_call});
       }
 
@@ -1551,7 +1590,9 @@ namespace av
         if (!r.upgrade)
           return;
         const bool full = m_state.full.count(*r.upgrade) != 0;
+        const Ids spared = std::exchange(m_spared, positions_in(*r.upgrade)); // Only an element changes.
         access(*r.upgrade, true, EndedBy::MutableBorrow, loc, false, r.upgrade_loan);
+        m_spared = spared;
         if (full) // Changing what a unique_ptr owns does not make it empty.
           m_state.full.insert(*r.upgrade);
         r.value.outer.erase(r.upgrade_loan);
@@ -2002,6 +2043,21 @@ namespace av
       std::optional<State> m_else; // From test(): what holds when the condition is false.
       auto range_element(const Expr *e) -> std::optional<Result>;
 
+      auto refuse_iterator(const Expr *e, const std::string &why) -> void;
+      auto bare_iterator(const Expr *e) -> const Expr *;
+      auto iterator_named(const Expr *e) -> const Root *;
+      auto container_of(const Value &v) -> std::optional<Place>;
+      auto is_end(const Value &v) -> bool;
+      auto positions_in(const Place &p) -> Ids;
+      auto make_position(const Place &p, const Ids &through, Position kind, QualType type, SourceLocation loc) -> Value;
+      auto keep_position(Value v, SourceLocation loc) -> Value;
+      auto eval_container(const Expr *e) -> std::optional<Result>;
+      auto need_element(const Expr *at, const Root *it, bool full) -> void;
+      auto eval_erase(const CXXMemberCallExpr *c, const Root *keep) -> Value;
+      auto eval_algorithm(const CallExpr *c) -> std::optional<Value>;
+      auto eval_position(const Expr *e, bool alone) -> Value;
+      auto uses_position(const Expr *e) -> std::optional<Result>;
+
       // Leaves scopes early: what they declare dies on this path only.
       auto leave_scopes(size_t keep, SourceLocation loc) -> void
       {
@@ -2251,6 +2307,7 @@ namespace av
 
     auto Checker::eval(const Expr *e) -> Result
     {
+      const Iterator iterator = std::exchange(m_iterator, Iterator::Refused);
       if (!m_state.reachable)
         return {};
       m_visited.insert(e);
@@ -2267,6 +2324,22 @@ namespace av
 
       if (auto element = range_element(e))
         return std::move(*element);
+      if (iterator == Iterator::Followed)
+      {
+        if (isa<ExprWithCleanups, MaterializeTemporaryExpr, CXXBindTemporaryExpr, ImplicitCastExpr>(e))
+          m_iterator = iterator;
+      }
+      else if (is_position(e->getType()))
+      {
+        if (iterator == Iterator::Alone)
+          return {eval_position(e, true), {}, false, {}, {}, -1, false};
+        refuse_iterator(e,
+                        "an iterator can only be checked in a local variable, a comparison, or a call of an algorithm "
+                        "that auvld knows");
+        return {};
+      }
+      else if (auto used = uses_position(e))
+        return std::move(*used);
       // Made by the compiler, so its text is a constant that is never gone. fmt::runtime makes one that borrows.
       if (const auto *c = dyn_cast<ConstantExpr>(e);
           c && c->isImmediateInvocation() && is_format_string(record_of(c->getType())))
@@ -4705,7 +4778,8 @@ namespace av
         m_unit.error(loc, "unsupported", "a local rvalue reference is not supported. Use a value");
         return;
       }
-      const bool type_ok = check_type(t, loc);
+      const bool position = !t->isReferenceType() && is_position(t);
+      const bool type_ok = position || check_type(t, loc);
       Root *root = new_root(v->getNameAsString(), t, t->isReferenceType(), loc);
       if (parts)
       {
@@ -4734,7 +4808,16 @@ namespace av
       const VarDecl *outer = std::exchange(m_declaring, v);
       Value held;
       bool full = false;
-      if (root->is_ref)
+      if (position)
+      {
+        const auto errors = m_unit.results.diagnostics.size();
+        Value v = eval_position(init, false);
+        full = v.full;
+        if (!container_of(v) && m_state.reachable && m_unit.results.diagnostics.size() == errors)
+          refuse_iterator(init, "it is not clear which container this iterator belongs to");
+        held.slots = keep_position(std::move(v), loc).slots;
+      }
+      else if (root->is_ref)
       {
         Result r = eval(init);
         full = known_full(r);
@@ -5217,6 +5300,8 @@ namespace av
       };
 
       e = e->IgnoreParenImpCasts();
+      if (m_end_test && m_end_test->first == e)
+        return std::exchange(m_end_test, std::nullopt)->second;
       const Expr *a = nullptr;
       const Expr *b = nullptr;
       bool equal = false;
@@ -5353,7 +5438,8 @@ namespace av
       // Everything made in a finished round is renamed to one stand-in per place in the source. The stand-in
       // has ended if any borrow it stands for has. That keeps the number of borrows finite.
       using RootKey = std::tuple<std::string, unsigned, const void *, bool>;
-      using LoanKey = std::tuple<const Root *, bool, std::vector<const FieldDecl *>, bool, bool, bool, unsigned>;
+      using LoanKey =
+          std::tuple<const Root *, bool, std::vector<const FieldDecl *>, bool, bool, bool, Position, bool, unsigned>;
       std::map<RootKey, const Root *> old_roots;
       std::map<LoanKey, int> old_loans;
 
@@ -5383,7 +5469,7 @@ namespace av
           loan.place.root = root_now(loan.place.root);
           const auto [it, added] =
               old_loans.emplace(LoanKey{loan.place.root, loan.place.deref, loan.place.path, loan.mut, loan.captured,
-                                        loan.keeps, loan.loc.getRawEncoding()},
+                                        loan.keeps, loan.position, loan.kept, loan.loc.getRawEncoding()},
                                 static_cast<int>(m_loans.size()));
           if (added)
             m_loans.push_back(loan);
@@ -5609,6 +5695,7 @@ namespace av
         m_vars[begin] = it;
         m_scopes.back().push_back(it);
         const auto temporaries = m_temporaries.size();
+        m_iterator = Iterator::Followed;
         m_state.values[it].slots = fit(rvalue(begin->getInit()).slots, begin->getInit()->getType(), type);
         end_temporaries(temporaries, loc);
         const QualType element = s->getLoopVariable()->getInit()->IgnoreImplicit()->getType();
@@ -5680,6 +5767,543 @@ namespace av
         out.upgrade_loan = static_cast<int>(m_loans.size()) - 1;
       }
       for (const auto &slot : slots_of(e->getType()))
+        out.value.slots[slot] = inside;
+      return out;
+    }
+
+    // ---- Iterators --------------------------------------------------------------------------------
+    //
+    // An iterator of a vector or a string is a borrow of a position in it. It ends when the container may have
+    // changed, but not when only an element has. What the library does not check is where it stands, so `*it` and
+    // `++it` need a comparison with end() first. That is tracked like a unique_ptr that may be empty.
+    //
+    // They can only be local variables, and only be used as below. eval() refuses them everywhere else.
+
+    auto Checker::refuse_iterator(const Expr *e, const std::string &why) -> void
+    {
+      m_unit.error(e->getExprLoc(), "unknown-library", why);
+    }
+
+    // Looks through what the compiler puts around an iterator, such as a conversion to a const_iterator.
+    auto Checker::bare_iterator(const Expr *e) -> const Expr *
+    {
+      for (;;)
+      {
+        m_visited.insert(e);
+        const Expr *next = nullptr;
+        if (const auto *p = dyn_cast<ParenExpr>(e))
+          next = p->getSubExpr();
+        else if (const auto *c = dyn_cast<ImplicitCastExpr>(e))
+          next = c->getSubExpr();
+        else if (const auto *m = dyn_cast<MaterializeTemporaryExpr>(e))
+          next = m->getSubExpr();
+        else if (const auto *b = dyn_cast<CXXBindTemporaryExpr>(e))
+          next = b->getSubExpr();
+        else if (const auto *w = dyn_cast<ExprWithCleanups>(e))
+          next = w->getSubExpr();
+        else if (const auto *k = dyn_cast<CXXConstructExpr>(e); k && k->getNumArgs() != 0)
+        {
+          next = k->getArg(0);
+          for (unsigned i = 1; i < k->getNumArgs(); ++i)
+            if (!isa<CXXDefaultArgExpr>(k->getArg(i)))
+              return e;
+        }
+        if (!next || !is_position(next->getType()))
+          return e;
+        e = next;
+      }
+    }
+
+    // The local variable that an iterator expression names, or null.
+    auto Checker::iterator_named(const Expr *e) -> const Root *
+    {
+      const auto *ref = dyn_cast<DeclRefExpr>(bare_iterator(e));
+      const auto *v = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+      const auto it = v && !v->hasGlobalStorage() && !m_ranges.count(v) ? m_vars.find(v) : m_vars.end();
+      return it != m_vars.end() && !it->second->is_ref && is_position(it->second->type) ? it->second : nullptr;
+    }
+
+    // The container an iterator belongs to, if it can only be one.
+    auto Checker::container_of(const Value &v) -> std::optional<Place>
+    {
+      std::optional<Place> found;
+      for (const int id : all_of(v.slots))
+        if (id >= 0 && m_loans[id].position != Position::None)
+        {
+          const Place &p = m_loans[id].place;
+          if (found && (*found < p || p < *found))
+            return std::nullopt;
+          found = p;
+        }
+      return found;
+    }
+
+    // True for what can only be end().
+    auto Checker::is_end(const Value &v) -> bool
+    {
+      const Ids ids = all_of(v.slots);
+      return container_of(v) &&
+             llvm::none_of(ids, [&](int id) { return id >= 0 && m_loans[id].position == Position::Some; });
+    }
+
+    // Every iterator of this container. They stay valid when only its elements change.
+    auto Checker::positions_in(const Place &p) -> Ids
+    {
+      Ids ids;
+      for (const int id : m_state.made)
+        if (m_loans[id].position != Position::None && !(m_loans[id].place < p) && !(p < m_loans[id].place))
+          ids.insert(id);
+      return ids;
+    }
+
+    auto Checker::make_position(const Place &p, const Ids &through, Position kind, QualType type, SourceLocation loc)
+        -> Value
+    {
+      const int id = lend(p, false, loc);
+      m_loans[id].position = kind;
+      Ids ids = through;
+      ids.insert(id);
+      Value v;
+      for (const auto &slot : slots_of(type))
+        v.slots[slot] = ids;
+      return v;
+    }
+
+    // Every variable gets borrows of its own, so that `it = v.erase(it)` can tell them from those of others.
+    auto Checker::keep_position(Value v, SourceLocation loc) -> Value
+    {
+      std::map<int, int> own;
+      for (auto &[_, ids] : v.slots)
+      {
+        Ids now;
+        for (const int id : ids)
+        {
+          if (id < 0 || m_loans[id].position == Position::None)
+          {
+            now.insert(id);
+            continue;
+          }
+          if (!own.count(id))
+          {
+            const Loan old = m_loans[id];
+            const int fresh = lend(old.place, false, loc);
+            m_loans[fresh].position = old.position;
+            m_loans[fresh].kept = true;
+            own[id] = fresh;
+          }
+          now.insert(own[id]);
+        }
+        ids = std::move(now);
+      }
+      return v;
+    }
+
+    // The container of a call like v.begin() or v.erase(it).
+    auto Checker::eval_container(const Expr *e) -> std::optional<Result>
+    {
+      const std::string name = std_name(record_of(e->IgnoreParenImpCasts()->getType()));
+      if (e->getType()->isPointerType() || (name != "vector" && name != "basic_string"))
+      {
+        refuse_iterator(e, "only iterators of a std::vector or a std::string can be checked. Use a range-based for");
+        return std::nullopt;
+      }
+      if (!check_type(e->getType(), e->getExprLoc()))
+        return std::nullopt;
+      Result r = eval(e);
+      if (r.place && r.glvalue && !r.part && !r.read_only && !r.must_be_static)
+        return r;
+      if (m_state.reachable)
+        refuse_iterator(e, "only iterators of a container that has a name can be checked. Give it one first, as in "
+                           "auto &items = ...");
+      return std::nullopt;
+    }
+
+    auto Checker::need_element(const Expr *at, const Root *it, bool full) -> void
+    {
+      if (full)
+        return;
+      m_unit.error(at->getExprLoc(), "maybe-empty",
+                   "'" + it->name +
+                       "' may be at the end, and the library may not notice. Compare it with end() of the "
+                       "same container first");
+      m_state.full.insert(Place{it, false, {}}); // Once is enough.
+    }
+
+    // `keep`: the variable that gets the result of `it = v.erase(it)`. Its borrow goes on.
+    auto Checker::eval_erase(const CXXMemberCallExpr *c, const Root *keep) -> Value
+    {
+      std::vector<const Expr *> args;
+      for (const Expr *a : c->arguments())
+        if (!isa<CXXDefaultArgExpr>(a))
+          args.push_back(a);
+      if (args.empty() || args.size() > 2 ||
+          !llvm::all_of(args, [](const Expr *a) { return is_position(a->getType()); }))
+      {
+        refuse_iterator(c, "this way to call erase() cannot be checked");
+        return {};
+      }
+      const auto loc = c->getExprLoc();
+      std::optional<Result> self;
+      std::vector<Value> at;
+      unordered(args.size() + 1, c, [&](size_t i) {
+        if (i == 0)
+          self = eval_container(c->getImplicitObjectArgument());
+        else
+          at.push_back(eval_position(args[i - 1], false));
+      });
+      if (!self || !m_state.reachable)
+        return {};
+      const Place place = *self->place;
+      for (size_t i = 0; i < at.size(); ++i)
+      {
+        const auto from = container_of(at[i]);
+        if (!from || *from < place || place < *from)
+        {
+          refuse_iterator(args[i], "it is not clear that this iterator belongs to '" + describe(place) + "'");
+          return {};
+        }
+      }
+      if (at.size() == 2 && !is_end(at[1]))
+      {
+        refuse_iterator(args[1], "nothing checks that this comes after the first iterator. Only end() is known to");
+        return {};
+      }
+      if (at.size() == 1)
+      {
+        if (const Root *it = iterator_named(args[0]))
+          need_element(c, it, at[0].full);
+        else
+          refuse_iterator(args[0], "this may be end(), which has no element to erase. Give the iterator a name, and "
+                                   "compare it with end() first");
+      }
+      for (const Value &v : at)
+        alive(v, loc);
+
+      Ids own;
+      if (keep)
+      {
+        for (const int id : all_of(m_state.values[keep].slots))
+          if (id >= 0 && m_loans[id].position != Position::None)
+            own.insert(id);
+        for (const auto &[root, v] : m_state.values)
+          if (root != keep)
+            for (const int id : all_of(v.slots))
+              if (own.count(id)) // Someone else has it too, and that one ends.
+                keep = nullptr;
+      }
+      const Ids outer = std::exchange(m_spared, keep ? own : Ids{});
+      access(place, true, EndedBy::MutableBorrow, loc);
+      m_spared = outer;
+      if (keep)
+      {
+        Value same;
+        same.slots = m_state.values[keep].slots;
+        return same;
+      }
+      return make_position(place, self->value.outer, Position::Some, c->getType(), loc);
+    }
+
+    // Library functions that go from an iterator to the end. `std::nullopt` if this is no such call.
+    auto Checker::eval_algorithm(const CallExpr *c) -> std::optional<Value>
+    {
+      struct Rule
+      {
+        enum
+        {
+          Nothing,
+          Value,    // Compares every element with this, or sets it.
+          Callable, // Calls this with every element.
+        } third;
+
+        bool writes = false;
+        bool sorts = false;
+      };
+
+      static const std::map<std::string, Rule> rules = {
+          {"find", {Rule::Value}},
+          {"count", {Rule::Value}},
+          {"lower_bound", {Rule::Value}},
+          {"upper_bound", {Rule::Value}},
+          {"binary_search", {Rule::Value}},
+          {"min_element", {Rule::Nothing}},
+          {"max_element", {Rule::Nothing}},
+          {"adjacent_find", {Rule::Nothing}},
+          {"find_if", {Rule::Callable}},
+          {"find_if_not", {Rule::Callable}},
+          {"count_if", {Rule::Callable}},
+          {"all_of", {Rule::Callable}},
+          {"any_of", {Rule::Callable}},
+          {"none_of", {Rule::Callable}},
+          {"sort", {Rule::Nothing, true, true}},
+          {"stable_sort", {Rule::Nothing, true, true}},
+          {"reverse", {Rule::Nothing, true}},
+          {"unique", {Rule::Nothing, true}},
+          {"fill", {Rule::Value, true}},
+          {"remove", {Rule::Value, true}},
+          {"remove_if", {Rule::Callable, true}},
+          {"distance", {Rule::Nothing}},
+      };
+      const FunctionDecl *f = c->getDirectCallee();
+      if (!f || isa<CXXMethodDecl>(f) || !in_std(f) || c->getNumArgs() == 0 || !is_position(c->getArg(0)->getType()))
+        return std::nullopt;
+      const auto loc = c->getExprLoc();
+      const auto rule = rules.find(f->getNameAsString());
+      const auto refuse = [&](const std::string &why) {
+        refuse_iterator(c, "'std::" + f->getNameAsString() + "' cannot be checked here, because " + why);
+        return Value{};
+      };
+      if (rule == rules.end() || !f->getDeclContext()->isStdNamespace())
+        return refuse("auvld has no rule for what it does with iterators");
+      const auto [third, writes, sorts] = rule->second;
+      const auto args = ArrayRef<const Expr *>(c->getArgs(), c->getNumArgs());
+      if (args.size() != (third == Rule::Nothing ? 2 : 3) || !is_position(args[1]->getType()))
+        return refuse("auvld only knows it with a first iterator, end()" + std::string(third == Rule::Nothing ? ""
+                                                                                       : third == Rule::Value
+                                                                                           ? ", and a value"
+                                                                                           : ", and a lambda"));
+
+      // The library compares and moves elements by code that nobody has looked at, unless it is its own.
+      const auto text = [](QualType t) {
+        const std::string n = std_name(record_of(t));
+        return n == "basic_string" || n == "basic_string_view";
+      };
+      const QualType element = element_at(args[0]->getType());
+      const bool plain = element->isArithmeticType() || text(element);
+      if (third != Rule::Callable && f->getNameAsString() != "distance")
+      {
+        if (!plain)
+          return refuse("it would compare or move elements by functions of their own. It is only known for numbers and "
+                        "strings");
+        if (sorts && element->isFloatingType())
+          return refuse("a NaN among the elements could make it leave the container");
+      }
+      if (third == Rule::Value)
+      {
+        const QualType t = args[2]->getType().getNonReferenceType();
+        if (element->isArithmeticType() ? !t->isArithmeticType() : !text(t) && !t->isArrayType())
+          return refuse("the value is of another kind than the elements");
+        if (writes && !same_type(t, element))
+          return refuse("the value is of another type than the elements");
+        if (writes && !slots_of(element).empty())
+          return refuse("it changes elements that hold borrows");
+        forbid_strings(args.drop_front(2), loc);
+      }
+      bool changes = writes;
+      if (third == Rule::Callable)
+      {
+        const CXXRecordDecl *r = record_of(args[2]->getType());
+        const CXXMethodDecl *op = r && r->isLambda() ? r->getLambdaCallOperator() : nullptr;
+        if (!op || !op->isConst())
+          return refuse("it would call something that is not a lambda, or one that is mutable");
+        if (!r->isGenericLambda() && !op->getReturnType()->isBooleanType())
+          return refuse("the lambda does not return a bool");
+        changes |= !element.isConstQualified() &&
+                   (r->isGenericLambda() || op->getNumParams() != 1 || mutable_target(op->getParamDecl(0)->getType()));
+      }
+
+      const int outer_call = m_call;
+      std::vector<Value> held;
+      unordered(args.size(), c, [&](size_t i) {
+        if (i < 2)
+          return held.push_back(eval_position(args[i], false));
+        Result r = eval(args[i]);
+        Value v;
+        v.slots = r.value.slots;
+        if (r.glvalue)
+          v.outer = borrow(r, false, args[i]->getExprLoc());
+        else
+          v = load(r, args[i]->getExprLoc());
+        held.push_back(std::move(v));
+      });
+      if (!m_state.reachable)
+        return Value{};
+      const auto place = container_of(held[0]);
+      const auto until = container_of(held[1]);
+      if (!place || !until || *place < *until || *until < *place)
+        return refuse("it is not clear that both iterators belong to one container");
+      if (f->getNameAsString() != "distance" && !is_end(held[1]))
+        return refuse("nothing checks that the second iterator comes after the first. Only end() is known to");
+      if (third == Rule::Callable && can_change(all_of(held[2].slots)))
+        return refuse("the lambda changes something that it captured");
+
+      m_call = m_calls++;
+      if (changes)
+      {
+        const Ids outer = std::exchange(m_spared, positions_in(*place));
+        access(*place, true, EndedBy::MutableBorrow, loc, false);
+        m_spared = outer;
+      }
+      for (const Value &v : held)
+        alive(v, loc);
+      m_call = outer_call;
+      if (!is_position(c->getType()))
+        return Value{};
+      Ids through;
+      for (const int id : all_of(held[0].slots))
+        if (id < 0 || m_loans[id].position == Position::None)
+          through.insert(id);
+      return make_position(*place, through, Position::Some, c->getType(), loc);
+    }
+
+    // Everything whose value is an iterator. `alone`: it is a statement, so nobody uses the result.
+    auto Checker::eval_position(const Expr *e, bool alone) -> Value
+    {
+      if (!m_state.reachable)
+        return {};
+      e = bare_iterator(e);
+      const auto loc = e->getExprLoc();
+      if (const Root *it = iterator_named(e))
+      {
+        Result r;
+        r.place = Place{it, false, {}};
+        r.glvalue = true;
+        r.value.slots = m_state.values[it].slots;
+        return load(std::move(r), loc);
+      }
+
+      if (const auto *o = dyn_cast<CXXOperatorCallExpr>(e))
+      {
+        const Root *it = iterator_named(o->getArg(0));
+        const bool next = o->getOperator() == OO_PlusPlus;
+        if (!it || !alone || (!next && o->getOperator() != OO_Equal))
+        {
+          refuse_iterator(e, next || o->getOperator() == OO_Equal
+                                 ? "this can only be checked if it is a statement of its own"
+                                 : "nothing checks where this iterator would be. Only ++it can be checked. To go "
+                                   "elsewhere, use an index");
+          return {};
+        }
+        const Place place{it, false, {}};
+        if (next)
+        {
+          const Value now = eval_position(o->getArg(0), false);
+          need_element(e, it, now.full);
+          access(place, true, EndedBy::Write, loc);
+          return {};
+        }
+        const Expr *from = bare_iterator(o->getArg(1));
+        const auto *call = dyn_cast<CXXMemberCallExpr>(from);
+        const bool erases = call && call->getMethodDecl() && in_std(call->getMethodDecl()) &&
+                            call->getMethodDecl()->getNameAsString() == "erase" && call->getNumArgs() != 0 &&
+                            iterator_named(call->getArg(0)) == it;
+        const Ids before = all_of(m_state.values[it].slots);
+        const auto errors = m_unit.results.diagnostics.size();
+        Value v = erases ? eval_erase(call, it) : eval_position(from, false);
+        if (!m_state.reachable)
+          return {};
+        if (!container_of(v))
+        {
+          m_state.values[it].slots.clear();
+          if (m_unit.results.diagnostics.size() == errors)
+            refuse_iterator(e, "it is not clear which container this iterator belongs to");
+          return {};
+        }
+        if (!erases || all_of(v.slots) != before)
+          v = keep_position(std::move(v), loc);
+        access(place, true, EndedBy::Write, loc);
+        m_state.values[it].slots = std::move(v.slots);
+        if (v.full)
+          m_state.full.insert(place);
+        return {};
+      }
+
+      const auto *c = dyn_cast<CallExpr>(e);
+      const FunctionDecl *f = c ? c->getDirectCallee() : nullptr;
+      if (f && in_std(f))
+      {
+        const std::string name = f->getNameAsString();
+        const auto *m = dyn_cast<CXXMemberCallExpr>(c);
+        const Expr *of = m && m->getNumArgs() == 0    ? m->getImplicitObjectArgument()
+                         : !m && c->getNumArgs() == 1 ? c->getArg(0)
+                                                      : nullptr;
+        const bool first = name == "begin" || name == "cbegin";
+        if (of && (first || name == "end" || name == "cend"))
+        {
+          auto self = eval_container(of);
+          if (!self)
+            return {};
+          const Ids through = self->value.outer;
+          const Place place = *self->place;
+          borrow(*self, false, loc, true);
+          return make_position(place, through, first ? Position::Some : Position::End, e->getType(), loc);
+        }
+        if (m && name == "erase")
+          return eval_erase(m, nullptr);
+        if (auto v = eval_algorithm(c))
+          return std::move(*v);
+      }
+      refuse_iterator(e, "where this iterator comes from cannot be checked");
+      return {};
+    }
+
+    // Everything that uses iterators and gives something else.
+    auto Checker::uses_position(const Expr *e) -> std::optional<Result>
+    {
+      const auto *c = dyn_cast<CallExpr>(e);
+      if (!c || !c->getDirectCallee() || !in_std(c->getDirectCallee()) || c->getNumArgs() == 0 ||
+          !is_position(c->getArg(0)->getType()))
+        return std::nullopt;
+      const auto loc = e->getExprLoc();
+      Result out;
+      const auto *o = dyn_cast<CXXOperatorCallExpr>(c);
+      if (!o)
+        return eval_algorithm(c) ? std::optional(out) : std::nullopt;
+
+      if (o->getNumArgs() == 2 && is_position(o->getArg(1)->getType()))
+      {
+        std::vector<Value> sides;
+        unordered(2, e, [&](size_t i) { sides.push_back(eval_position(o->getArg(i), false)); });
+        if (!m_state.reachable)
+          return out;
+        for (const Value &v : sides)
+          alive(v, loc);
+        const auto a = container_of(sides[0]);
+        const auto b = container_of(sides[1]);
+        if (!a || !b || *a < *b || *b < *a)
+        {
+          refuse_iterator(e, "it is not clear that both iterators belong to one container");
+          return out;
+        }
+        m_end_test.reset();
+        if (o->getOperator() == OO_EqualEqual || o->getOperator() == OO_ExclaimEqual)
+          for (const size_t i : {0, 1})
+            if (const Root *it = iterator_named(o->getArg(i)); it && is_end(sides[1 - i]))
+              m_end_test = {e, {Place{it, false, {}}, o->getOperator() == OO_ExclaimEqual}};
+        return out;
+      }
+
+      const Root *it = iterator_named(o->getArg(0));
+      const bool arrow = o->getOperator() == OO_Arrow;
+      if (!it || (!arrow && o->getOperator() != OO_Star))
+      {
+        out.glvalue = true;
+        refuse_iterator(e,
+                        it ? "nothing checks that there is such an element. Use an index into the container"
+                           : "this may be end(), which has no element. Give the iterator a name, and compare it with "
+                             "end() first");
+        return out;
+      }
+      const Value now = eval_position(o->getArg(0), false);
+      need_element(e, it, now.full);
+      const auto place = container_of(now);
+      out.glvalue = true;
+      if (!place)
+      {
+        refuse_iterator(e, "it is not clear which container this iterator belongs to");
+        return out;
+      }
+      const QualType type = arrow ? e->getType()->getPointeeType() : e->getType();
+      Result self;
+      self.place = place;
+      self.glvalue = true;
+      if (place->deref)
+        self.value.outer = m_state.values[place->root].outer;
+      out.value.outer = borrow(self, false, loc, true);
+      out.upgrade = place;
+      out.upgrade_loan = static_cast<int>(m_loans.size()) - 1;
+      out.read_only = type.isConstQualified();
+      const Ids inside = all_of(contents(place->root));
+      for (const auto &slot : slots_of(type))
         out.value.slots[slot] = inside;
       return out;
     }
@@ -5849,6 +6473,7 @@ namespace av
       {
         const auto from = m_temporaries.size();
         // A discarded glvalue is not read, but its borrows are still used.
+        m_iterator = Iterator::Alone;
         Result r = eval(e);
         if (r.glvalue)
           alive(r.value.outer, e->getExprLoc());
