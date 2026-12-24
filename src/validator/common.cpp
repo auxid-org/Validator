@@ -44,6 +44,14 @@ namespace av
     return n;
   }
 
+  // One file may use a template that another one only sees.
+  auto Results::forget_used_templates() -> void
+  {
+    llvm::erase_if(diagnostics, [&](const Diagnostic &d) {
+      return d.rule == "not-instantiated" && used_templates.count({d.file, d.line, d.column}) != 0;
+    });
+  }
+
   static unsigned units = 0;
 
   auto unit_number() -> unsigned

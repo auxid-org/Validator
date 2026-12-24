@@ -241,11 +241,15 @@ namespace av
 
     std::set<std::string> seen; // Diagnostics already reported, because headers are parsed many times.
 
+    // Where the templates are that some file uses: the file, line and column.
+    std::set<std::tuple<std::string, unsigned, unsigned>> used_templates;
+
     // Main file to generated Lean, and to the names that need a proof.
     std::map<std::string, std::string> lean;
     std::map<std::string, std::vector<std::string>> lean_names;
 
     auto errors() const -> unsigned;
+    auto forget_used_templates() -> void;
   };
 
   // What to do with code that does not follow the contract, or that was not checked at all.

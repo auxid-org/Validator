@@ -75,6 +75,24 @@ CASES = {
         },
         set(),
     ),
+    "a template that only one of the files uses": (
+        {
+            "s.hpp": "#pragma once\n" + STRICT + "template <typename T> auto same(T x) -> T { return x; }\n"
+            "template <typename T> struct Box { T value; auto get() const -> const T & { return value; } };\n",
+            "a.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto one() -> int { return 1; }\n',
+            "b.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto two() -> int { const Box<int> b{same(2)}; return b.get(); }\n',
+            "c.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto three() -> int { return 3; }\n',
+        },
+        set(),
+    ),
+    "a template that none of the files uses": (
+        {
+            "s.hpp": "#pragma once\n" + STRICT + "template <typename T> auto same(T x) -> T { return x; }\n",
+            "a.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto one() -> int { return 1; }\n',
+            "b.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto two() -> int { return 2; }\n',
+        },
+        {"not-instantiated"},
+    ),
     "files that agree": (
         {
             "s.hpp": SHARED,
@@ -251,7 +269,7 @@ with concurrent.futures.ThreadPoolExecutor(4) as pool:
         if want is None:  # Other rules may refuse it, but not the ones that compare files.
             ok = not got & {"init-order", "link-mismatch", "unchecked-global", "crash"}
         else:
-            ok = got == want and code == (1 if want - {"not-linked"} else 0)
+            ok = got == want and code == (1 if want - {"not-linked", "not-instantiated"} else 0)
         print(f"{'ok  ' if ok else 'FAIL'} {name}")
         if not ok:
             bad.append(f"{name}: wanted {want}, got {code} {found}")

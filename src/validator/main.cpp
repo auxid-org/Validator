@@ -906,6 +906,7 @@ auto main(int argc, const char **argv) -> int
   av::SanitizeResult sanitized{true, ""};
   if (status == 0 && g_sanitize != "off")
     sanitized = av::sanitize(results, sanitize_options(*parsed, fixed_flags));
+  results.forget_used_templates();
   std::string compared;
   if (status == 0)
   {

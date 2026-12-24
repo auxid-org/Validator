@@ -9247,10 +9247,17 @@ namespace av
         {
           if (p == Profile::Strict && !used(f) && !is_invariant(f))
             m_unit.warning(f->getLocation(), "not-instantiated",
-                           "'" + f->getQualifiedNameAsString() + "' was not checked: this template is never used here");
+                           "'" + f->getQualifiedNameAsString() +
+                               "' was not checked: no file that was read uses this template");
           if (!used(f) && f->isExternallyVisible() && f->getAccess() != AS_private)
             check_marks(m_unit, f);
           return true;
+        }
+        if (f->isTemplateInstantiation())
+        {
+          const auto &sm = m_unit.ctx.getSourceManager();
+          if (const PresumedLoc at = sm.getPresumedLoc(sm.getExpansionLoc(f->getLocation())); at.isValid())
+            m_unit.results.used_templates.emplace(at.getFilename(), at.getLine(), at.getColumn());
         }
         check_promise(m_unit, f);
         if (const auto *m = dyn_cast<CXXMethodDecl>(f))
