@@ -11,6 +11,7 @@
 #include "hints.hpp"
 #include "link.hpp"
 #include "modules.hpp"
+#include "names.hpp"
 #include "paint.hpp"
 #include "places.hpp"
 #include "rules.hpp"
@@ -71,6 +72,10 @@ static llvm::cl::list<std::string> g_exclude(
 static llvm::cl::list<std::string> g_believe(
     "believe", llvm::cl::desc("Files or folders of libraries that are checked in a project of their own"),
     llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string> g_name("name", llvm::cl::desc("What the command 'names' looks for"), llvm::cl::Hidden,
+                                         llvm::cl::cat(g_category));
+static llvm::cl::opt<bool> g_broken("broken", llvm::cl::desc("Let 'names' read files that do not compile"),
+                                    llvm::cl::Hidden, llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_verify("verify",
                                     llvm::cl::desc("Fail if a .gen.lean file is out of date, instead of writing it"),
                                     llvm::cl::cat(g_category));
@@ -747,7 +752,8 @@ auto main(int argc, const char **argv) -> int
   const std::string command = argc > 1 ? argv[1] : "";
   if (command == "explain")
     return explain({argv + 2, argv + argc});
-  if (command != "check" && command != "emit-lean" && command != "prove" && command != "report")
+  if (command != "check" && command != "emit-lean" && command != "prove" && command != "report" &&
+      command != "names") // For `auxid edit`.
   {
     llvm::errs() << USAGE;
     return 2;
@@ -861,6 +867,7 @@ auto main(int argc, const char **argv) -> int
   options.find_promises = g_sanitize != "off";
   options.inputs = g_inputs.getNumOccurrences() != 0 ? g_inputs.getValue() : options.find_promises ? 200 : 0;
   Factory factory(results, options);
+  av::Names names(g_name, g_broken);
   // One file at a time, because Clang prints a line for each of them otherwise. An error counts more than a file that
   // was skipped.
   int status = 0;
@@ -869,7 +876,7 @@ auto main(int argc, const char **argv) -> int
     ClangTool tool(commands, {file}, containers, disk);
     tool.clearArgumentsAdjusters();
     tool.appendArgumentsAdjuster(adjust);
-    const int code = tool.run(&factory);
+    const int code = tool.run(command == "names" ? &names.factory() : &factory);
     status = status == 1 || code == 1 ? 1 : std::max(status, code);
   };
   av::Progress progress;
@@ -890,6 +897,12 @@ auto main(int argc, const char **argv) -> int
   progress.clear();
   if (status != 0)
     llvm::errs() << modules.failures();
+  if (command == "names")
+  {
+    if (status == 0 || g_broken)
+      names.print(llvm::outs());
+    return status == 0 || g_broken ? 0 : 2;
+  }
   av::SanitizeResult sanitized{true, ""};
   if (status == 0 && g_sanitize != "off")
     sanitized = av::sanitize(results, sanitize_options(*parsed, fixed_flags));

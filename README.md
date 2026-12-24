@@ -47,6 +47,7 @@ auxid validate && auxid test
 | `prove` | Also checks the [Lean proofs](docs/validator.md#how-proofs-are-checked) of functions that have one |
 | `report` | Also lists trusted code with its reasons, and what needs a proof |
 | `explain [rule]` | Says what a rule wants, and how such code is usually fixed |
+| `edit replace`, `rename`, `show`, `uses`, `undo` | [Changes code by its name](docs/auxid.md#changing-code), and checks the result |
 | `migrate report`, `baseline`, `check`, `fix`, `remove` | [Moves an existing project](docs/migrate.md) to Strict, and out again |
 | `debug why`, `who`, `hang` | [Asks one question about one run](docs/debug.md) of a program |
 | `help <topic>` | Looks something up, offline: a rule, a guide, or a part of the library such as `String::append` |

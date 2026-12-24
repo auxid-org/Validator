@@ -92,6 +92,7 @@ function(auxid_fetch_clang)
         clangTooling
         clangASTMatchers
         clangFrontend
+        clangIndex
         clangAST
         clangBasic
         clangLex

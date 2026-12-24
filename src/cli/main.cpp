@@ -11,6 +11,7 @@
 
 #include "build.hpp"
 #include "create.hpp"
+#include "edit.hpp"
 #include "database.hpp"
 #include "help.hpp"
 #include "packages.hpp"
@@ -395,6 +396,7 @@ namespace
       "  test [name]         compile it, and run its tests\n"
       "  run [program]       compile it, and start it. Its arguments come after --\n"
       "  profile [program]   say where it spends its time, or with --memory, its memory\n"
+      "  edit <what> <name>  replace a function or rename something, and check the result. Also show, uses, undo\n"
       "  validate [files]    check the project, or some of its files, with the validator\n"
       "  prove [files]       also check the proofs\n"
       "  report [files]      also list trusted code and what needs a proof\n"
@@ -447,7 +449,7 @@ auto main(int argc, const char **argv) -> int
                            .Case("prove", "prove")
                            .Case("report", "report")
                            .Default(nullptr);
-  if (!passed && command != "migrate")
+  if (!passed && command != "migrate" && command != "edit")
   {
     const bool help = command == "help" || command == "--help" || command == "-h";
     if (!help && !command.empty())
@@ -488,5 +490,9 @@ auto main(int argc, const char **argv) -> int
   fs::current_path(project->root, failed);
   if (failed)
     return fail("cannot enter " + project->root.string());
+  if (command == "edit")
+    return cli::edit(*project, validator, given, from, [&](Project &p, const Args &args) {
+      return validate(validator, "check", p, args, project->root);
+    });
   return passed ? validate(validator, passed, *project, given, from) : migrate(migrator, *project, given);
 }

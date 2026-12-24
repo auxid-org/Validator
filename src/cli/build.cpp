@@ -75,7 +75,7 @@ namespace cli
     }
   } // namespace
 
-  auto prepare(Project &p) -> bool
+  auto prepare(Project &p, bool quiet) -> bool
   {
     if (!p.build.empty())
     {
@@ -135,6 +135,8 @@ namespace cli
     }
     if (run_shown("building " + p.build, "cmake", {"--build", p.build}, log) != 0)
     {
+      if (quiet)
+        return false;
       print_end(log);
       fail("the project does not build, so it cannot be checked");
       return false;

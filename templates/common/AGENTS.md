@@ -26,6 +26,15 @@ Before you write something that a library could do, look for one with `auxid pac
 
 `auxid build --agent` only compiles, `auxid test parser --agent` runs the tests with `parser` in their name, and `auxid run -- <arguments>` starts the program. They print the problems and nothing else. Add `--release` for an optimized build.
 
+## Changing code by its name
+
+```bash
+auxid edit rename Parser::next advance
+auxid edit replace Parser::next < new.txt
+```
+
+`rename` changes every use in the project, and none of another thing with the same name. `replace` takes the whole new function as input, so there is no need to repeat the old text. `auxid edit show Parser::next` prints it, and `auxid edit uses Parser::next` lists its uses. Both changes compile and validate afterwards, so you need not do it again, and `auxid edit undo` takes the last one back.
+
 ## New files
 
 Do not write the boilerplate by hand. `auxid add` makes the files with their license header, module lines, namespace and test, adds them to `CMakeLists.txt`, and prints where to fill in code:

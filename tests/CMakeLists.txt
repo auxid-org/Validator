@@ -15,6 +15,7 @@ set(suites
     cli/profile
     cli/cli
     cli/debug
+    cli/edit
     cli/help
     cli/install
     cli/packages

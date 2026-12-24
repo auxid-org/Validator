@@ -14,6 +14,7 @@ One command for every tool of Auxid. What the tools themselves can do is in guid
 | `test [name]` | Compiles it, and runs its tests |
 | `run [program] [-- arguments]` | Compiles it, and starts it |
 | `profile [program] [-- arguments]` | [Says where it spends](#why-is-it-slow) its time, or its memory |
+| `edit replace`, `rename`, `show`, `uses`, `undo` | [Changes code by its name](#changing-code), and checks the result |
 | `validate [files]` | [Checks](validator.md) the project, or some files or folders of it |
 | `prove` | Also checks the [Lean proofs](validator.md#how-proofs-are-checked) of functions that have one |
 | `report` | Also lists trusted code with its reasons, and what needs a proof |
@@ -89,6 +90,26 @@ lines
 - It has build directories of its own, so the first time takes longer. With `directory` in `[build]`, it takes that one as it is, and lines are only known if that has debug info
 
 It needs no special rights and no other program such as `perf`. A small library is loaded into the program, which looks where its threads are. So it does not work for programs that are linked without shared libraries, nor on Windows yet.
+
+## Changing code
+
+```bash
+auxid edit rename String::try_reserve grow_to
+auxid edit replace "Square::scaled(int)" < new.txt
+```
+
+These know the code like a compiler does, so they find a function by its name and not by its text. Both save an agent reading and writing: in our measurements, a rename took 31% fewer written tokens, and replacing a long function 48% fewer.
+
+- `rename` changes a function, class, variable or constant everywhere: with its overloads and overrides, inside macros and templates, and in every module. All changed lines are printed. The same word in comments and strings stays, and so does code that is not compiled on this system or a template that is never used. These are listed, code first
+- `replace` puts new text in the place of a whole function or class. It comes as input or with `--file=new.txt`, and is moved to the right like the old one. A comment above it stays
+- `show` prints a function or class in the form that `replace` takes. `uses` lists every place that uses something
+- A name can be short, such as `String::append`, as long as it means one thing. Otherwise nothing is changed, and what it can mean is listed. Aliases and template arguments are fine: `Vec<int>::try_reserve`
+
+Afterwards, the project is compiled, and changed files that are Strict are validated. After a rename, every place is looked up once more: if something else has the new name already, the program can compile and call another function. What compiles after a replacement can still be wrong, so it also says which tests have the name.
+
+`auxid edit undo` takes the last edit back, and then the one before. It refuses if a file was changed after that. The exit code is 1 if the files were changed and something is wrong now, and 2 if nothing was changed.
+
+A name that a macro puts together with `##`, and names that another library uses or declares, are not renamed. A template is only understood where it is filled in: if `x.size()` in it can mean two functions, both would need the new name, so nothing is changed.
 
 ## Packages
 

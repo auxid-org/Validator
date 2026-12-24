@@ -23,6 +23,7 @@ auxid_add_tool(auxid-validator
     link.cpp
     main.cpp
     modules.cpp
+    names.cpp
     order.cpp
     promises.cpp
     sanitize.cpp

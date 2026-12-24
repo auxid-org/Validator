@@ -205,6 +205,11 @@ def real_project(d, kind):
         expect("auxid test with a name", code == 0 and "PASSED: 1 passed" in out, out)
         code, out = run(p, "test", "--agent")
         expect("auxid test", code == 0 and out == "tests: PASSED, 3 passed, 0 failed\n", out)
+        # Through modules: the name is declared, defined, used and tested in four files.
+        code, out = run(p, "edit", "rename", "Real::twice", "doubled")
+        expect("auxid edit rename", code == 0 and "in 4 files" in out and "validator: PASSED" in out
+               and "every changed place means the same as before" in out, out)
+        expect("auxid edit undo", run(p, "edit", "undo")[0] == 0)
         test = p / "tests/cpp/sample_test.cpp"
         test.write_text(test.read_text().replace(", 42,", ", 43,"))
         code, out = run(p, "test", "--agent")
