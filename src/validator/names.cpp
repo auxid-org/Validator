@@ -31,6 +31,7 @@
 #include <llvm/Support/JSON.h>
 
 #include <map>
+#include <optional>
 #include <set>
 #include <tuple>
 #include <vector>
@@ -80,6 +81,7 @@ namespace
     std::set<Place> places;
     std::set<Place> hidden; // Uses that no single place in a file spells, because a macro puts the name together.
     std::set<Extent> extents;
+    std::set<Extent> parts;                              // What those use. The symbol is the one that uses it.
     std::set<std::pair<std::string, std::string>> means; // From one of `owners` to the class where to look too.
     std::map<std::string, std::set<std::string>> files;  // By the compiled file that reads them.
   };
@@ -189,14 +191,14 @@ namespace
     }
 
     // From the first word of the line where it begins, so that macros that say nothing on this system are part of it.
-    auto add_extent(const Decl *d, const std::string &usr) -> void
+    auto extent_of(const Decl *d, const std::string &usr) const -> std::optional<Extent>
     {
       const SourceManager &sm = ctx->getSourceManager();
       bool definition = false;
       if (const auto *f = dyn_cast<FunctionDecl>(d))
       {
         if (f->isTemplateInstantiation())
-          return;
+          return std::nullopt;
         definition = f->isThisDeclarationADefinition();
         if (const auto *t = f->getDescribedFunctionTemplate())
           d = t;
@@ -207,18 +209,18 @@ namespace
         if (const auto *r = dyn_cast<CXXRecordDecl>(t))
         {
           if (isa<ClassTemplateSpecializationDecl>(r))
-            return;
+            return std::nullopt;
           if (const auto *c = r->getDescribedClassTemplate())
             d = c;
         }
       }
-      else
-        return;
+      else if (!isa<VarDecl, FieldDecl, EnumConstantDecl>(d))
+        return std::nullopt;
       SourceLocation begin = sm.getExpansionLoc(d->getBeginLoc());
       const SourceLocation end = sm.getExpansionRange(d->getEndLoc()).getEnd();
       const FileID file = sm.getFileID(begin);
       if (begin.isInvalid() || end.isInvalid() || sm.getFileID(end) != file)
-        return;
+        return std::nullopt;
       // The part in front of a function that is not in a class, such as `auto Vec<T>::`, and what stands above.
       const Decl *own = d;
       if (const auto *t = dyn_cast<TemplateDecl>(d))
@@ -246,7 +248,59 @@ namespace
       if (next != StringRef::npos && text[next] == ';')
         to = static_cast<unsigned>(next + 1);
       const SourceLocation at = sm.getComposedLoc(file, from);
-      found.extents.insert({usr, file_of(begin), from, to, sm.getSpellingLineNumber(at), definition});
+      return Extent{usr, file_of(begin), from, to, sm.getSpellingLineNumber(at), definition};
+    }
+
+    auto add_extent(const Decl *d, const std::string &usr) -> void
+    {
+      if (isa<VarDecl, FieldDecl, EnumConstantDecl>(d))
+        return;
+      if (const auto e = extent_of(d, usr))
+        found.extents.insert(*e);
+      if (const auto *f = dyn_cast<FunctionDecl>(d);
+          f && !f->isTemplateInstantiation() && f->isThisDeclarationADefinition())
+        add_parts(f, usr);
+    }
+
+    // What a function uses of the project, because whoever wants to change it has to know that too.
+    auto add_parts(const FunctionDecl *f, const std::string &usr) -> void
+    {
+      struct Visitor : RecursiveASTVisitor<Visitor>
+      {
+        std::set<const NamedDecl *> all;
+
+        auto VisitDeclRefExpr(DeclRefExpr *e) -> bool
+        {
+          all.insert(e->getDecl());
+          return true;
+        }
+
+        auto VisitMemberExpr(MemberExpr *e) -> bool
+        {
+          all.insert(e->getMemberDecl());
+          return true;
+        }
+      };
+
+      Visitor v;
+      v.TraverseDecl(const_cast<FunctionDecl *>(f));
+      const SourceManager &sm = ctx->getSourceManager();
+      for (const NamedDecl *d : v.all)
+      {
+        d = subject_of(d);
+        if (const auto *g = dyn_cast_or_null<FunctionDecl>(d))
+        {
+          const FunctionDecl *body = nullptr;
+          if (g->getCanonicalDecl() == f->getCanonicalDecl())
+            continue;
+          d = g->hasBody(body) ? body : g;
+        }
+        if (!d || d->isImplicit() || d->getLocation().isInvalid() || sm.isInSystemHeader(d->getLocation()) ||
+            d->getDeclContext()->isFunctionOrMethod() || isa<ParmVarDecl>(d))
+          continue;
+        if (const auto e = extent_of(d, usr))
+          found.parts.insert(*e);
+      }
     }
 
     // What stands for the class that was asked for: `using String = BasicString<>`, or a class whose functions come
@@ -516,17 +570,21 @@ namespace av
       });
       places("places", f.places);
       places("hidden", f.hidden);
-      j.attributeArray("extents", [&] {
-        for (const Extent &e : f.extents)
-          j.object([&] {
-            j.attribute("symbol", e.symbol);
-            j.attribute("file", e.file);
-            j.attribute("begin", e.begin);
-            j.attribute("end", e.end);
-            j.attribute("line", e.line);
-            j.attribute("definition", e.definition);
-          });
-      });
+      const auto extents = [&](const char *name, const std::set<Extent> &all) {
+        j.attributeArray(name, [&] {
+          for (const Extent &e : all)
+            j.object([&] {
+              j.attribute("symbol", e.symbol);
+              j.attribute("file", e.file);
+              j.attribute("begin", e.begin);
+              j.attribute("end", e.end);
+              j.attribute("line", e.line);
+              j.attribute("definition", e.definition);
+            });
+        });
+      };
+      extents("extents", f.extents);
+      extents("parts", f.parts);
       j.attributeArray("means", [&] {
         for (const auto &[from, to] : f.means)
           j.array([&] {

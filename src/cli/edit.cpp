@@ -33,6 +33,7 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <utility>
 
 using namespace llvm;
 namespace fs = std::filesystem;
@@ -91,6 +92,7 @@ namespace
     std::map<Place, std::set<std::string>> places;
     std::map<Place, std::set<std::string>> hidden; // Uses whose name a macro puts together.
     std::set<Extent> extents;
+    std::set<Extent> parts; // What they use. The symbol is the one that uses it.
     std::set<std::pair<std::string, std::string>> means;
     std::map<std::string, std::set<std::string>> files; // By the compiled file.
   };
@@ -137,12 +139,13 @@ namespace
       const json::Object &p = *v.getAsObject();
       all.hidden[{text_of(p, "file"), number(p, "offset"), number(p, "line")}].insert(text_of(p, "symbol"));
     }
-    for (const json::Value &v : list(*o, "extents"))
-    {
-      const json::Object &e = *v.getAsObject();
-      all.extents.insert({text_of(e, "file"), number(e, "begin"), number(e, "end"), number(e, "line"),
-                          text_of(e, "symbol"), e.getBoolean("definition").value_or(false)});
-    }
+    for (const auto &[name, to] : {std::pair("extents", &all.extents), std::pair("parts", &all.parts)})
+      for (const json::Value &v : list(*o, name))
+      {
+        const json::Object &e = *v.getAsObject();
+        to->insert({text_of(e, "file"), number(e, "begin"), number(e, "end"), number(e, "line"), text_of(e, "symbol"),
+                    e.getBoolean("definition").value_or(false)});
+      }
     for (const json::Value &v : list(*o, "means"))
       if (const json::Array &pair = *v.getAsArray(); pair.size() == 2)
         all.means.emplace(pair[0].getAsString().value_or("").str(), pair[1].getAsString().value_or("").str());
@@ -421,6 +424,7 @@ public:
         return ambiguous(w, all);
       for (const Extent &e : all)
         outs() << paint(Color::Bold, e.file + ":" + std::to_string(e.line)) << "\n" << text_of(e) << "\n";
+      print_parts();
       return 0;
     }
 
@@ -597,6 +601,36 @@ private:
     Names m_names;
     std::set<std::string> m_chosen;
     bool m_built = false;
+
+    // What the shown functions use: all of it if it is short, and otherwise how it begins.
+    auto print_parts() const -> void
+    {
+      std::set<std::pair<std::string, size_t>> seen;
+      bool first = true;
+      for (const Extent &e : m_names.parts)
+      {
+        if (!m_chosen.count(e.symbol) || !is_ours(e.file) || !seen.emplace(e.file, e.begin).second)
+          continue;
+        if (seen.size() > 30)
+          break;
+        if (std::exchange(first, false))
+          outs() << paint(Color::Bold, "it uses:") << "\n";
+        const std::string text = text_of(e);
+        SmallVector<StringRef> lines;
+        StringRef(text).split(lines, '\n');
+        size_t most = lines.size();
+        if (most > 8)
+        {
+          const size_t body = static_cast<size_t>(
+              find_if(lines, [](StringRef l) { return l.trim() == "{" || l.ends_with("{"); }) - lines.begin());
+          most = std::clamp<size_t>(body, 1, 4);
+        }
+        outs() << e.file << ":" << e.line << ":" << (most == 1 ? " " : "\n");
+        for (size_t i = 0; i < most; ++i)
+          outs() << (most == 1 ? lines[i].trim() : lines[i]) << (i + 1 == most && most < lines.size() ? " ..." : "")
+                 << "\n";
+      }
+    }
 
     static auto count(size_t n, const char *what) -> std::string
     {

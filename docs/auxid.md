@@ -102,7 +102,7 @@ These know the code like a compiler does, so they find a function by its name an
 
 - `rename` changes a function, class, variable or constant everywhere: with its overloads and overrides, inside macros and templates, and in every module. All changed lines are printed. The same word in comments and strings stays, and so does code that is not compiled on this system or a template that is never used. These are listed, code first
 - `replace` puts new text in the place of a whole function or class. It comes as input or with `--file=new.txt`, and is moved to the right like the old one. A comment above it stays
-- `show` prints a function or class in the form that `replace` takes. `uses` lists every place that uses something
+- `show` prints a function or class in the form that `replace` takes, and then what the function uses: its fields, constants and short helpers whole, and the first lines of the longer ones. `uses` lists every place that uses something
 - A name can be short, such as `String::append`, as long as it means one thing. Otherwise nothing is changed, and what it can mean is listed. Aliases and template arguments are fine: `Vec<int>::try_reserve`
 
 Afterwards, the project is compiled, and changed files that are Strict are validated. After a rename, every place is looked up once more: if something else has the new name already, the program can compile and call another function. What compiles after a replacement can still be wrong, so it also says which tests have the name.

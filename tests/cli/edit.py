@@ -162,7 +162,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # ---- show and uses
     out = run("show", "Square::size")
-    expect("show", out.endswith("src/shapes.cpp:5\n  int Square::size() const { return side; }\n"), out)
+    expect("show", "src/shapes.cpp:5\n  int Square::size() const { return side; }\nit uses:\n" in out, out)
+    expect("show what it uses", out.endswith("it uses:\nsrc/shapes.hpp:24: int side;\n"), out)
+    out = run("show", "Shape::area")
+    expect("show a function that it uses", out.endswith("it uses:\nsrc/shapes.hpp:13: [[nodiscard]] virtual int size() const = 0;\n"), out)
+    out = run("show", "main")
+    expect("show nothing of a library", "geo::" not in out.split("it uses:")[1] and "basic_string" not in out, out)
+    expect("show each part once", out.count("struct Text") <= 1 and out.count("int pick(long)") == 1, out)
     out = run("show", "geo::Square::scaled", cwd=d / "src")
     expect("show has all overloads", "by) const\n  {\n    return side * by; // } not the end\n  }\n" in out and "double by" in out, out)
     out = run("show", "Square::scaled(double)")
