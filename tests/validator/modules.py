@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from common import CHECKED, CLANG, HARDENED, INCLUDE, ROOT, SDK
@@ -129,5 +130,80 @@ project("configured for GCC", "gcc", 1, "because the project was not built with 
 project("a header has changed", "marked", 1, "because those of the build are older than size.hpp", "size.hpp")
 project("the module itself is checked too", "configured", 1, "because", None, ("text.ixx", "part.ixx", "own.ixx", "text.cpp", "use.cpp"))
 PROJECT["part.ixx"] += "#error broken\n"
+
+
+def kept():
+    """What --keep-modules keeps is used again, but only as long as nothing has changed."""
+    global bad
+    with tempfile.TemporaryDirectory() as tmp:
+        here = pathlib.Path(tmp).resolve()
+        (here / "b").mkdir()
+        old = time.time() - 100
+
+        def write(file, text, at=old):
+            (here / file).write_text(text)
+            os.utime(here / file, (at, at))
+
+        write("half.hpp", "#pragma once\ninline auto half(int n) -> int { return n / 2; }\n")
+        write("one.ixx", 'module;\n#include <auxid/validator.hpp>\n#include "half.hpp"\nexport module one;\nAU_PROFILE(strict);\n'
+                         "export auto pick(const int &AU_IN(a) x, const int &y) -> const int &AU_IN(a);\n")
+        write("two.ixx", "module;\n#include <auxid/validator.hpp>\nexport module two;\nexport import one;\nAU_PROFILE(strict);\n")
+        write("use.cpp", HEAD + "import two;\nauto f(const int &AU_IN(a) x) -> const int &AU_IN(a)\n{\n  const int y = 2;\n  return pick(x, y);\n}\n")
+
+        def configure(*more):
+            (here / "b/compile_commands.json").write_text(json.dumps([
+                {"directory": str(here / "b"), "file": str(here / f), "output": f"{f}.o",
+                 "arguments": [str(CLANG), *FLAGS, *more, "-o", f"{f}.o", "-c", str(here / f)]} for f in ("one.ixx", "two.ixx", "use.cpp")]))
+
+        def look(name, compiled, wanted=0, env=None):
+            global bad
+            done = subprocess.run([TOOL, "check", "--compliance=off", "-p", here / "b", f"--keep-modules={here}/kept", here / "use.cpp"],
+                                  capture_output=True, text=True, env={**os.environ, **(env or {})})
+            out = done.stdout + done.stderr
+            ok = done.returncode == wanted and (f"compiled {compiled}," in out if compiled else "modules: " not in out)
+            ok = ok and not list(here.glob("kept/*/new-*"))
+            bad |= not ok
+            print(("ok: " if ok else "FAIL: ") + "kept modules: " + name + ("" if ok else f"\nexit {done.returncode}\n{out}"))
+
+        configure()
+        look("the first time", 2)
+        look("the next time", 0)
+        one = (here / "one.ixx").read_text()
+        write("one.ixx", one.replace("&AU_IN(a);", "&;").replace("&AU_IN(a) x", "& x").replace("-> const int &", "-> const int &AU_IN(static)"), old)
+        look("another text of the same time", 2, 0)
+        write("one.ixx", one.replace("&AU_IN(a) x, const int &y", "&x, const int &AU_IN(a) y"), old + 1)
+        look("a mistake from the changed module", 2, 1)
+        look("the mistake is still there", 0, 1)
+        write("one.ixx", one)
+        look("the first text is back", 2)
+        os.utime(here / "half.hpp", (old + 5, old + 5))
+        look("a header was touched", 2)
+        write("half.hpp", "#pragma once\ninline auto half(int n) -> int { return n / 3; }\n", old + 5)
+        look("a header with another text", 2)
+        look("and again", 0)
+        write("half.hpp", (here / "half.hpp").read_text(), time.time() + 1)
+        look("a file that is too new", 2)
+        look("is not kept", 2)
+        write("half.hpp", (here / "half.hpp").read_text())
+        configure("-DOTHER")
+        look("other flags", 2)
+        look("another environment", 2, env={"CPATH": str(here)})
+        look("the flags again", 0)
+        for f in here.glob("kept/*/*.pcm"):
+            if str(here / "two.ixx") not in f.with_name(f.name.split("-")[0] + ".txt").read_text():
+                f.unlink()
+        look("one is gone, and the other imports it", 2)
+        for f in here.glob("kept/*/*.txt"):
+            f.write_text("")
+        look("the lists are empty", 2)
+        look("and fine again", 0)
+        write("bad", "")
+        done = subprocess.run([TOOL, "check", "--compliance=off", "-p", here / "b", f"--keep-modules={here}/bad/x", here / "use.cpp"], capture_output=True, text=True)
+        ok = done.returncode == 0 and "compiled 2," in done.stdout
+        bad |= not ok
+        print(("ok: " if ok else "FAIL: ") + "kept modules: a directory that cannot be made" + ("" if ok else done.stdout + done.stderr))
+
+
+kept()
 project("a module that cannot be compiled", "configured", 2)
 sys.exit(bad)

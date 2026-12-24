@@ -173,7 +173,8 @@ namespace
       DefaultThreadPool pool(hardware_concurrency(static_cast<unsigned>(parts)));
       for (size_t i = 0; i < parts; ++i)
         pool.async([&, i] {
-          Args args = {validator, "names", "--name=" + name, "-p=" + p.build};
+          Args args = {validator, "names", "--name=" + name, "-p=" + p.build,
+                       "--keep-modules=" + p.build + "/auxid-modules"};
           if (broken)
             args.push_back("--broken");
           for (const std::string &e : p.exclude)

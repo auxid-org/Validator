@@ -243,7 +243,7 @@ auto open(AU_NULL_TERMINATED const char *path) -> File;
 
 ## Projects with modules
 
-Only the Clang that compiled a module can read it, and the module only keeps its annotations if `__auxid_validator__` was defined. The validator uses the modules of your build if both are right and none of their source files has changed since. Otherwise it compiles them itself, to a temporary directory, and says so:
+Only the Clang that compiled a module can read it, and the module only keeps its annotations if `__auxid_validator__` was defined. The validator uses the modules of your build if both are right and none of their source files has changed since. Otherwise it compiles them itself, to a temporary directory, or with `--keep-modules=DIR` to one where the next run finds them. One is only used again if the validator, the command, and the time and text of every file that it was made from are the same. `auxid validate` does that in the build directory. The validator says when it has compiled some:
 
 ```
 modules: the validator compiled 14, because those of the build were compiled without __auxid_validator__

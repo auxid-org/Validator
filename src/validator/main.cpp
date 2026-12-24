@@ -66,6 +66,9 @@ static llvm::cl::opt<std::string> g_since(
 static llvm::cl::opt<std::string> g_overlay(
     "overlay", llvm::cl::desc("A file that gives other texts for some files, as for Clang's -ivfsoverlay"),
     llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string> g_keep_modules(
+    "keep-modules", llvm::cl::desc("A directory for the modules that the validator compiles, for the next run"),
+    llvm::cl::cat(g_category));
 static llvm::cl::list<std::string> g_exclude(
     "exclude", llvm::cl::desc("Files or folders of other libraries, which are treated like system headers"),
     llvm::cl::cat(g_category));
@@ -836,7 +839,8 @@ auto main(int argc, const char **argv) -> int
   const char *sdk = std::getenv("SDKROOT");
   extra.push_back(sdk ? sdk : "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
 #endif
-  const av::Modules modules(parsed->getCompilations(), parsed->getSourcePathList(), extra, disk);
+  const av::Modules modules(parsed->getCompilations(), parsed->getSourcePathList(), extra, disk,
+                            g_overlay.empty() ? g_keep_modules.getValue() : ""); // Other texts stand there only this once.
   // One source file can be compiled into several programs, so files are told apart by what they are compiled into.
   ArgumentsAdjuster adjust = [](const CommandLineArguments &args, StringRef) { return args; };
   adjust = combineAdjusters(adjust, [&results](const CommandLineArguments &args, StringRef file) {

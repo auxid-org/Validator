@@ -26,9 +26,11 @@
 #include <clang/Serialization/ASTReader.h>
 #include <clang/Serialization/ModuleCache.h>
 #include <clang/Tooling/Tooling.h>
+#include <llvm/Support/BLAKE3.h>
 #include <llvm/Support/Compression.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/FileUtilities.h>
+#include <llvm/Support/Process.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -280,8 +282,216 @@ namespace av
     }
   } // namespace
 
+  namespace
+  {
+    // A name for a text: two different ones do not get the same.
+    auto digest(llvm::StringRef text) -> std::string
+    {
+      llvm::BLAKE3 hash;
+      hash.update(text);
+      return llvm::toHex(hash.final<16>(), true);
+    }
+
+    // The files that a compiled module was made from.
+    auto inputs_of(const std::string &path, const std::string &directory) -> std::optional<std::set<std::string>>
+    {
+      struct Listener : ASTReaderListener
+      {
+        std::set<std::string> files;
+        std::string directory;
+
+        auto needsInputFileVisitation() -> bool override
+        {
+          return true;
+        }
+
+        auto needsSystemInputFileVisitation() -> bool override
+        {
+          return true;
+        }
+
+        auto visitInputFileAsRequested(StringRef, StringRef name, bool, bool, time_t, bool) -> bool override
+        {
+          files.insert(full_path(name.str(), directory));
+          return true;
+        }
+      };
+
+      Listener listener;
+      listener.directory = directory;
+      FileManager files{FileSystemOptions()};
+      PCHContainerOperations containers;
+      const auto cache = createCrossProcessModuleCache();
+      if (ASTReader::readASTFileControlBlock(path, files, *cache, *containers.getReaderOrNull("raw"), false, listener,
+                                             false))
+        return std::nullopt;
+      return listener.files;
+    }
+
+    // Keeps compiled modules between two runs, in <directory>/<source and object>/<command>-<what it read>.pcm, with a
+    // list of what it read in <command>.txt. An old one would mean that old code is checked. So one is only used again
+    // if the validator, the command and its environment are the same, and every file has the same time and contents,
+    // also the modules that it imports. Nobody looks for a new header that would now be found first, and neither does
+    // a build.
+    class Kept
+    {
+  public:
+      explicit Kept(std::string directory) : m_directory(std::move(directory))
+      {
+        llvm::raw_string_ostream out(m_validator);
+        const std::string self = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+        out << stamp(self) << "\n";
+        for (const char *name :
+             {"CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"})
+          out << name << "=" << llvm::sys::Process::GetEnv(name).value_or("") << "\n";
+      }
+
+      struct Place
+      {
+        std::string folder; // Of all versions of this module.
+        std::string command;
+        std::vector<std::string> imported;
+      };
+
+      auto place_of(const Command &c, const CommandLineArguments &args) const -> Place
+      {
+        std::string all = m_validator + c.directory + "\n";
+        Place out;
+        for (const std::string &arg : args)
+        {
+          all += arg + "\n";
+          if (const llvm::StringRef a = arg; a.starts_with(MODULE_FILE))
+          {
+            const auto [name, path] = a.drop_front(MODULE_FILE.size()).split('=');
+            out.imported.push_back(full_path((path.empty() ? name : path).str(), c.directory));
+          }
+        }
+        out.folder = m_directory + "/" + digest(c.file + "\n" + c.object);
+        out.command = digest(all);
+        return out;
+      }
+
+      // The module that this command made before. Empty if there is none, or something has changed.
+      auto find(const Place &p) -> std::string
+      {
+        const auto text = llvm::MemoryBuffer::getFile(p.folder + "/" + p.command + ".txt");
+        if (!text)
+          return "";
+        llvm::SmallVector<llvm::StringRef> lines;
+        (*text)->getBuffer().split(lines, '\n', -1, false);
+        if (lines.size() < 2)
+          return "";
+        for (const llvm::StringRef line : llvm::drop_begin(lines))
+          if (describe(line.split(' ').second.split(' ').second.split(' ').second.str()) != line)
+            return "";
+        const std::string path = p.folder + "/" + lines[0].str();
+        return fs::exists(path) ? path : "";
+      }
+
+      // Puts a new module in its place. Empty if that is not possible, and then it stays where it is.
+      auto keep(const Place &p, const std::string &made, const std::string &directory, fs::file_time_type started)
+          -> std::string
+      {
+        auto inputs = inputs_of(made, directory);
+        if (!inputs)
+          return "";
+        inputs->insert(p.imported.begin(), p.imported.end());
+        std::string list;
+        for (const std::string &file : *inputs)
+        {
+          // What changed while it was compiled may not be what was compiled. Some systems only count seconds.
+          std::error_code failed;
+          const auto time = fs::last_write_time(file, failed);
+          const bool import = llvm::is_contained(p.imported, file);
+          const std::string line = describe(file);
+          if (failed || line.empty() || (!import && time + std::chrono::seconds(2) > started))
+            return "";
+          list += line + "\n";
+        }
+        const std::string name = p.command + "-" + digest(list) + ".pcm";
+        std::string path = p.folder + "/" + name;
+        if (llvm::sys::fs::rename(made, path) || !write(p.folder + "/" + p.command + ".txt", name + "\n" + list))
+          return "";
+        remove_old(p.folder);
+        return path;
+      }
+
+      // A new file for the compiler to write to. Next to where it will be, so that it can be moved there at once.
+      static auto start(const Place &p) -> std::string
+      {
+        llvm::SmallString<128> path;
+        if (llvm::sys::fs::create_directories(p.folder) ||
+            llvm::sys::fs::createUniqueFile(p.folder + "/new-%%%%%%%%.pcm", path))
+          return "";
+        return path.str().str();
+      }
+
+  private:
+      static auto stamp(const std::string &file) -> std::string
+      {
+        llvm::sys::fs::file_status s;
+        if (llvm::sys::fs::status(file, s))
+          return "";
+        return std::to_string(s.getSize()) + " " +
+               std::to_string(s.getLastModificationTime().time_since_epoch().count());
+      }
+
+      // "size time contents path". Empty if it cannot be read.
+      auto describe(const std::string &file) -> std::string
+      {
+        const auto [at, fresh] = m_seen.try_emplace(file);
+        if (fresh && !file.empty() && file.find('\n') == std::string::npos)
+        {
+          const std::string before = stamp(file);
+          const auto text = llvm::MemoryBuffer::getFile(file, false, false);
+          if (text && !before.empty() && before == stamp(file))
+            at->second = before + " " + digest((*text)->getBuffer()) + " " + file;
+        }
+        return at->second;
+      }
+
+      static auto write(const std::string &path, const std::string &text) -> bool
+      {
+        llvm::SmallString<128> made;
+        int file = 0;
+        if (llvm::sys::fs::createUniqueFile(path + "-%%%%%%%%", file, made))
+          return false;
+        {
+          llvm::raw_fd_ostream out(file, true);
+          out << text;
+          out.close();
+          if (out.has_error())
+          {
+            out.clear_error();
+            llvm::sys::fs::remove(made);
+            return false;
+          }
+        }
+        return !llvm::sys::fs::rename(made, path);
+      }
+
+      // The last few stay, such as those of another configuration. Another validator may just be using a young one.
+      static auto remove_old(const std::string &folder) -> void
+      {
+        std::vector<std::pair<fs::file_time_type, fs::path>> all;
+        std::error_code failed;
+        for (const auto &entry : fs::directory_iterator(folder, failed))
+          all.emplace_back(entry.last_write_time(failed), entry.path());
+        llvm::sort(all, std::greater<>());
+        for (size_t i = 6; i < all.size(); ++i)
+          if (all[i].first + std::chrono::minutes(10) < fs::file_time_type::clock::now())
+            fs::remove(all[i].second, failed);
+      }
+
+      std::string m_directory;
+      std::string m_validator;
+      std::map<std::string, std::string> m_seen;
+    };
+  } // namespace
+
   struct Modules::State
   {
+    std::optional<Kept> kept;
     std::vector<Command> commands;
     std::map<std::string, std::vector<size_t>> by_name; // Two targets can compile the same module.
     std::vector<std::string> extra;
@@ -381,14 +591,24 @@ namespace av
         return;
       for (const size_t i : needs(c))
         build(commands[i]);
-      const std::string path = directory + "/" + std::to_string(&c - commands.data()) + ".pcm";
       CommandLineArguments args = getClangStripOutputAdjuster()(c.args, c.file);
       args = getClangStripDependencyFileAdjuster()(args, c.file);
       llvm::erase(args, "-c");
       args = point(args, c);
       args.insert(args.begin() + 1, extra.begin(), extra.end());
-      args.insert(args.begin() + 1, {"--precompile", "-o", path});
       args = getInsertArgumentAdjuster("-Wno-everything", ArgumentInsertPosition::END)(args, c.file);
+      const Kept::Place place = kept ? kept->place_of(c, args) : Kept::Place();
+      if (kept)
+        c.built = kept->find(place);
+      if (!c.built.empty())
+        return;
+      std::string path = kept ? Kept::start(place) : "";
+      const bool keep = !path.empty();
+      const llvm::FileRemover remove_new(keep ? path : ""); // Nothing is there any more if it was kept.
+      if (!keep)
+        path = directory + "/" + std::to_string(&c - commands.data()) + ".pcm";
+      const auto started = fs::file_time_type::clock::now();
+      args.insert(args.begin() + 1, {"--precompile", "-o", path});
       FileSystemOptions where;
       where.WorkingDir = c.directory;
       disk->setCurrentWorkingDirectory(c.directory);
@@ -399,9 +619,16 @@ namespace av
       TextDiagnosticPrinter printer(out, how);
       ToolInvocation run(args, std::make_unique<GenerateModuleInterfaceAction>(), files.get());
       run.setDiagnosticConsumer(&printer);
-      if (run.run() && fs::exists(path))
+      if (run.run() && fs::exists(path) && fs::file_size(path) > 0)
       {
-        c.built = path;
+        c.built = keep ? kept->keep(place, path, c.directory, started) : path;
+        if (c.built.empty())
+        {
+          // It could not be kept, but it is right for this run.
+          c.built = directory + "/" + std::to_string(&c - commands.data()) + ".pcm";
+          if (std::error_code failed; !fs::copy_file(path, c.built, failed))
+            c.built.clear();
+        }
         ++built;
       }
       else
@@ -420,7 +647,8 @@ namespace av
   };
 
   Modules::Modules(const CompilationDatabase &all, const std::vector<std::string> &files,
-                   std::vector<std::string> extra, llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> disk)
+                   std::vector<std::string> extra, llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> disk,
+                   const std::string &keep_in)
       : m_state(std::make_unique<State>())
   {
     State &s = *m_state;
@@ -484,6 +712,8 @@ namespace av
     if (llvm::sys::fs::createUniqueDirectory("auxid-modules", made))
       return;
     s.directory = made.str().str();
+    if (!keep_in.empty())
+      s.kept.emplace(full_path(keep_in, fs::current_path().string()));
     const auto before = s.disk->getCurrentWorkingDirectory();
     for (const size_t i : needed)
       s.build(s.commands[i]);

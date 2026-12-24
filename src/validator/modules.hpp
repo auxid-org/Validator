@@ -21,13 +21,15 @@ namespace av
 {
   // The modules of a project. The build's own are used if the validator can read them all, and they are up to date and
   // kept their annotations. Otherwise the validator compiles them to a temporary directory, which goes away with this
-  // object.
+  // object, or to one where the next run finds them.
   class Modules
   {
 public:
-    // `extra` are the flags that the validator adds to every command.
+    // `extra` are the flags that the validator adds to every command. `keep_in` is empty, or a directory for the
+    // modules that the validator compiles.
     Modules(const clang::tooling::CompilationDatabase &commands, const std::vector<std::string> &files,
-            std::vector<std::string> extra, llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> disk);
+            std::vector<std::string> extra, llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> disk,
+            const std::string &keep_in);
     ~Modules();
     Modules(const Modules &) = delete;
     auto operator=(const Modules &) -> Modules & = delete;

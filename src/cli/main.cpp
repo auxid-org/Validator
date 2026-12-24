@@ -123,7 +123,7 @@ namespace
     if (chosen.empty())
       return fail("the project has no C++ files to check");
 
-    Args args = {command, "-p=" + p.build};
+    Args args = {command, "-p=" + p.build, "--keep-modules=" + p.build + "/auxid-modules"};
     const auto pass = [&](const std::string &name, const std::string &value) {
       const std::string option = "--" + name + "=";
       if (!value.empty() && std::none_of(options.begin(), options.end(),
