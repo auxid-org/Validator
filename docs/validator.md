@@ -66,7 +66,9 @@ A proof file can run code while Lean compiles it, so treat one from someone you 
 - **Virtual functions.** An override must have the same lifetimes as the function it replaces, and must be Strict or Trusted if that one is. A class cannot be used through a base class with virtual functions if it has a lifetime that the base does not have, because that one would be forgotten.
 - **Raw pointers** can be held, compared and passed on, and are tracked like references. Following one is an error, and so is giving a non-const one to Trusted code outside a trusted block.
 - **Your own ranges** work in a range-based `for`. If `begin()` returns a pointer or a library iterator, `end()` must be a single trusted statement, because nothing else says that both belong together.
-- **Arrays** need a constant index or a range-based `for`, because nothing checks an index when the program runs.
+- **Arrays** need a constant index or a range-based `for`, unless the compiler [checks the index](#arithmetic).
+- **A list** such as `{1, 2, 3}` can be used in a range-based `for`, and so can a parameter of type `std::initializer_list`. A reference to one of its elements ends with the loop or the function, but a copy may be kept.
+- **A reference to a member**, as in `auto &v = m_items;`, borrows the object. Calling a function that changes the object ends it, as in Rust, even if that function does not touch the member.
 
 ## Empty values and bounds
 

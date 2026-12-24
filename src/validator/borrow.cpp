@@ -7380,25 +7380,32 @@ namespace av
                                                   "span",   "array",        "deque"};
       const auto *begin = dyn_cast_or_null<DeclStmt>(s->getBeginStmt());
       const bool array = m_ctx.getAsConstantArrayType(type) != nullptr;
+      // A list is either written here, and lives as long as the loop, or a parameter. The caller keeps the elements of
+      // a parameter for a moment only, and nothing tells it that the result may borrow them, so they end with the
+      // function.
+      const bool list = std_name(r) == "initializer_list";
+      const auto *named = dyn_cast<DeclRefExpr>(over->IgnoreParenImpCasts());
+      const bool written = list && isa<CXXStdInitializerListExpr>(over->IgnoreParenImpCasts()->IgnoreImplicit());
+      const bool given = list && named && isa<ParmVarDecl>(named->getDecl());
       if (r && begin && m_unit.profile_of(r) != Profile::System && check_type(type, loc))
       {
         visit_own_range(s);
         close_scope(s->getEndLoc());
         return;
       }
-      if (!begin || (!array && (!r || (!known.count(std_name(r)) && !is_table(r)))))
+      if (!begin || (!array && (!r || (!known.count(std_name(r)) && !is_table(r) && !written && !given))))
       {
         unsupported(s, "a range-based for over this type");
         m_state.reachable = false;
         close_scope(s->getEndLoc());
         return;
       }
-      if (check_type(type, loc))
+      if (list ? check_type(elements_of(r)[0], loc, false) : check_type(type, loc))
       {
         // A container is borrowed until the loop ends, mutably if the loop variable can change it. A view is
         // copied, as its iterators are.
         const bool wide = is_mutable_span(type);
-        const bool view = !array && is_view(r) && !wide;
+        const bool view = !array && !list && is_view(r) && !wide;
         const bool mut = mutable_target(s->getLoopVariable()->getType());
         const auto from = m_temporaries.size();
         Result range = eval(over);
@@ -8505,7 +8512,7 @@ namespace av
           else if (isa<RecordDecl>(x) && !m_lambda)
             continue; // Checked like any other class.
           else if (!isa<TypedefNameDecl, EnumDecl, StaticAssertDecl, UsingDecl, UsingDirectiveDecl, UsingShadowDecl,
-                        EmptyDecl>(x))
+                        UsingEnumDecl, EmptyDecl>(x))
             m_unit.error(x->getLocation(), "unsupported", "this declaration is not supported inside a function yet");
         return;
       }

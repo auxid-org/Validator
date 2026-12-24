@@ -90,10 +90,10 @@ namespace rules
     }
   }
 
-  auto range_over_array() -> int
+  auto range_over_list() -> int
   {
     int sum = 0;
-    for (const int x : {1, 2, 3}) // expect: unsupported
+    for (const int x : {1, 2, 3})
       sum += x;
     return sum;
   }
