@@ -41,7 +41,9 @@ auxid validate --agent --since=HEAD
 auxid test --agent
 ```
 
-At the end, look for what the cases do not cover. Write a second program, such as `tests/reference.py`, from the task alone: as simple as possible, by the definitions in the task, however slow, and not with the idea of the first one. If you can start another agent, let it write that from the text of the task. Then:
+At the end, look for what the cases do not cover, with a second program such as `tests/reference.py`: as simple as possible, by the definitions in the task, however slow.
+
+If you can start another agent, let it write that one. Give it the whole text of the task, word for word, and nothing about your program or how you understand the task. If you write both, both have the same misunderstandings, and comparing them finds none. If you cannot, write it from the text again, without the idea of the first one. Then:
 
 ```bash
 auxid fuzz --agent --against="python3 tests/reference.py"
