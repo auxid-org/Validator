@@ -43,6 +43,8 @@ What they make passes as Strict already. In a project with modules, each file is
 - `auto name(int x) -> int`, with the return type at the end. No exceptions, no RTTI, no `new` or `delete`, no `<iostream>`. Log with `auxid::get_thread_logger()`. Print with `io::print`, read with `io::read_line`, and get the command line from `env::arguments()`.
 - A member that starts with `m_` is private.
 - Own things by value, in a container or in a smart pointer. Check a smart pointer right before you use it: `if (p)`. Strict code may not follow a raw pointer at all, so ask a `HashMap` or `SlotMap` with `get(key)`, not `find(key)`: `if (const auto name = names.get(id)) use(name->get());`. `get_mut(key)` is for changing the value.
+- To keep something to call, such as an event handler, use `Function<auto(StringView)->bool>`, not `std::function`. To own any class derived from `Shape`, use `DynBox<Shape>`.
+- An overflow ends the program. For numbers from outside, use `AU_TRY(checked_mul(count, 16))`, `checked_add`, `checked_cast<u32>(x)` and the like. They return an error.
 - A function that takes text takes a `StringView`. A `String` turns into one by itself.
 - Where running out of memory must not end the program, use `try_reserve`, `try_push_back`, `try_append` and `try_insert`. They return an error.
 - If a class or a result keeps a reference or a view, say what it comes from: `AU_LIFETIME(a)` on the class, `AU_IN(a)` on the member, parameter or result.

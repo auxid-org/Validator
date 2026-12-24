@@ -425,6 +425,9 @@ private:
 
   // ---- Callers
 
+  // Whether parameter `i` is marked AU_CALLED_LATER.
+  auto is_called_later(const clang::FunctionDecl *f, unsigned i) -> bool;
+
   // What the caller of an AU_NEEDS_TRUSTED function promises.
   auto caller_promise(const clang::FunctionDecl *f) -> std::optional<std::string>;
   // Reports a use of `f` in Strict code, if only trusted code may use it, or a constructor that it passes things to.

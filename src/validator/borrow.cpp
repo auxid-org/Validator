@@ -2633,6 +2633,7 @@ namespace av
       auto run_lambda(const LambdaExpr *e) -> void;
       auto check_skipped() -> void;
       auto facts(const CXXMethodDecl *op) -> const LambdaFacts &;
+      auto check_later(const FunctionDecl *f, ArrayRef<const Expr *> args, SourceLocation loc) -> void;
       auto keeps(QualType t) -> bool;
       auto use_lambda_type(QualType t) -> void;
       auto note_lambdas(QualType t, const Ids &ids) -> void;
@@ -3127,6 +3128,9 @@ namespace av
             continue;
           }
           const QualType arg = args[i].getAsType();
+          // The signature of a callback. It only names types. Members that hold one are checked on their own.
+          if (p != Profile::System && arg->isFunctionProtoType())
+            continue;
           if (i == 0 && is_table(r) && !known_order(arg, StringRef(std_name(r)).starts_with("unordered")))
             return bad("unknown-library", "'" + r->getQualifiedNameAsString() +
                                               "' would compare or hash its keys by functions that nobody checked. They "
@@ -4209,6 +4213,7 @@ namespace av
         for (const ParmVarDecl *p : c->parameters())
           types.push_back(p->getType());
         check_threads(m_unit, c, args, loc);
+        check_later(c, args, loc);
       }
       if (types.size() < args.size())
       {
@@ -4311,6 +4316,29 @@ namespace av
         return spec && spec->getTemplateArgs().size() > 1 &&
                std_name(record_of(spec->getTemplateArgs()[1].getAsType())) != "default_delete";
       };
+      // Whether the deleter of `now` is made from that of `x` by a trusted constructor. It then says that it knows how
+      // to destroy what `x` had.
+      const auto takes_over = [&](QualType now, QualType x) {
+        const auto deleter = [](QualType y) -> const CXXRecordDecl * {
+          const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(record_of(y));
+          return spec && spec->getTemplateArgs().size() > 1 ? record_of(spec->getTemplateArgs()[1].getAsType())
+                                                            : nullptr;
+        };
+        const CXXRecordDecl *into = deleter(now);
+        const CXXRecordDecl *had = deleter(x);
+        if (!into || !had || into == had || !into->hasDefinition() || in_std(into))
+          return false;
+        const auto fits = [&](const FunctionDecl *f) {
+          return isa<CXXConstructorDecl>(f) && f->getNumParams() == 1 &&
+                 record_of(f->getParamDecl(0)->getType().getNonReferenceType()) == had && trusted_reason(f);
+        };
+        return llvm::any_of(into->decls(), [&](const Decl *d) {
+          if (const auto *f = dyn_cast<FunctionDecl>(d))
+            return fits(f);
+          const auto *made = dyn_cast<FunctionTemplateDecl>(d);
+          return made && llvm::any_of(made->specializations(), fits);
+        });
+      };
       each_held(to, [&](QualType x) {
         const std::string n = std_name(record_of(x));
         has_string |= n == "basic_string" || n == "basic_string_view" || n == "filesystem::path";
@@ -4331,6 +4359,8 @@ namespace av
           if (!is_smart(x))
             return;
           const QualType had = elements_of(record_of(x))[0].getUnqualifiedType();
+          if (!owners.empty() && llvm::all_of(owners, [&](QualType now) { return takes_over(now, x); }))
+            return;
           for (const QualType now : owners)
             if (now != x.getUnqualifiedType() && (own_deleter(now) || own_deleter(x)))
               return m_unit.error(a->getExprLoc(), "banned", "this would be deleted by another deleter");
@@ -5990,6 +6020,7 @@ namespace av
       }
 
       check_threads(m_unit, f, args, loc);
+      check_later(f, args, loc);
 
       std::vector<QualType> types;
       for (const ParmVarDecl *p : f->parameters())
@@ -6408,6 +6439,54 @@ namespace av
       return may;
     }
 
+    // What a parameter marked AU_CALLED_LATER gets. Whoever calls it only sees the types of its parameters and result.
+    // So those have to say everything, as with a function pointer.
+    auto Checker::check_later(const FunctionDecl *f, ArrayRef<const Expr *> args, SourceLocation loc) -> void
+    {
+      for (unsigned i = 0; i < f->getNumParams(); ++i)
+      {
+        if (!is_called_later(f, i))
+          continue;
+        QualType t = f->getParamDecl(i)->getType().getNonReferenceType();
+        if (t->isFunctionType())
+          t = m_ctx.getPointerType(t);
+        const auto refuse = [&](const std::string &why) {
+          m_unit.error(i < args.size() ? args[i]->getExprLoc() : loc, "annotation-mismatch",
+                       "this is called later, by code that does not see it, and " + why,
+                       {m_unit.note(f->getLocation(), "it is declared here")});
+        };
+        const CXXRecordDecl *r = record_of(t);
+        const FunctionProtoType *type =
+            is_function_pointer(t) ? t->getPointeeType()->getAs<FunctionProtoType>() : nullptr;
+        const CXXMethodDecl *op = nullptr;
+        if (r && r->isLambda() && !r->isGenericLambda())
+        {
+          op = r->getLambdaCallOperator();
+          type = op->getType()->getAs<FunctionProtoType>();
+        }
+        if (!type || type->isVariadic())
+        {
+          refuse("only a function, or a lambda whose parameters have types, can be checked for that");
+          continue;
+        }
+        const Signature plain = signature_of(type);
+        if (!type->getReturnType()->isVoidType() && (!plain.result.outer.empty() || !plain.result.slots.empty()))
+        {
+          refuse("its result is a borrow, or holds one. Return a value that owns what it needs");
+          continue;
+        }
+        if (!op)
+          continue;
+        const Signature own = signature_of(pattern_of(op), op);
+        Signature shown = plain;
+        shown.result = own.result;
+        if (own.text() != shown.text())
+          refuse("it needs more of what it gets than the types of its parameters say");
+        else if (keeps(t))
+          refuse("it may keep a borrow of what it gets. Keep a copy instead");
+      }
+    }
+
     // A lambda that nobody evaluates here, such as a global or one made from its type. Its body still counts.
     auto Checker::use_lambda_type(QualType t) -> void
     {
@@ -6551,6 +6630,7 @@ namespace av
         return out;
       }
       check_threads(m_unit, f, args, loc);
+      check_later(f, args, loc);
       std::vector<const Expr *> all = {object};
       all.insert(all.end(), args.begin(), args.end());
       std::vector<Result> values(all.size());

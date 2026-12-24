@@ -302,6 +302,50 @@ namespace deleters
   {
     return p;
   }
+
+  // A deleter that is made from another one. A trusted constructor says that it destroys the same objects.
+  struct TakesOver
+  {
+    TakesOver() = default;
+
+    AU_TRUSTED("both use delete") TakesOver(const Free &)
+    {
+    }
+
+    auto operator()(int *p) const -> void
+    {
+      // SAFETY: as above.
+      AU_UNSAFE delete p;
+    }
+  };
+
+  struct SaysNothing
+  {
+    SaysNothing() = default;
+
+    SaysNothing(const Free &)
+    {
+    }
+
+    auto operator()(int *p) const -> void
+    {
+      // SAFETY: as above.
+      AU_UNSAFE delete p;
+    }
+  };
+
+  auto converts() -> int
+  {
+    std::unique_ptr<int, TakesOver> p = make(1);
+    p = make(2);
+    return p ? *p : 0;
+  }
+
+  auto unsaid() -> void
+  {
+    std::unique_ptr<int, SaysNothing> p = make(1); // expect: banned
+    p = make(2);                                   // expect: banned
+  }
 } // namespace deleters
 
 namespace packs

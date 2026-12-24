@@ -192,7 +192,7 @@ namespace av
     {
       static const Regex code(
           "AU_(TRUSTED|UNSAFE|SEND|SYNC|IN|LIFETIME|PROFILE|REQUIRES|ENSURES|INVARIANT|ASSERT|PROVEN|"
-          "NEEDS_TRUSTED|NEEDS_SEND|NEEDS_SYNC|NULL_TERMINATED)([^A-Za-z0-9_]|$)");
+          "NEEDS_TRUSTED|NEEDS_SEND|NEEDS_SYNC|CALLED_LATER|NULL_TERMINATED)([^A-Za-z0-9_]|$)");
       static const Regex build(
           "(-fsanitize[a-z-]*=[a-z0-9,-]*|_HARDENING[A-Z_]*|_GLIBCXX_ASSERTIONS|auxid-validator|auxid validate|"
           "--compliance=[a-z]+|--sanitize)");

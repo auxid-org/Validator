@@ -569,6 +569,17 @@ namespace av
     }
   }
 
+  auto is_called_later(const FunctionDecl *f, unsigned i) -> bool
+  {
+    const FunctionDecl *written = pattern_of(f);
+    if (const auto w = written_index(written, f, i))
+      return has_param_mark(written, *w, "au::called_later");
+    for (unsigned k = 0; k < written->getNumParams(); ++k)
+      if (written->getParamDecl(k)->isParameterPack() && has_param_mark(written, k, "au::called_later"))
+        return true;
+    return false;
+  }
+
   auto terminated_text(const FunctionDecl *f) -> std::string
   {
     std::string out;
@@ -576,6 +587,9 @@ namespace av
     for (unsigned i = 0; i < f->getNumParams(); ++i)
       if (const auto w = written_index(written, f, i); w && wants_text(written, *w))
         out += "text " + std::to_string(i) + ";";
+    for (unsigned i = 0; i < f->getNumParams(); ++i)
+      if (is_called_later(f, i))
+        out += "later " + std::to_string(i) + ";";
     return returns_terminated(f) ? out + "text result;" : out;
   }
 
@@ -590,7 +604,7 @@ namespace av
       else if (returns_terminated(base) && !returns_terminated(f))
         text = "the function that this overrides promises an AU_NULL_TERMINATED result, so this must, too";
       for (unsigned i = 0; text.empty() && i < f->getNumParams(); ++i)
-        for (const StringRef mark : {"au::null_terminated", "au::needs_send", "au::needs_sync"})
+        for (const StringRef mark : {"au::null_terminated", "au::needs_send", "au::needs_sync", "au::called_later"})
           if (has_param_mark(f, i, mark) && !has_param_mark(base, i, mark))
             text = "this needs more from '" + f->getParamDecl(i)->getNameAsString() +
                    "' than the function that it overrides, which is all that callers see. Write the same mark there";
