@@ -8,6 +8,7 @@
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 #include "agent.hpp"
+#include "hints.hpp"
 #include "link.hpp"
 #include "rules.hpp"
 #include "sanitize.hpp"
@@ -91,6 +92,10 @@ static llvm::cl::opt<unsigned> g_inputs(
     llvm::cl::desc("Try each function that has AU_REQUIRES or AU_ENSURES with this many generated inputs, "
                    "without running it. The default is 200 with --sanitize, and otherwise 0"),
     llvm::cl::cat(g_category));
+static llvm::cl::opt<bool> g_hints("hints",
+                                   llvm::cl::desc("Also let Clang look for likely bugs, in files of every profile. "
+                                                  "They are warnings, and need no lifetimes in the code"),
+                                   llvm::cl::cat(g_category));
 static llvm::cl::opt<unsigned> g_failures(
     "failures",
     llvm::cl::desc("Like --sanitize, and then run the tests up to this many times more. Each time, one call "
@@ -778,7 +783,7 @@ auto main(int argc, const char **argv) -> int
   }
   ClangTool tool(parsed->getCompilations(), parsed->getSourcePathList(), std::make_shared<PCHContainerOperations>(),
                  disk);
-  std::vector<std::string> extra = {"-D__auxid_validator__", "-Wno-everything", "-resource-dir", AUXID_RESOURCE_DIR};
+  std::vector<std::string> extra = {"-D__auxid_validator__", "-resource-dir", AUXID_RESOURCE_DIR};
 #if defined(__APPLE__)
   extra.push_back("-isysroot");
   const char *sdk = std::getenv("SDKROOT");
@@ -802,7 +807,16 @@ auto main(int argc, const char **argv) -> int
     const auto here = disk->getCurrentWorkingDirectory(); // Clang goes to the directory of the command first.
     return complete_paths(args, file, here ? *here : "", start);
   });
+  std::vector<av::HintCommand> hint_commands;
+  if (g_hints)
+    tool.appendArgumentsAdjuster([&, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
+      const auto here = disk->getCurrentWorkingDirectory();
+      hint_commands.push_back({file.str(), here ? *here : start.string(), args});
+      return args;
+    });
   tool.appendArgumentsAdjuster(getInsertArgumentAdjuster(extra, ArgumentInsertPosition::BEGIN));
+  // After the project's own flags, because -Wall -Werror would make an error of any warning.
+  tool.appendArgumentsAdjuster(getInsertArgumentAdjuster("-Wno-everything", ArgumentInsertPosition::END));
 
   if (g_failures != 0 && g_sanitize == "off")
     g_sanitize = "";
@@ -838,6 +852,12 @@ auto main(int argc, const char **argv) -> int
         }
     compared = av::compare_files(results, options, dir, sources);
   }
+  av::HintResult hinted{true, ""};
+  if (status == 0 && g_hints)
+  {
+    const char *own = std::getenv("CXX");
+    hinted = av::find_hints(results, hint_commands, own && *own ? own : AUXID_CLANG);
+  }
   av::summarize(results, options);
   const std::string not_compared = g_since.getNumOccurrences() == 0 ? "" : av::find_silenced(results, g_since);
   std::stable_sort(results.diagnostics.begin(), results.diagnostics.end(), [](const auto &a, const auto &b) {
@@ -847,7 +867,7 @@ auto main(int argc, const char **argv) -> int
     return s.second.profile == av::Profile::Standard || s.second.profile == av::Profile::Legacy;
   });
   // An agent reads the verdict first, so everything that can still fail has to come before it.
-  const bool complete = status == 0 && sanitized.ran && not_compared.empty();
+  const bool complete = status == 0 && sanitized.ran && hinted.ran && not_compared.empty();
   bool ok = complete && results.errors() == 0;
   const auto lean = [&]() -> void {
     if (ok && options.emit_lean)
@@ -876,11 +896,13 @@ auto main(int argc, const char **argv) -> int
       agent.incomplete = "some files could not be parsed, so nothing is known about them. Clang printed why";
     else if (!sanitized.ran)
       agent.incomplete = "the sanitizers did not run, so nothing is known about what happens when the code does";
+    else if (!hinted.ran)
+      agent.incomplete = "Clang could not look for likely bugs, and printed why";
     else if (!not_compared.empty())
       agent.incomplete = "the changes could not be read: " + not_compared;
     if (!believed.empty())
       agent.summaries.push_back(believed);
-    for (const std::string &s : {compared, av::tried_summary(results), sanitized.summary})
+    for (const std::string &s : {compared, av::tried_summary(results), sanitized.summary, hinted.summary})
       if (!s.empty())
         agent.summaries.push_back(s);
     av::print_agent(results, agent);
@@ -899,6 +921,9 @@ auto main(int argc, const char **argv) -> int
     llvm::errs() << "the sanitizers did not run, so nothing is known about what happens when the code does\n";
     return 2;
   }
+
+  if (!hinted.ran)
+    return 2;
 
   if (!not_compared.empty())
   {
@@ -921,6 +946,8 @@ auto main(int argc, const char **argv) -> int
       llvm::outs() << tried << "\n";
     if (!sanitized.summary.empty())
       llvm::outs() << sanitized.summary << "\n";
+    if (!hinted.summary.empty())
+      llvm::outs() << hinted.summary << "\n";
     if (skipped != 0)
       llvm::outs() << skipped << (skipped == 1 ? " file was" : " files were") << " not borrow checked\n";
   }

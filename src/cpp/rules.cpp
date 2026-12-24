@@ -60,6 +60,10 @@ namespace av
         {"lifetime-mismatch", "What is returned or stored has to live as long as its AU_IN says.",
          "If the AU_IN is right, borrow from the parameter that it names, or return a value. Only change the AU_IN if "
          "it is wrong, and then on every declaration."},
+        {"likely-bug",
+         "Clang found this with --hints, in code that may have no lifetimes yet. It can be wrong, so it is a warning.",
+         "Read the notes, and fix it if they are right. If not, [[clang::suppress]] on the statement silences names "
+         "with a dot, such as core.DivideZero."},
         {"link-mismatch", "Something is declared differently in two files of one program, which is undefined.",
          "Keep one declaration in a header, and include it in both files."},
         {"maybe-empty", "An empty unique_ptr, optional or function pointer must not be used.",

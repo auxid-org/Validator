@@ -27,6 +27,7 @@ set(suites
     sanitize
     compliance
     inputs
+    hints
     arithmetic
     link
 )

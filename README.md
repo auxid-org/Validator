@@ -447,6 +447,20 @@ A file that was not checked must never look as if it had passed. Two warnings ma
 
 `--compliance=error` turns both into errors, for CI. `--compliance=off` leaves out `not-compliant`, but still says what was not checked.
 
+### Likely bugs
+
+Most mistakes in such code can be found without lifetimes, only not all of them. `--hints` also lets Clang look, with its static analyzer and its lifetime warnings:
+
+```
+cache.cpp:12:52: warning: local variable 'v' is later invalidated (Clang: -Wlifetime-safety-invalidation) [likely-bug]
+```
+
+- **It finds** uses of a moved or freed value, of a variable without a value, of a null pointer, and of a reference into a container that has changed since, and more.
+- **It looks at every file you give to auvld**, whatever its profile. Trusted code is where this helps most, because nothing else checks it.
+- **They are warnings, because Clang can be wrong.** auvld's own code, about 16,000 lines, gets three, and Auxid gets one. All four are false alarms. auvld leaves out leaks, and the kinds of report that were nearly always wrong. `[[clang::suppress]]` on a statement silences what the analyzer says there.
+- **No hint does not mean that the code is right.** Only Strict can say more.
+- **It takes several times longer** than the check alone, and needs Clang. It uses the one that built auvld, or `CXX` if that is set.
+
 ## Output for AI agents
 
 `--agent` prints what an AI agent needs to fix the code, in as few words as possible:
@@ -553,7 +567,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 
 **Strict, not supported yet, and reported as an error:** explicit iterators, base classes that hold borrows, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, moving an element out of a container, structured bindings, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
 
-**Not checked at all yet:** Standard and Legacy files. The tool says so for each one. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
+**Not checked:** Standard and Legacy files. The tool says so for each one, and `--hints` finds [likely bugs](#likely-bugs) in them. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
 
 **Known holes:** clean Strict code can still have undefined behavior. No single program that shows it is known at the moment, but there have been many, and [tests/holes](tests/holes) is where the next one goes. Files are only compared if they are given to the same run. See [Several files](#several-files).
 
@@ -576,6 +590,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 | `attacks` | Programs written to get past the checker are all still refused, for the same reasons |
 | `hardening` | A standard library built without its own checks is an error, for every function that relies on them. With the checks, each such call on an empty object stops the program |
 | `inputs` | Functions that are wrong for some input are found without running them, and right ones are not reported |
+| `hints` | `--hints` finds likely bugs in code without lifetimes, and does not report code that is right |
 | `compliance` | Code that is not compliant, or was not checked, is always reported |
 | `arithmetic` | Undefined arithmetic is an error without the flags, and stops the program with them |
 | `link` | Files of one program that disagree are refused, and files that agree are not |

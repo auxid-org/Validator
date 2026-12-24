@@ -17,6 +17,7 @@ add_executable(auvld
     cpp/compliance.cpp
     cpp/exits.cpp
     cpp/failures.cpp
+    cpp/hints.cpp
     cpp/inputs.cpp
     cpp/lean.cpp
     cpp/link.cpp
