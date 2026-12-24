@@ -54,7 +54,9 @@ def place(frame):
     code = code_of(frame)
     entry = code.GetLineEntry() if code else frame.GetLineEntry()
     path = os.path.realpath(entry.GetFileSpec().fullpath or "")
-    return (os.path.relpath(path, ROOT), entry.GetLine()) if entry.GetLine() and path.startswith(ROOT + os.sep) else None
+    # The debug info of the system's C library has paths such as ./nptl/futex.c, which are not below this directory.
+    ours = entry.GetLine() and path.startswith(ROOT + os.sep) and os.path.exists(path)
+    return (os.path.relpath(path, ROOT), entry.GetLine()) if ours else None
 
 
 def own(thread):

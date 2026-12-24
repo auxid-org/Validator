@@ -74,7 +74,7 @@ elif WINDOWS:
     expect("defined in the file", "#define _MSVC_STL_HARDENING 1\n" + one, [], True)
 else:
     OFF = []
-    expect("defined in the file, too late", one + "#define _GLIBCXX_ASSERTIONS 1\n", [], True)
+    expect("defined in the file, too late", one + "#define _GLIBCXX_ASSERTIONS 1\n", OFF, True)
 for source in ALL:
     call = source.splitlines()[-2].strip()
     head = source.splitlines()[-4]
