@@ -141,6 +141,11 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("_exit", "_exit" in run(d, "profile", "--", "leave", code=2))
     run(d, "profile", "--seconds=x", code=2)
     expect("not for others", "no option" in run(d, "run", "--memory", code=2))
+    # A library only has its tests.
+    lists = d / "CMakeLists.txt"
+    lists.write_text(lists.read_text().replace("(Slow src", "(TestSuite src").replace("(Slow other", "(TestSuite other"))
+    expect("the tests of a library", "main.cpp" in run(d, "profile"))
+    lists.write_text(FILES["CMakeLists.txt"])
     # The other commands have their own build.
     expect("run", "\n" in run(d, "run", "--release", code=3) and (d / "out/build/auxid/Release/Slow").exists())
 

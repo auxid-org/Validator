@@ -857,6 +857,9 @@ namespace cli
         for (const Program &x : all)
           if (x.name != "TestSuite")
             fits.push_back(x);
+      // The tests of a library are slow for the same reasons as what uses it.
+      if (command == "profile" && w.names.empty() && all.size() == 1)
+        fits = all;
       if (fits.size() != 1)
       {
         if (all.empty())
