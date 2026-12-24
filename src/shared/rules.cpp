@@ -136,6 +136,8 @@ namespace av
          "condition if it is wrong."},
         {"sanitizer", "A sanitizer found wrong memory use, undefined behavior or a data race while the tests ran.",
          "It is a real mistake, most often in trusted code. Fix the first place that the report names."},
+        {"signed-digits", "parse_int() reads \"-0\" as 0, which is not below 0.",
+         "If the text may only have digits, use parse_digits(). If -0 is fine, leave it as it is."},
         {"silenced", "This change makes the validator check less than before.",
          "Undo it and fix the code. If it is needed, tell the people who review this why."},
         {"spec", "AU_REQUIRES and AU_ENSURES go first in a function, and a condition may not change anything.",

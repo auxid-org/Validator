@@ -663,4 +663,4 @@ auto member(const Point &p) -> int
 | `unknown-library` | R32 |
 | `unsequenced` | R25 |
 
-The other reports are not about these rules: `lean-setup`, `lean-stale`, `not-translatable`, `spec` and `unproven` are about proofs, `runtime` and `sanitizer` come from running the program, `not-compliant` and `switch-default` are other parts of the Rigid C++ contract, and `likely-bug`, `missing-mark` (A1), `move-const`, `recursion` and `silenced` are advice.
+The other reports are not about these rules: `lean-setup`, `lean-stale`, `not-translatable`, `spec` and `unproven` are about proofs, `runtime` and `sanitizer` come from running the program, `not-compliant` and `switch-default` are other parts of the Rigid C++ contract, and `likely-bug`, `missing-mark` (A1), `move-const`, `recursion`, `signed-digits` and `silenced` are advice.

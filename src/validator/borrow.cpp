@@ -9624,6 +9624,7 @@ namespace av
     }
     unit.function.clear();
     check_depth(unit, finder.functions);
+    check_digits(unit, finder.functions);
     unit.report_arithmetic();
     if (unit.unhardened.isValid())
       unit.error(unit.unhardened, "unhardened",
