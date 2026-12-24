@@ -18,6 +18,7 @@ set(suites
     migrate/fix
     migrate/remove
     validator/rules
+    validator/rulebook
     validator/proofs
     validator/compare
     validator/normal

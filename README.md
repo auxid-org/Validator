@@ -36,6 +36,8 @@ Each tool is also a program of its own, for projects that do not want `auxid`:
 | `auxid-validator` | Checks and proves code | [docs/validator.md](docs/validator.md) |
 | `auxid-migrate` | Moves a project to Strict, and out again | [docs/migrate.md](docs/migrate.md) |
 
+[docs/rules.md](docs/rules.md) says what Strict code may do, and what that is meant to guarantee.
+
 ## Settings of a project
 
 Options such as `--agent` and `--sanitize` work here too, and beat the settings of the project. Those are in `auxid.toml` at its top, and all of them can be left out:
