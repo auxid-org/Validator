@@ -611,8 +611,10 @@ namespace av
              llvm::any_of(r->bases(), [](const CXXBaseSpecifier &b) { return holds_promise(b.getType()); });
     }
 
-    // True for make_unique and make_shared, which never give something empty.
-    auto makes_full(const Expr *e) -> bool
+    auto gives_full(const FunctionDecl *f, int depth) -> bool;
+
+    // True for make_unique, make_shared and functions like them, which never give something empty.
+    auto makes_full(const Expr *e, int depth = 0) -> bool
     {
       for (;;)
       {
@@ -624,8 +626,86 @@ namespace av
       }
       const auto *c = dyn_cast<CallExpr>(e);
       const FunctionDecl *f = c ? c->getDirectCallee() : nullptr;
-      return f && in_std(f) && f->getDeclName().isIdentifier() &&
-             (f->getName() == "make_unique" || f->getName() == "make_shared");
+      if (!f || !in_std(f))
+        return f && gives_full(f, depth + 1);
+      return f->getDeclName().isIdentifier() && (f->getName() == "make_unique" || f->getName() == "make_shared");
+    }
+
+    // Whether this says `result != nullptr`, maybe among other things.
+    auto says_full(const Expr *e, const ParmVarDecl *result) -> bool
+    {
+      e = e->IgnoreParenCasts();
+      const Expr *a = nullptr;
+      const Expr *b = nullptr;
+      if (const auto *o = dyn_cast<BinaryOperator>(e))
+      {
+        if (o->getOpcode() == BO_LAnd)
+          return says_full(o->getLHS(), result) || says_full(o->getRHS(), result);
+        if (o->getOpcode() != BO_NE)
+          return false;
+        a = o->getLHS();
+        b = o->getRHS();
+      }
+      else if (const auto *c = dyn_cast<CXXOperatorCallExpr>(e);
+               c && c->getOperator() == OO_ExclaimEqual && c->getNumArgs() == 2)
+      {
+        a = c->getArg(0);
+        b = c->getArg(1);
+      }
+      if (!a)
+        return false;
+      const auto names = [&](const Expr *x) {
+        const auto *d = dyn_cast<DeclRefExpr>(x->IgnoreParenImpCasts());
+        return d && d->getDecl() == result;
+      };
+      return (names(a) && is_null(b)) || (names(b) && is_null(a));
+    }
+
+    // Whether what a function returns is never empty: every `return` gives something that is not. Trusted code is
+    // believed about that if the function has an AU_ENSURES(r, r != nullptr).
+    auto gives_full(const FunctionDecl *f, int depth) -> bool
+    {
+      constexpr int DEEPEST = 8;
+      const FunctionDecl *def = nullptr;
+      const auto *method = dyn_cast<CXXMethodDecl>(f);
+      if (method && method->isVirtual()) // What overrides it may do something else.
+        return false;
+      if (depth > DEEPEST || f->getReturnType()->isReferenceType() || !may_be_empty(f->getReturnType()) ||
+          !f->isDefined(def))
+        return false;
+      const auto *body = dyn_cast_or_null<CompoundStmt>(def->getBody());
+      if (!body)
+        return false;
+      const bool promised = llvm::any_of(body->body(), [](const Stmt *s) {
+        if (spec_kind(s) != Spec::Ensures)
+          return false;
+        const auto *call = cast<CallExpr>(cast<Expr>(s)->IgnoreImplicit());
+        const auto *lambda = dyn_cast<LambdaExpr>(call->getArg(0)->IgnoreImplicit());
+        const auto *says = lambda ? dyn_cast_or_null<CompoundStmt>(lambda->getCallOperator()->getBody()) : nullptr;
+        const auto *ret = says && says->size() == 1 ? dyn_cast<ReturnStmt>(says->body_front()) : nullptr;
+        return ret && ret->getRetValue() && lambda->getCallOperator()->getNumParams() == 1 &&
+               says_full(ret->getRetValue(), lambda->getCallOperator()->getParamDecl(0));
+      });
+      const SourceManager &sources = def->getASTContext().getSourceManager();
+      if (trusted_reason(def))
+        return promised;
+      int returns = 0;
+      const std::function<bool(const Stmt *)> good = [&](const Stmt *s) {
+        if (!s || isa<LambdaExpr>(s))
+          return true;
+        if (const auto *r = dyn_cast<ReturnStmt>(s))
+        {
+          ++returns;
+          return r->getRetValue() && makes_full(r->getRetValue(), depth);
+        }
+        if (const auto *a = dyn_cast<AttributedStmt>(s); a && promised && reason_in(a->getAttrs(), sources))
+        {
+          ++returns;
+          return true;
+        }
+        return llvm::all_of(s->children(), good);
+      };
+      return good(body) && returns != 0;
     }
 
     // Whether these are two numbers that the compiler knows, and the first is not above the second.
@@ -5908,7 +5988,9 @@ namespace av
         for (const auto &s : slots_of(result))
           out.value.slots[s];
       }
-      return pass(sig, types, result, method, object, arrow, args, at, std::move(out));
+      out = pass(sig, types, result, method, object, arrow, args, at, std::move(out));
+      out.value.full = !result.isNull() && gives_full(f, 0);
+      return out;
     }
 
     // Hands the arguments to a function that does with them what its signature says. `result` is null for a

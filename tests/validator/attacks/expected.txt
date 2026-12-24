@@ -677,10 +677,8 @@ opus/caught_this.cpp:28 dangling-borrow
 opus/caught_this.cpp:34 dangling-borrow
 opus/caught_virtual.cpp:16 annotation-mismatch
 opus/caught_virtual.cpp:24 unsupported
-opus/caught_virtual.cpp:25 maybe-empty
 opus/caught_virtual.cpp:31 copied-lambda
 opus/caught_virtual.cpp:32 unsupported
-opus/caught_virtual.cpp:33 maybe-empty
 opus/caught_virtual.cpp:39 dangling-borrow
 opus/crash_1.cpp:11 unsupported
 opus/crash_2.cpp:11 missing-lifetime

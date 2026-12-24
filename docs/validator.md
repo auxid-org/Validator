@@ -103,6 +103,8 @@ public:
 
 The validator proves this kind of `AU_INVARIANT` itself: every constructor has to give the member a value before its body, and nothing may empty it later. Two functions cannot rely on it, because they also run on an object that was moved from: a destructor, and an `operator=` that is not `= default`. Several can be joined with `&&`. Any other `AU_INVARIANT` is only checked [while running](#runtime-checks).
 
+A function never returns an empty one if each of its `return`s gives something from `make_unique`, `make_shared` or another such function. If a `return` is trusted, write `AU_ENSURES(r, r != nullptr)` in the function, as `make_box` of Auxid does.
+
 **A `shared_ptr` is checked in the same way, and what it leads to can only be read.** Another owner may be using the object at that moment, so changing it is an error (`mutable-from-shared`), even if the type is not `const`. To change it, let one owner keep it in a `unique_ptr`, or put a lock or an atomic inside. A `shared_ptr` with its own deleter, or made from a raw pointer, is not accepted.
 
 **The standard library must be built with its own checks.** An index out of range, or `*` on an empty `optional`, stops the program only then. Strict code that relies on this is an error (`unhardened`, once per file) without one of these flags:
