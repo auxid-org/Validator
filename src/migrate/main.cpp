@@ -55,6 +55,9 @@ static cl::opt<bool> g_accept("accept-new", cl::desc("Let 'baseline' add problem
                               cl::cat(g_category));
 static cl::opt<bool> g_write("write", cl::desc("Let 'fix' and 'remove' change the files"), cl::cat(g_category));
 static cl::opt<bool> g_json("json", cl::desc("Print the report as JSON"), cl::cat(g_category));
+static cl::opt<bool> g_agent(
+    "agent", cl::desc("Print 'report' and 'check' for AI agents: the next files, and every place in them"),
+    cl::cat(g_category));
 static cl::opt<unsigned> g_limit("limit", cl::desc("How many lines of each list to print, or 0 for all (default: 15)"),
                                  cl::init(15), cl::cat(g_category));
 static cl::opt<unsigned> g_jobs("j", cl::desc("How many files to read at once (default: one for each core)"),
@@ -606,6 +609,110 @@ namespace
         out << "  " << file << ": " << why << "\n";
   }
 
+  // For AI agents: one line for problems in a file that say the same, with all places.
+  auto print_places(const std::string &file, const std::vector<const Problem *> &same, raw_ostream &out) -> void
+  {
+    out << file << ":";
+    for (size_t i = 0; i < same.size(); ++i)
+      out << (i == 0 ? "" : ",") << same[i]->line << ":" << same[i]->column;
+    std::string text = same[0]->text;
+    std::replace(text.begin(), text.end(), '\n', ' ');
+    out << " " << same[0]->rule << ": " << text << "\n";
+  }
+
+  auto print_rules(const std::map<std::string, size_t> &counts, raw_ostream &out) -> void
+  {
+    if (!counts.empty())
+      out << "\nrules:\n";
+    for (const auto &[name, n] : counts)
+      if (const av::Rule *r = av::find_rule(name))
+        out << name << " (" << n << "): " << r->why << " Fix: " << r->fix << "\n";
+  }
+
+  auto join(const std::vector<std::string> &files) -> std::string
+  {
+    std::string all;
+    for (const std::string &f : files)
+      all += (all.empty() ? "" : " + ") + f;
+    return all;
+  }
+
+  // What to do next, instead of an overview of everything.
+  auto print_next(const Project &project, const std::vector<Part> &parts, const std::vector<size_t> &order,
+                  raw_ostream &out) -> void
+  {
+    std::vector<const Part *> ready;
+    std::vector<const Part *> open;
+    size_t done = 0;
+    for (const size_t i : order)
+      if (parts[i].ready && parts[i].done)
+        ++done;
+      else
+        (parts[i].ready ? ready : open).push_back(&parts[i]);
+    if (done != 0)
+      out << "done: " << done << " of " << order.size() << (order.size() == 1 ? " step" : " steps") << "\n";
+    for (const auto &[rule, text] : project.settings)
+      out << "build: " << text << " [" << rule << "]\n";
+    if (!ready.empty())
+    {
+      out << "ready for AU_PROFILE(strict), 'fix --write' adds it:";
+      for (const Part *p : ready)
+        out << " " << join(p->files);
+      out << "\n";
+    }
+    if (open.empty())
+    {
+      out << (ready.empty() && project.settings.empty() ? "nothing is left to do\n" : "");
+      return;
+    }
+
+    const Part &now = *open.front();
+    out << "next: " << join(now.files) << ", " << now.functions - now.stuck << " of "
+        << counted(now.functions, "function") << (now.functions == 1 ? " passes" : " pass") << ", used by " << now.users
+        << "\n";
+    std::map<std::string, size_t> counts;
+    size_t lines = 0;
+    size_t left_out = 0;
+    for (const std::string &name : now.files)
+    {
+      const auto f = project.files.find(name);
+      if (f == project.files.end())
+        continue;
+      std::map<std::string, std::vector<const Problem *>> same;
+      std::vector<const std::vector<const Problem *> *> in_order;
+      for (const Problem &p : f->second.problems)
+      {
+        auto &all = same[p.key()];
+        if (all.empty())
+          in_order.push_back(&all);
+        all.push_back(&p);
+        ++counts[p.rule];
+      }
+      for (const auto *all : in_order)
+        if (g_limit.getNumOccurrences() != 0 && g_limit != 0 && lines++ >= g_limit)
+          left_out += all->size();
+        else
+          print_places(name, *all, out);
+    }
+    if (left_out != 0)
+      out << "and " << counted(left_out, "more place") << ", use --limit=0 to see them\n";
+    if (counts.empty())
+      out << "nothing is wrong in it, but what it uses comes first\n";
+    constexpr size_t MOST = 5;
+    if (open.size() > 1)
+      out << "then:";
+    for (size_t i = 1; i < open.size() && i <= MOST; ++i)
+      out << (i == 1 ? " " : ", ") << join(open[i]->files);
+    if (open.size() > MOST + 1)
+      out << ", and " << open.size() - MOST - 1 << " more";
+    if (open.size() > 1)
+      out << "\n";
+    print_rules(counts, out);
+    out << "\n'fix --write' writes the lifetimes that follow from the code. Change what a function does only where it "
+           "is "
+           "wrong, and let 'check' and the project's own tests pass before the next files.\n";
+  }
+
   auto report(const Project &project) -> int
   {
     size_t files = 0;
@@ -683,6 +790,18 @@ namespace
       ready += parts[i].ready ? parts[i].files.size() : 0;
 
     raw_ostream &out = outs();
+    if (g_agent)
+    {
+      out << "migrate: " << passing << " of " << counted(functions, "function") << " in " << counted(files, "file")
+          << " would pass as Strict (" << percent(passing, functions) << "%)";
+      if (unseen != 0)
+        out << ", " << unseen << " cannot be looked into before the lifetimes are written";
+      out << "\n";
+      for (const auto &[file, why] : project.unreadable)
+        out << "NOT READ, so nothing is known about it: " << file << ": " << why << "\n";
+      print_next(project, parts, order, out);
+      return project.unreadable.empty() ? 0 : 2;
+    }
     if (g_json)
     {
       json::Object why;
@@ -911,6 +1030,7 @@ namespace
     size_t uncovered = 0; // In functions that could not be looked into before.
     size_t fixed = 0;
     size_t unreadable = 0;
+    std::map<std::string, size_t> rules; // Of what was added.
   };
 
   auto compare(const Project &project, const Baseline &old, raw_ostream &out) -> Change
@@ -954,8 +1074,12 @@ namespace
         if (extra == 0)
           continue;
         change.added += extra;
-        for (const Problem *p : places)
-          out << file << ":" << p->line << ":" << p->column << ": error: " << p->text << " [" << p->rule << "]\n";
+        change.rules[places.front()->rule] += extra;
+        if (g_agent)
+          print_places(file, places, out);
+        else
+          for (const Problem *p : places)
+            out << file << ":" << p->line << ":" << p->column << ": error: " << p->text << " [" << p->rule << "]\n";
         if (places.size() > extra)
           out << file << ": note: " << extra << " of these " << places.size() << " " << (extra == 1 ? "is" : "are")
               << " new\n";
@@ -1001,6 +1125,8 @@ namespace
              << "count as new\n";
     if (c.added == 0 && c.unreadable == 0 && (c.fixed != 0 || c.uncovered != 0))
       outs() << "Run 'auxid-migrate baseline' to keep it that way\n";
+    if (g_agent)
+      print_rules(c.rules, outs());
     return c.added != 0 ? 1 : c.unreadable != 0 ? 2 : 0;
   }
 
@@ -1091,6 +1217,7 @@ namespace
       "\n"
       "  -p=DIR          the build directory, with compile_commands.json (default: build)\n"
       "  --exclude=PATH  files or folders of other libraries, such as third_party/\n"
+      "  --agent         'report' says what to do next, and 'check' is short, for AI agents\n"
       "  --believe=PATH  the same for libraries that are checked in a project of their own, such as Auxid\n"
       "\n"
       "Run it from the top of the project. Only --write changes your code.\n";

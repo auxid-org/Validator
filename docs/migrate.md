@@ -15,7 +15,7 @@ The report has:
 - **The biggest gains**, one after another: what to do, how many functions it is in, and how many of all pass after it.
 - **The files, in the order that pays off.** A Strict file can only rely on Strict and Trusted files, so what others use comes first, and a header stays together with its source file. After that, those with many users and few places to change come first. This is a rough guide: it counts places, not how hard they are.
 
-`--json` prints the same for tools. Then keep it from getting worse:
+`--json` prints the same for tools, and `--agent` is for AI agents: instead of an overview, it names the files to work on next, with every place in them and how such code is usually fixed. `check --agent` is short in the same way. Then keep it from getting worse:
 
 ```bash
 auxid-migrate baseline -p=build src/core

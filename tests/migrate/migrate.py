@@ -5,6 +5,7 @@ usage: migrate.py <auxid-validator>
 """
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -101,7 +102,16 @@ with tempfile.TemporaryDirectory() as d:
         (["src/base.cc", "src/base.h"], 1, 2), (["src/text.cc", "src/text.h"], 2, 1), (["src/main.cc"], 3, 0)], out)
     expect("what is wrong in the code", set(r["rules_in_code"]) == {"maybe-empty", "missing-lifetime"}, out)
     expect("not ready", not any(o["ready"] for o in r["order"]), out)
+    code, out = run("report", "--agent")
+    lines = [x for x in out.splitlines() if not x.startswith("build: ")]
+    expect("agent: the state", code == 0 and lines[0].startswith("migrate: 2 of 5 functions in 5 files would pass as Strict (40%)"), out)
+    expect("agent: the next files, and each place", lines[1].startswith("next: src/base.cc + src/base.h, 1 of 2 functions pass")
+           and lines[2].startswith("src/base.cc:3:") and " maybe-empty: " in lines[2]
+           and lines[3] == "then: src/text.cc + src/text.h, src/main.cc" and "maybe-empty (1): " in out, out)
     write({"src/base.cc": BASE_CC.replace("return *p;", "return p ? *p : 0;")})
+    code, out = run("report", "--agent")
+    expect("agent: then the next", "adds it: src/base.cc + src/base.h\n" in out and "\nnext: src/text.cc + src/text.h" in out
+           and "maybe-empty" not in out, out)
     ready = [o["files"] for o in json.loads(run("report", "--json")[1])["order"] if o["ready"]]
     expect("ready", ready == [["src/base.cc", "src/base.h"]], str(ready))
     write(START)
@@ -136,6 +146,9 @@ with tempfile.TemporaryDirectory() as d:
     changed("one more of an old kind",
             {"src/base.cc": BASE_CC + "int more(const std::unique_ptr<int> &p) { return *p; }\n"}, 1,
             "src/base.cc:3:", "src/base.cc:4:", "note: 1 of these 2 is new", "FAILED: 1 new problem")
+    code, out = run("check", "--agent")
+    expect("agent: new problems", code == 1 and re.search(r"^src/base.cc:3:\d+,4:\d+ maybe-empty: ", out, re.M)
+           and "maybe-empty (1): " in out, out)
     code, out = run("baseline")
     expect("a baseline does not grow by itself", code == 1 and "was not changed" in out and file.read_text() == first, out)
     changed("a new file", {"src/base.cc": BASE_CC, "extra/new.cc": "int n(int *p) { return *p; }\n"}, 1,
