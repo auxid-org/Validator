@@ -163,6 +163,9 @@ namespace av
         const FunctionDecl *written = pattern_of(def);
         if (written == def)
           return out; // Its own code, which is checked or trusted.
+        // The template may only be declared in its class, and be written outside of it.
+        if (const FunctionDecl *with_body = nullptr; written->hasBody(with_body))
+          written = with_body;
         Named named;
         named.TraverseDecl(const_cast<FunctionDecl *>(written));
         for (const auto *c = dyn_cast<CXXRecordDecl>(written->getDeclContext()); c;

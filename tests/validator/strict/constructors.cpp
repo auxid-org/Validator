@@ -61,6 +61,36 @@ struct HoldsTrusted
   AU_TRUSTED("this class does") Member m;
 };
 
+// Trusted code in a template counts wherever the template is written.
+struct Numbered
+{
+  AU_NEEDS_TRUSTED("the number is not taken") explicit Numbered(int number) : n(number)
+  {
+  }
+
+  int n;
+};
+
+template<typename T> struct Outside
+{
+  auto make() -> int;
+};
+
+template<typename T> auto Outside<T>::make() -> int
+{
+  AU_TRUSTED("knows what Numbered needs")
+  {
+    const Numbered inside(1);
+  }
+  return 1;
+}
+
+auto outside() -> int
+{
+  Outside<int> o;
+  return o.make();
+}
+
 auto use() -> int
 {
   const Implied a; // expect: needs-trusted

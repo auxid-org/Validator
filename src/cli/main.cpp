@@ -258,7 +258,8 @@ namespace
     {
       errs() << "configuring " << p.build << "\n";
       if (!write(dir + "/auxid.cmake", "# Written by auxid. Keeps the lifetimes in compiled modules.\n"
-                                       "add_compile_definitions(__auxid_validator__)\n"))
+                                       "add_compile_definitions(__auxid_validator__)\n"
+                                       "set(AUXID_VALIDATING ON)\n"))
       {
         fail("cannot write to " + dir);
         return false;

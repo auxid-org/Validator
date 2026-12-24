@@ -83,6 +83,8 @@ Only `auxid` reads this file. It passes the settings to the other programs as op
 
 It needs CMake, or a `build.directory` with a `compile_commands.json`.
 
+In `out/auxid`, the macro `__auxid_validator__` and the CMake variable `AUXID_VALIDATING` are set. Nothing from that directory is shipped, so a project can leave out what gets in the way there. For example, stack frames are larger than in the real build: `if(NOT AUXID_VALIDATING)` before `-Werror=frame-larger-than=384`.
+
 ## Build it
 
 You need CMake 3.28 or newer, Ninja, Python 3, and the compiler that Auxid needs for your platform. On macOS that is `brew install llvm`. Proofs also need [Lean](https://lean-lang.org), through `elan`.

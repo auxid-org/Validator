@@ -98,6 +98,7 @@ def settings(d):
     p = d / "Plain"
     for name, text in {
         "CMakeLists.txt": "cmake_minimum_required(VERSION 3.28)\nproject(Plain CXX)\nset(CMAKE_CXX_STANDARD 20)\n"
+                          "file(WRITE ${CMAKE_BINARY_DIR}/validating.txt \"${AUXID_VALIDATING}\")\n"
                           "add_compile_options(-fno-exceptions -fno-rtti -fsanitize=undefined -fsanitize-trap=undefined -fno-finite-loops)\noption(EXTRA \"\" OFF)\nif(EXTRA)\n"
                           "add_compile_definitions(EXTRA)\nendif()\n"
                           "add_executable(Plain src/main.cpp src/one.cpp other/old.cpp)\ntarget_include_directories(Plain PRIVATE .)\n"
@@ -149,6 +150,8 @@ def settings(d):
     file(validate=strict, libraries=libraries, build=dict(cmake=["-DEXTRA=ON"]))
     code, out = run(p, "validate")
     expect("settings for CMake", code == 1 and "raw-pointer" in out, out)
+    validating = p / "out/auxid/validating.txt"
+    expect("CMake knows who builds", validating.exists() and validating.read_text() == "ON", out)
     code, out = run(p, "migrate", "check")
     expect("a new problem", code == 1 and "FAILED: 1 new problem" in out, out)
     file(validate=strict, libraries=libraries, build=dict(directory="out/auxid"))
