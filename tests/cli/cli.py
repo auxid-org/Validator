@@ -211,6 +211,10 @@ def real_project(d, kind):
         expect("a failed test", code == 1 and out.startswith("failed Real::sample::twice\n") and "Expected: 43" in out
                and out.endswith("tests: FAILED, 2 passed, 1 failed\n") and "\x1b" not in out and "parser" not in out, out)
         test.write_text(test.read_text().replace(", 43,", ", 42,"))
+        # Auxid's allocator replaces malloc, and the sanitizers need their own.
+        for kinds in ("address,undefined", "thread"):
+            code, out = run(p, "validate", f"--sanitize={kinds}")
+            expect(f"the sanitizers {kinds}", code == 0 and "1 tests ran, 0 problems" in out, out)
     code, out = run(p, "--test-dir", "out/auxid", program="ctest")
     expect(f"{kind}: its tests pass", code == 0 and "100% tests passed" in out, out)
     if "legacy" not in kind:

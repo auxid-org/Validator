@@ -473,7 +473,9 @@ namespace av
         raw_fd_ostream out(dir + "/sanitize.cmake", ec);
         if (ec)
           return false;
-        out << script;
+        // Auxid's own allocator takes the place of malloc, and starts before the sanitizers can. So use that of the
+        // system.
+        out << "set(AUXID_USE_SYSTEM_MALLOC ON CACHE BOOL \"\" FORCE)\n" << script;
       }
       std::vector<std::string> args = {"-S", source,    "-B", dir + "/build",
                                        "-G", generator, "-C", dir + "/sanitize.cmake"};
