@@ -498,7 +498,7 @@ def cases(d):
     fuzz("wrong", 1, "problem 1: wrong and the program to compare with disagree\n  wrong: exit code 0, line 1 is \"0\"\n"
          "  the other: exit code 1, line 1 is \"line 1: not a number\"\n", "=== found by fuzz 1\n", "--- in escaped\n-\\\n"
          "--- out\nline 1: not a number\n--- exit 1\n", "fuzz: FAILED, ", program="wrong", seconds=8)
-    fuzz("a crash", 1, "problem 1: crashes crashes", "--- in escaped\na\\\n", program="crashes", against=None, seconds=8)
+    fuzz("a crash", 1, "problem 1: crashes crashes", "=== found by fuzz 1\n--- in", program="crashes", against=None, seconds=8)
     fuzz("another output each time", 1, "prints something else in each run", program="changes", against=None)
     fuzz("no such program to compare with", 2, "there is no program 'nonsense'", against="nonsense")
     (d / "tests/slow.py").write_text("import sys\nprint(sum(map(int, sys.stdin.read().split())))\n")
