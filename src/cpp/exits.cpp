@@ -53,7 +53,8 @@ namespace av
 
       auto VisitDeclRefExpr(DeclRefExpr *e) -> bool
       {
-        use(e->getDecl(), e->getExprLoc());
+        const auto *part = dyn_cast<BindingDecl>(e->getDecl()); // Of `auto [a, b] = x`, which is one variable.
+        use(part && part->getDecomposedDecl() ? part->getDecomposedDecl() : e->getDecl(), e->getExprLoc());
         return true;
       }
 

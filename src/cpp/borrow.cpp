@@ -1065,7 +1065,33 @@ namespace av
       bool is_ref = false;
       bool can_move = true;
       SourceLocation loc;
+      std::map<const FieldDecl *, std::string> parts = {}; // For `auto [a, b]`: what its members are called.
     };
+
+    // In `auto [a, b] = x`, there is one hidden variable, and `a` and `b` are its members. This says which, or gives
+    // null for what is no plain member: an element of an array or a tuple, or what a class returns from its own get().
+    auto bound_member(const BindingDecl *b) -> std::pair<const VarDecl *, const FieldDecl *>
+    {
+      const auto *v = dyn_cast_or_null<VarDecl>(b->getDecomposedDecl());
+      if (!v || !b->getBinding())
+        return {v, nullptr};
+      if (!b->getHoldingVar())
+      {
+        const auto *m = dyn_cast<MemberExpr>(b->getBinding()->IgnoreParenImpCasts());
+        const auto *base =
+            m ? dyn_cast<DeclRefExpr>(m->getBase()->IgnoreParens()) : nullptr; // No cast: not from a base class.
+        return {v, base && base->getDecl() == v ? dyn_cast<FieldDecl>(m->getMemberDecl()) : nullptr};
+      }
+      const CXXRecordDecl *r = record_of(v->getType().getNonReferenceType());
+      if (r && std_name(r) == "pair")
+        for (const auto &[name, part] :
+             llvm::zip(std::array{"first", "second"}, cast<DecompositionDecl>(v)->bindings()))
+          if (part == b)
+            for (const FieldDecl *f : r->fields())
+              if (f->getName() == name)
+                return {v, f};
+      return {v, nullptr};
+    }
 
     // Part of a variable. For a reference variable, `deref` is always set: a reference is only ever used
     // for what it refers to.
@@ -1314,7 +1340,10 @@ namespace av
       {
         std::string s = p.root->name;
         for (const auto *f : p.path)
-          s += "." + f->getNameAsString();
+          if (const auto part = p.root->parts.find(f); part != p.root->parts.end() && f == p.path.front())
+            s = part->second;
+          else
+            s += "." + f->getNameAsString();
         return s;
       }
 
@@ -1410,7 +1439,7 @@ namespace av
 
       // ---- Places
 
-      auto new_root(std::string name, QualType type, bool is_ref, SourceLocation loc) -> const Root *
+      auto new_root(std::string name, QualType type, bool is_ref, SourceLocation loc) -> Root *
       {
         m_roots.push_back(
             std::make_unique<Root>(Root{std::move(name), type.getNonReferenceType(), is_ref, !is_ref, loc}));
@@ -2288,7 +2317,14 @@ namespace av
           return {};
         if (const auto *f = dyn_cast<FunctionDecl>(c->getDecl()))
           return eval_function(f, e);
-        const auto *v = dyn_cast<VarDecl>(c->getDecl());
+        const auto *binding = dyn_cast<BindingDecl>(c->getDecl());
+        const auto [bound, member] = binding ? bound_member(binding) : std::pair<const VarDecl *, const FieldDecl *>();
+        if (binding && (!member || bound->hasGlobalStorage()))
+        {
+          unsupported(e, "'" + binding->getNameAsString() + "', a structured binding of this kind,");
+          return {};
+        }
+        const auto *v = binding ? bound : dyn_cast<VarDecl>(c->getDecl());
         if (!v)
         {
           unsupported(e, "this name");
@@ -2308,14 +2344,14 @@ namespace av
         if (v == m_declaring)
         {
           m_unit.error(e->getExprLoc(), "uninitialized",
-                       "'" + v->getNameAsString() + "' is used in its own initial value");
+                       "'" + cast<NamedDecl>(c->getDecl())->getNameAsString() + "' is used in its own initial value");
           return {};
         }
-        if (it == m_vars.end() && m_lambda && v->isUsableInConstantExpressions(m_ctx))
+        if (it == m_vars.end() && m_lambda && !binding && v->isUsableInConstantExpressions(m_ctx))
           return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false}; // Used without a capture.
         if (it == m_vars.end())
         {
-          unsupported(e, "the variable '" + v->getNameAsString() + "'");
+          unsupported(e, "the variable '" + c->getDecl()->getNameAsString() + "'");
           return {};
         }
         const Root *root = it->second;
@@ -2325,7 +2361,7 @@ namespace av
         r.value.slots = contents(root);
         if (root->is_ref)
           r.value.outer = m_state.values[root].outer;
-        return r;
+        return member ? eval_field(std::move(r), member, e) : r;
       }
 
       if (const auto *c = dyn_cast<MaterializeTemporaryExpr>(e))
@@ -4318,6 +4354,11 @@ namespace av
           continue;
         }
         const auto *v = dyn_cast<VarDecl>(c.getCapturedVar());
+        if (!v)
+        {
+          unsupported(e, "a lambda that captures a structured binding");
+          continue;
+        }
         if (v && !check_type(v->getType().getNonReferenceType(), loc))
           continue;
         if (v && is_mutable_span(v->getType()))
@@ -4649,18 +4690,32 @@ namespace av
           m_unit.error(loc, "mutable-global", "a static local that can change is a global in disguise");
         return;
       }
-      if (isa<DecompositionDecl>(v))
-      {
-        m_unit.error(loc, "unsupported", "structured bindings are not supported yet");
-        return;
-      }
+      const auto *parts = dyn_cast<DecompositionDecl>(v);
+      if (parts)
+        for (const BindingDecl *b : parts->bindings())
+          if (!bound_member(b).second)
+          {
+            m_unit.error(loc, "unsupported",
+                         "structured bindings are only supported for a std::pair, and for a class with public members "
+                         "of its own");
+            return;
+          }
       if (t->isRValueReferenceType())
       {
         m_unit.error(loc, "unsupported", "a local rvalue reference is not supported. Use a value");
         return;
       }
       const bool type_ok = check_type(t, loc);
-      const Root *root = new_root(v->getNameAsString(), t, t->isReferenceType(), loc);
+      Root *root = new_root(v->getNameAsString(), t, t->isReferenceType(), loc);
+      if (parts)
+      {
+        for (const BindingDecl *b : parts->bindings())
+        {
+          root->name += (root->name.empty() ? "[" : ", ") + b->getNameAsString();
+          root->parts[bound_member(b).second] = b->getNameAsString();
+        }
+        root->name += "]";
+      }
       const auto known = [&] { m_vars[v] = root; };
       m_vars.erase(v); // From an earlier round of a loop.
       m_scopes.back().push_back(root);
@@ -4932,10 +4987,18 @@ namespace av
           at = m->isArrow() ? base->IgnoreImpCasts() : base;
         }
         const auto *d = dyn_cast<DeclRefExpr>(at);
-        const auto *v = d ? dyn_cast<VarDecl>(d->getDecl()) : nullptr;
+        const auto *b = d ? dyn_cast<BindingDecl>(d->getDecl()) : nullptr;
+        const auto [bound, member] = b ? bound_member(b) : std::pair<const VarDecl *, const FieldDecl *>();
+        const auto *v = b ? bound : d ? dyn_cast<VarDecl>(d->getDecl()) : nullptr;
         if (!v && !isa<CXXThisExpr>(at))
           return true;
         m_seen.insert(at);
+        if (b)
+        {
+          path.insert(path.begin(), member);
+          if (!member || member->getType()->isReferenceType())
+            path.clear();
+        }
         names.push_back({v, path, m_read.count(e) != 0 && !path.empty()});
         return true;
       }
@@ -4944,6 +5007,13 @@ namespace av
       {
         if (const auto *v = dyn_cast<VarDecl>(e->getDecl()); v && !m_seen.count(e))
           names.push_back({v, {}, m_read.count(e) != 0});
+        if (const auto *b = dyn_cast<BindingDecl>(e->getDecl()); b && !m_seen.count(e))
+          if (const auto [v, member] = bound_member(b); v)
+          {
+            const bool plain = member && !member->getType()->isReferenceType();
+            names.push_back(
+                {v, plain ? std::vector{member} : std::vector<const FieldDecl *>(), plain && m_read.count(e) != 0});
+          }
         return true;
       }
 
@@ -5295,7 +5365,11 @@ namespace av
           const Root *&old =
               old_roots[{root->name, root->loc.getRawEncoding(), root->type.getAsOpaquePtr(), root->is_ref}];
           if (!old)
-            old = new_root(root->name, root->type, root->is_ref, root->loc);
+          {
+            Root *copy = new_root(root->name, root->type, root->is_ref, root->loc);
+            copy->parts = root->parts;
+            old = copy;
+          }
           roots[root] = old;
         }
         const auto root_now = [&](const Root *root) {

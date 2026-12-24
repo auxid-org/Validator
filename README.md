@@ -577,7 +577,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 
 ## What is missing
 
-**Strict, not supported yet, and reported as an error:** explicit iterators, base classes that hold borrows, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, moving an element out of a container, structured bindings, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
+**Strict, not supported yet, and reported as an error:** explicit iterators, base classes that hold borrows, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, moving an element out of a container, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), lambdas that capture a structured binding, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
 
 **Not checked:** Standard and Legacy files. The tool says so for each one, and `--hints` finds [likely bugs](#likely-bugs) in them. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
 
