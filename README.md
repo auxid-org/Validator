@@ -194,15 +194,22 @@ The library's own code is trusted and never checked. What a call does to your bo
 
 | Group | Examples | Rule |
 |-------|----------|------|
-| Has an exact rule | `string`, `string_view`, `span`, `vector`, `optional`, `unique_ptr`, `shared_ptr`, `pair` | Checked by that rule |
+| Has an exact rule | `string`, `string_view`, `span`, `vector`, `optional`, `unique_ptr`, `shared_ptr`, `pair`, `map`, `set` and their `multi` and `unordered` kinds | Checked by that rule |
 | Its type says enough | `popcount`, `numeric_limits`, `atomic`, `array`, `tuple`, `chrono`, `filesystem::path`, `swap`, `exchange` | Used by assuming the worst: the result borrows from every argument, and whatever is not `const` may have changed. A function that only takes and returns plain values cannot affect a borrow at all |
 | Has rules that its type does not show | iterators, except [these](#iterators), `mutex`, `thread`, `weak_ptr`, `function`, raw pointers, `clamp`, wrong memory orders | An error (`unknown-library`). Call it from trusted code |
 
 A class is only in the second group if nothing inside it is a pointer or a reference that its template arguments do not show, or if it is one of a few that are known to own what they point to. `report` lists every function that was used this way.
 
+### Maps and sets
+
+- **Anything that may add or remove an element ends every borrow and iterator**, also `m[key]`, which adds the key if it is not there. `m.at(key)` and `find` do not.
+- **Keys** can be numbers, enums, strings, smart pointers and pairs of them. A `std::map` or `std::set` also takes a class whose `operator<` or `<=>` is Strict or Trusted. That it is a sensible order is up to you: a wrong one can lose elements, but breaks nothing else. A comparison or hash given as a template argument is refused.
+- **`insert`, `emplace`, `try_emplace` and `insert_or_assign`** take exactly what the container holds, as in `m.insert({key, value})`. The iterator that they return cannot be used, but `.second` can.
+- **Refused:** `extract`, ranges of iterators, and hints.
+
 ### Iterators
 
-A range-based for needs none, so prefer it. Where you do need one, Strict accepts iterators of a `std::vector` or a `std::string`:
+A range-based for needs none, so prefer it. Where you do need one, Strict accepts iterators of a `std::vector`, a `std::string`, a map or a set:
 
 ```cpp
 for (auto it = items.begin(); it != items.end();)

@@ -9,7 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
-#include <map>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -474,7 +474,7 @@ namespace wrong
 
   auto ap() -> int
   {
-    std::map<int, int> t; // expect: unknown-library
+    std::deque<int> t; // expect: unknown-library
     return t[0]; // expect: unknown-library
   }
 

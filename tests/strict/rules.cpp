@@ -5,7 +5,7 @@
 #include "trusted.hpp"
 
 #include <algorithm>
-#include <map>
+#include <deque>
 #include <memory>
 #include <span>
 #include <string>
@@ -106,7 +106,7 @@ namespace rules
 
   auto unknown() -> void
   {
-    const std::map<int, int> m; // expect: unknown-library
+    const std::deque<int> m; // expect: unknown-library
   }
 
   auto unknown_function(std::vector<int> &v) -> void

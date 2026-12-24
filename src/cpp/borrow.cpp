@@ -135,12 +135,51 @@ namespace av
     // The standard library classes the model covers.
     auto is_modelled(const CXXRecordDecl *r) -> bool
     {
-      static const std::set<std::string> names = {
-          "basic_string",     "basic_string_view", "span",           "vector",
-          "optional",         "unique_ptr",        "shared_ptr",     "pair",
-          "initializer_list", "nullopt_t",         "default_delete", "allocator",
-          "source_location",  "strong_ordering",   "weak_ordering",  "partial_ordering"};
+      static const std::set<std::string> names = {"basic_string",
+                                                  "basic_string_view",
+                                                  "span",
+                                                  "vector",
+                                                  "optional",
+                                                  "unique_ptr",
+                                                  "shared_ptr",
+                                                  "pair",
+                                                  "initializer_list",
+                                                  "map",
+                                                  "multimap",
+                                                  "unordered_map",
+                                                  "unordered_multimap",
+                                                  "set",
+                                                  "multiset",
+                                                  "unordered_set",
+                                                  "unordered_multiset",
+                                                  "nullopt_t",
+                                                  "default_delete",
+                                                  "allocator",
+                                                  "source_location",
+                                                  "strong_ordering",
+                                                  "weak_ordering",
+                                                  "partial_ordering"};
       return names.count(std_name(r)) != 0;
+    }
+
+    // The library's maps and sets.
+    auto is_map(const std::string &name) -> bool
+    {
+      return StringRef(name).ends_with("map");
+    }
+
+    auto is_table(const CXXRecordDecl *r) -> bool
+    {
+      const std::string n = std_name(r);
+      return is_modelled(r) && (is_map(n) || StringRef(n).ends_with("set"));
+    }
+
+    // What the library uses if nothing else is said.
+    auto is_default_policy(QualType t) -> bool
+    {
+      static const std::set<std::string> names = {"allocator", "char_traits", "default_delete",
+                                                  "less",      "hash",        "equal_to"};
+      return names.count(std_name(record_of(t))) != 0;
     }
 
     // The type arguments of a class template, with packs flattened.
@@ -201,7 +240,7 @@ namespace av
         const std::string n = std_name(r);
         if (is_view(r) || n == "initializer_list" || n == "source_location")
           return false;
-        return n == "allocator" || n == "default_delete" || llvm::all_of(type_args(r), plain);
+        return is_default_policy(t) || llvm::all_of(type_args(r), plain);
       }
       return llvm::all_of(r->bases(),
                           [&](const CXXBaseSpecifier &b) { return !b.isVirtual() && plain(b.getType()); }) &&
@@ -280,6 +319,8 @@ namespace av
     auto allocator_borrows(QualType allocator, QualType element) -> bool
     {
       const CXXRecordDecl *r = record_of(allocator);
+      if (is_default_policy(allocator))
+        return false;
       if (!r || !lifetimes_of(r).empty())
         return r != nullptr;
       if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
@@ -293,20 +334,44 @@ namespace av
     // True for the allocator, traits and deleter parameters of a library class.
     auto is_policy(const CXXRecordDecl *r, unsigned i) -> bool
     {
-      return i > 0 && is_modelled(r) && std_name(r) != "pair";
+      return i > (is_table(r) && is_map(std_name(r)) ? 1 : 0) && is_modelled(r) && std_name(r) != "pair";
     }
 
     // An iterator of a vector or a string.
-    auto is_position(QualType t) -> bool
+    auto is_index_position(QualType t) -> bool
     {
       const std::string n = std_name(record_of(t.getNonReferenceType().getCanonicalType()));
       return n == "__wrap_iter" || n == "__normal_iterator"; // libc++, libstdc++
+    }
+
+    // An iterator of a vector, a string, a map or a set.
+    auto is_position(QualType t) -> bool
+    {
+      static const std::set<std::string> names = {
+          // libc++
+          "__map_iterator", "__map_const_iterator", "__tree_iterator", "__tree_const_iterator", "__hash_map_iterator",
+          "__hash_map_const_iterator", "__hash_iterator", "__hash_const_iterator",
+          // libstdc++
+          "_Rb_tree_iterator", "_Rb_tree_const_iterator", "__detail::_Node_iterator", "__detail::_Node_const_iterator",
+          "__detail::_Node_iterator_base"};
+      return is_index_position(t) || names.count(std_name(record_of(t.getNonReferenceType().getCanonicalType()))) != 0;
+    }
+
+    // The type that a library class calls `name`.
+    auto type_in(const CXXRecordDecl *r, StringRef name) -> QualType
+    {
+      for (const NamedDecl *d : r->getDefinition()->lookup(&r->getASTContext().Idents.get(name)))
+        if (const auto *t = dyn_cast<TypedefNameDecl>(d))
+          return r->getASTContext().getTypedefType(ElaboratedTypeKeyword::None, std::nullopt, t).getCanonicalType();
+      return {};
     }
 
     // What such an iterator leads to.
     auto element_at(QualType t) -> QualType
     {
       const auto *spec = cast<ClassTemplateSpecializationDecl>(record_of(t.getNonReferenceType().getCanonicalType()));
+      if (!is_index_position(t))
+        return type_in(spec, "reference").getNonReferenceType();
       return spec->getTemplateArgs()[0].getAsType()->getPointeeType().getCanonicalType();
     }
 
@@ -333,8 +398,10 @@ namespace av
       if (r->isLambda())
         return r->captures().empty() ? std::vector<std::string>{} : std::vector<std::string>{"[]"};
       // These name a type but never hold a value of it.
-      if (const std::string n = std_name(r); n == "allocator" || n == "default_delete" || n == "char_traits")
+      if (is_default_policy(t))
         return {};
+      if (is_position(t))
+        return {""};
       std::vector<std::string> names = lifetimes_of(r);
       if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
       {
@@ -2067,6 +2134,9 @@ namespace av
       auto eval_field(Result r, const FieldDecl *field, const Expr *at, bool constant) -> Result;
       auto eval_construct(const CXXConstructExpr *e) -> Result;
       auto take_span(const Expr *e) -> Result;
+      auto known_order(QualType t, bool hashed) -> bool;
+      auto check_table_call(const CXXRecordDecl *r, const std::string &name, ArrayRef<const Expr *> args,
+                            const Expr *at) -> bool;
       auto taken_by(const CXXRecordDecl *r, ArrayRef<const Expr *> args, std::vector<Result> &values) -> Ids;
       auto eval_init_list(const InitListExpr *e) -> Result;
       auto eval_operator(const CXXOperatorCallExpr *e) -> Result;
@@ -2504,8 +2574,7 @@ namespace av
           // Allocators, traits and deleters: the defaults are part of the model, others are not.
           if (is_policy(r, i))
           {
-            const std::string n = std_name(record_of(args[i].getAsType()));
-            if (n == "allocator" || n == "char_traits" || n == "default_delete")
+            if (is_default_policy(args[i].getAsType()))
               continue;
             if (std_name(r) == "unique_ptr")
             {
@@ -2514,7 +2583,10 @@ namespace av
               continue;
             }
             if (std_name(r) != "vector")
-              return bad("unknown-library", "custom traits are not in the model yet");
+              return bad("unknown-library", is_table(r) ? "'" + r->getQualifiedNameAsString() +
+                                                              "' has a comparison or hash of its own, which cannot "
+                                                              "be checked. Give the key an operator< instead"
+                                                        : std::string("custom traits are not in the model yet"));
             if (!check_type(args[i].getAsType(), loc, false))
               return false;
             for (const CXXMethodDecl *m : record_of(args[i].getAsType())->methods())
@@ -2525,6 +2597,11 @@ namespace av
             continue;
           }
           const QualType arg = args[i].getAsType();
+          if (i == 0 && is_table(r) && !known_order(arg, StringRef(std_name(r)).starts_with("unordered")))
+            return bad("unknown-library", "'" + r->getQualifiedNameAsString() +
+                                              "' would compare or hash its keys by functions that nobody checked. They "
+                                              "can be numbers, enums, strings and pairs of them, and for a std::map or "
+                                              "std::set, a class whose operator< is Strict or Trusted");
           if (std_name(r) == "span" && !arg.isConstQualified())
           {
             if (!top)
@@ -3495,12 +3572,123 @@ namespace av
         if (is_shared(to) && args.size() > 1)
           unsupported(args[1], "a shared_ptr with a deleter, or that points into something else,");
       }
+      else if (is_table(r))
+      {
+        const auto given = args.take_while([](const Expr *a) { return !isa<CXXDefaultArgExpr>(a); });
+        for (const Expr *a : given)
+          if (given.size() > 1 || (!same_type(a->getType().getNonReferenceType(), to) &&
+                                   std_name(record_of(a->getType())) != "initializer_list"))
+          {
+            m_unit.error(loc, "unknown-library",
+                         "this way to make a " + name + " cannot be checked. Make it empty, or from a list in braces");
+            return;
+          }
+      }
       else if (name == "optional" && std_name(args.empty() ? nullptr : record_of(args[0]->getType())) != "optional" &&
                std_name(args.empty() ? nullptr : record_of(args[0]->getType())) != "nullopt_t")
         handed(elements_of(r)[0], args, loc);
       else if (name == "pair" && args.size() == 2)
         for (size_t i = 0; i < 2; ++i)
           handed(elements_of(r)[i], args[i], loc);
+    }
+
+    // True when nothing unchecked runs if a map or set compares such keys, or hashes them. A tree or a hash table stays
+    // whole even if a comparison gives strange answers.
+    auto Checker::known_order(QualType t, bool hashed) -> bool
+    {
+      t = t.getCanonicalType();
+      if (t->isIntegralOrEnumerationType())
+        return true;
+      const CXXRecordDecl *r = record_of(t);
+      const std::string n = std_name(r);
+      if (n == "pair")
+        return llvm::all_of(type_args(r), [&](QualType x) { return known_order(x, hashed); });
+      if (n == "basic_string" || n == "basic_string_view" || n == "shared_ptr" || n == "unique_ptr")
+        return true;
+      const CXXRecordDecl *user = user_class(t);
+      if (hashed || !user)
+        return false;
+
+      // An operator< of its own, which takes exactly such objects.
+      std::vector<const FunctionDecl *> found;
+      const auto look = [&](const NamedDecl *d) {
+        const auto *f = dyn_cast_or_null<FunctionDecl>(d);
+        const auto op = f ? f->getOverloadedOperator() : OO_None;
+        if (op != OO_Less && op != OO_Spaceship)
+          return;
+        const auto *m = dyn_cast<CXXMethodDecl>(f);
+        if ((m && !m->isConst()) || f->getNumParams() != (m ? 1U : 2U) ||
+            !llvm::all_of(f->parameters(), [&](const ParmVarDecl *p) {
+              return same_type(p->getType().getNonReferenceType(), t) && !mutable_target(p->getType());
+            }))
+          return;
+        found.push_back(f);
+      };
+      for (const auto op : {OO_Less, OO_Spaceship})
+      {
+        const auto name = m_ctx.DeclarationNames.getCXXOperatorName(op);
+        llvm::for_each(user->lookup(name), look);
+        llvm::for_each(user->getDeclContext()->getRedeclContext()->lookup(name), look);
+      }
+      for (const FriendDecl *d : user->friends())
+        look(d->getFriendDecl());
+      return !found.empty() && llvm::all_of(found, [&](const FunctionDecl *f) { return relied_on(f); });
+    }
+
+    // Maps and sets make their elements from what they are given. True if that is known to be right.
+    auto Checker::check_table_call(const CXXRecordDecl *r, const std::string &name, ArrayRef<const Expr *> args,
+                                   const Expr *at) -> bool
+    {
+      const auto refuse = [&](const std::string &why) {
+        m_unit.error(at->getExprLoc(), "unknown-library",
+                     "this way to call '" + r->getQualifiedNameAsString() + "::" + name + "' cannot be checked. " +
+                         why);
+        return false;
+      };
+      args = args.take_while([](const Expr *a) { return !isa<CXXDefaultArgExpr>(a); });
+      if (llvm::any_of(args, [](const Expr *a) { return is_position(a->getType()); }))
+        return refuse("auvld has no rule for it with iterators");
+      const auto bare = [](QualType t) { return t.getNonReferenceType().getCanonicalType().getUnqualifiedType(); };
+      const auto elements = elements_of(r);
+      // The library may turn one into the other by itself, without any code of this project.
+      const auto becomes = [&](const Expr *a, QualType from, QualType to) {
+        const auto text = [](QualType t) {
+          const std::string n = std_name(record_of(t));
+          return n == "basic_string" || n == "basic_string_view";
+        };
+        from = bare(from);
+        to = bare(to);
+        if (from == to || (from->isArithmeticType() && to->isArithmeticType()))
+          return true;
+        // A view of a string would be a borrow that nobody sees.
+        const bool view = std_name(record_of(to)) == "basic_string_view";
+        return text(to) && ((text(from) && !view) || isa<StringLiteral>(a->IgnoreParenImpCasts()));
+      };
+      const std::string plain = "Give it exactly what it holds, as in m.insert({key, value})";
+      if (name == "insert")
+      {
+        if (args.size() != 1)
+          return refuse(plain);
+        const QualType value = type_in(r, "value_type");
+        const QualType from = bare(args[0]->getType());
+        if (!is_map(std_name(r)) || from == bare(value))
+          return becomes(args[0], from, value) || refuse(plain);
+        const CXXRecordDecl *pair = record_of(from);
+        if (std_name(pair) != "pair")
+          return refuse(plain);
+        const auto has = type_args(pair);
+        return (becomes(args[0], has[0], elements[0]) && becomes(args[0], has[1], elements[1])) || refuse(plain);
+      }
+      if (name == "emplace" || name == "try_emplace" || name == "insert_or_assign")
+      {
+        const size_t wants = elements.size();
+        if (args.size() != wants && !(name == "try_emplace" && args.size() == 1))
+          return refuse(plain);
+        for (size_t i = 0; i < args.size(); ++i)
+          if (!becomes(args[i], args[i]->getType(), elements[i]))
+            return refuse(plain);
+      }
+      return true;
     }
 
     // What a library object made from, or assigned from, `args` goes on to hold.
@@ -3927,7 +4115,26 @@ namespace av
             {"operator*", element},
             {"operator->", element}}},
       };
+      // Maps and sets. Looking up `m[key]` may add it, so that changes the map.
+      static const std::map<std::string, Model> tables = {{"size", reads},
+                                                          {"empty", reads},
+                                                          {"clear", reads},
+                                                          {"contains", reads},
+                                                          {"count", reads},
+                                                          {"erase", reads},
+                                                          {"reserve", reads},
+                                                          {"at", element},
+                                                          {"insert", stores},
+                                                          {"emplace", stores},
+                                                          {"try_emplace", stores},
+                                                          {"insert_or_assign", stores},
+                                                          {"operator[]", {Gives::Self, false, true}}};
       const auto c = models.find(cls);
+      if (c == models.end() && (StringRef(cls).ends_with("map") || StringRef(cls).ends_with("set")))
+      {
+        const auto m = tables.find(name);
+        return m == tables.end() ? std::nullopt : std::optional(m->second);
+      }
       if (c == models.end())
         return std::nullopt;
       const auto m = c->second.find(name);
@@ -4039,6 +4246,8 @@ namespace av
         forbid_strings(args, loc);
       if (cls == "vector")
         handed(type, args, loc);
+      if (is_table(r) && !check_table_call(r, name, args, at))
+        return out;
       if (cls == "optional" && name == "value_or")
         handed(elements_of(r)[0], args, loc);
       const bool smart = cls == "unique_ptr" || cls == "shared_ptr";
@@ -4064,7 +4273,7 @@ namespace av
         forbid_copies(args[1], values[1].value.slots);
       if (cls == "optional" && name == "value_or" && !arrow)
         forbid_copy(object, self.value.slots);
-      if (has_precondition(cls, name))
+      if (!is_table(r) && has_precondition(cls, name))
         m_unit.need_hardening(f, loc);
       if (smart && (name == "operator*" || name == "operator->") && !known_full(self))
       {
@@ -4095,7 +4304,7 @@ namespace av
 
       // These work on any object that was moved from, and leave nothing of it.
       if (self.place && !self.part &&
-          (((cls == "vector" || cls == "basic_string") && name == "clear") ||
+          (((cls == "vector" || cls == "basic_string" || is_table(r)) && name == "clear") ||
            ((cls == "optional" || smart) && name == "reset")))
         std::erase_if(m_state.moved, [&](const auto &m) { return within_place(m.first, *self.place); });
       if (self.place && !self.part && cls == "vector" && name == "pop_back")
@@ -6113,7 +6322,7 @@ namespace av
         close_scope(s->getEndLoc());
         return;
       }
-      if (!begin || (!array && (!r || !known.count(std_name(r)))))
+      if (!begin || (!array && (!r || (!known.count(std_name(r)) && !is_table(r)))))
       {
         unsupported(s, "a range-based for over this type");
         m_state.reachable = false;
@@ -6285,8 +6494,8 @@ namespace av
 
     // ---- Iterators --------------------------------------------------------------------------------
     //
-    // An iterator of a vector or a string is a borrow of a position in it. It ends when the container may have
-    // changed, but not when only an element has. What the library does not check is where it stands, so `*it` and
+    // An iterator of a vector, a string, a map or a set is a borrow of a position in it. It ends when the container may
+    // have changed, but not when only an element has. What the library does not check is where it stands, so `*it` and
     // `++it` need a comparison with end() first. That is tracked like a unique_ptr that may be empty.
     //
     // They can only be local variables, and only be used as below. eval() refuses them everywhere else.
@@ -6414,9 +6623,11 @@ namespace av
     auto Checker::eval_container(const Expr *e) -> std::optional<Result>
     {
       const std::string name = std_name(record_of(e->IgnoreParenImpCasts()->getType()));
-      if (e->getType()->isPointerType() || (name != "vector" && name != "basic_string"))
+      if (e->getType()->isPointerType() ||
+          (name != "vector" && name != "basic_string" && !is_table(record_of(e->IgnoreParenImpCasts()->getType()))))
       {
-        refuse_iterator(e, "only iterators of a std::vector or a std::string can be checked. Use a range-based for");
+        refuse_iterator(e, "only iterators of a std::vector, a std::string, a map or a set can be checked. Use a "
+                           "range-based for");
         return std::nullopt;
       }
       if (!check_type(e->getType(), e->getExprLoc()))
@@ -6633,7 +6844,7 @@ namespace av
       const auto until = container_of(held[1]);
       if (!place || !until || *place < *until || *until < *place)
         return refuse("it is not clear that both iterators belong to one container");
-      if (f->getNameAsString() != "distance" && !is_end(held[1]))
+      if ((f->getNameAsString() != "distance" || !is_index_position(args[0]->getType())) && !is_end(held[1]))
         return refuse("nothing checks that the second iterator comes after the first. Only end() is known to");
       if (third == Rule::Callable && can_change(all_of(held[2].slots)))
         return refuse("the lambda changes something that it captured");
@@ -6739,8 +6950,37 @@ namespace av
           borrow(*self, false, loc, true);
           return make_position(place, through, first ? Position::Some : Position::End, e->getType(), loc);
         }
+        if (m && m->getNumArgs() == 1 && !is_position(m->getArg(0)->getType()) &&
+            (name == "find" || name == "lower_bound" || name == "upper_bound") &&
+            is_table(record_of(m->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType())))
+        {
+          std::optional<Result> self;
+          unordered(2, e, [&](size_t i) {
+            if (i == 0)
+              self = eval_container(m->getImplicitObjectArgument());
+            else if (Result key = eval(m->getArg(0)); key.glvalue)
+              alive(borrow(key, false, m->getArg(0)->getExprLoc()), loc);
+            else
+              load(key, m->getArg(0)->getExprLoc());
+          });
+          if (!self || !m_state.reachable)
+            return {};
+          const Ids through = self->value.outer;
+          const Place place = *self->place;
+          borrow(*self, false, loc, true);
+          return make_position(place, through, Position::Some, e->getType(), loc);
+        }
         if (m && name == "erase")
           return eval_erase(m, nullptr);
+        // A multimap says where it put something, and nobody asked.
+        if (m && alone && (name == "insert" || name == "emplace") &&
+            is_table(record_of(m->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType())))
+        {
+          const std::vector<const Expr *> args(m->arg_begin(), m->arg_end());
+          eval_std(f, m->getImplicitObjectArgument(), m->getImplicitObjectArgument()->getType()->isPointerType(), args,
+                   e);
+          return {};
+        }
         if (auto v = eval_algorithm(c))
           return std::move(*v);
       }
