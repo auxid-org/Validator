@@ -778,6 +778,37 @@ namespace av
       return shape;
     }
 
+    // Which lifetimes of `r` each slot of one of its base classes is. A lifetime of the base keeps its name. An empty
+    // name stands for something that `r` does not say.
+    auto shape_of_base(const CXXRecordDecl *r, const CXXBaseSpecifier &base)
+        -> std::map<std::string, std::set<std::string>>
+    {
+      QualType written = base.getType();
+      if (const CXXRecordDecl *p = pattern_of(r); p != r && p->hasDefinition())
+      {
+        p = p->getDefinition();
+        const auto index = static_cast<unsigned>(&base - r->bases_begin());
+        if (p->getNumBases() != r->getNumBases()) // `struct X : T...`
+          written = {};
+        else
+          written = (p->bases_begin() + index)->getType();
+      }
+      std::map<std::string, std::set<std::string>> slots;
+      if (!written.isNull())
+        slots = shape_of(written, base.getType(), [](const char *) { return std::string(); }).slots;
+      else
+        for (const auto &s : slots_of(base.getType()))
+          slots[s] = {""};
+      const auto own = lifetimes_of(record_of(base.getType()));
+      for (auto &[slot, names] : slots)
+        if (names.count("") && llvm::is_contained(own, slot))
+        {
+          names.erase("");
+          names.insert(slot);
+        }
+      return slots;
+    }
+
     // ---- Signatures -------------------------------------------------------------------------------
 
     struct Signature
@@ -2119,6 +2150,7 @@ namespace av
       auto null_test(const Expr *e) -> std::optional<std::pair<Place, bool>>;
       std::optional<State> m_else; // From test(): what holds when the condition is false.
       auto range_element(const Expr *e) -> std::optional<Result>;
+      auto slots_of_base(Slots slots, const CastExpr *cast) -> Slots;
 
       auto refuse_iterator(const Expr *e, const std::string &why) -> void;
       auto bare_iterator(const Expr *e) -> const Expr *;
@@ -2294,10 +2326,21 @@ namespace av
         {
           if (b.isVirtual())
             return bad("unsupported", "virtual base classes are not supported yet");
-          if (!slots_of(b.getType()).empty())
-            return bad("unsupported", "a base class that holds borrows is not supported yet");
           if (!check_type(b.getType(), loc, false))
             return false;
+          if (slots_of(b.getType()).empty())
+            continue;
+          if (holds_lambda(b.getType()))
+            return bad("unsupported", "a base class that is or holds a lambda with captures is not supported yet");
+          const auto own = slots_of(t);
+          for (const auto &[slot, names] : shape_of_base(r, b))
+            for (const auto &n : names)
+              if (n != "static" && !llvm::is_contained(own, n))
+                return bad("missing-lifetime",
+                           n.empty() ? "the base class of '" + r->getNameAsString() +
+                                           "' holds a borrow. Say which lifetime it has, as in Base<T AU_IN(a)>"
+                                     : "'" + r->getNameAsString() + "' has a base class with the lifetime '" + n +
+                                           "', so it needs AU_LIFETIME(" + n + ") too");
         }
       if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r))
       {
@@ -2619,6 +2662,33 @@ namespace av
       return {{{}, {{"", ids}}}, {}, false, {}, {}, -1, false};
     }
 
+    // What the base class part of an object holds, given what all of it holds.
+    auto Checker::slots_of_base(Slots slots, const CastExpr *cast) -> Slots
+    {
+      QualType from = cast->getSubExpr()->getType();
+      if (from->isPointerType())
+        from = from->getPointeeType();
+      const CXXRecordDecl *owner = record_of(from);
+      for (const CXXBaseSpecifier *step : cast->path())
+      {
+        Slots inner;
+        for (const CXXBaseSpecifier &b : owner->bases())
+          if (&b == step)
+            for (const auto &[slot, names] : shape_of_base(owner, b))
+            {
+              Ids &ids = inner[slot];
+              for (const auto &n : names)
+                if (const auto it = slots.find(n); it != slots.end())
+                  add(ids, it->second);
+                else if (n != "static")
+                  add(ids, all_of(slots));
+            }
+        slots = std::move(inner);
+        owner = record_of(step->getType());
+      }
+      return slots;
+    }
+
     auto Checker::eval_cast(const CastExpr *e) -> Result
     {
       const Expr *sub = e->getSubExpr();
@@ -2699,17 +2769,28 @@ namespace av
           if (!check_type(from, e->getExprLoc(), false))
             return {};
           const CXXRecordDecl *base = record_of(to);
-          if (!slots_of(from).empty() && (!base || base->isPolymorphic()))
+          bool forgets = !base;
+          if (base && base->isPolymorphic())
+            for (const auto &slot : slots_of(from)) // An overriding function can use all of them.
+            {
+              Slots one;
+              for (const auto &other : slots_of(from))
+                one[other];
+              one[slot] = {-1};
+              forgets |= all_of(slots_of_base(one, e)).empty();
+            }
+          if (!slots_of(from).empty() && forgets)
           {
             m_unit.error(e->getExprLoc(), "unsupported",
-                         "a class that holds borrows cannot be used through a base class with virtual functions yet, "
+                         "a class cannot be used through a base class with virtual functions that does not have all of "
+                         "its lifetimes, "
                          "because the borrows would be forgotten");
             return {};
           }
           Result r = eval(sub);
           if (!pointer)
           {
-            r.value.slots.clear();
+            r.value.slots = slots_of_base(r.value.slots, e);
             r.field_slots.clear();
             r.part = true;
           }
@@ -2908,7 +2989,16 @@ namespace av
       const Expr *base = e->IgnoreParenImpCasts();
       if (isa<CXXThisExpr>(base))
       {
-        return this_object();
+        // A member of a base class, perhaps of a base of that one.
+        std::vector<const CastExpr *> casts;
+        for (const Expr *x = e->IgnoreParens(); x != base; x = cast<ImplicitCastExpr>(x)->getSubExpr()->IgnoreParens())
+          if (const auto *c = cast<ImplicitCastExpr>(x);
+              c->getCastKind() == CK_UncheckedDerivedToBase || c->getCastKind() == CK_DerivedToBase)
+            casts.insert(casts.begin(), c);
+        Result r = this_object();
+        for (const CastExpr *c : casts)
+          r.value.slots = slots_of_base(std::move(r.value.slots), c);
+        return r;
       }
       if (const auto *op = dyn_cast<CXXOperatorCallExpr>(base); op && op->getOperator() == OO_Arrow)
       {
@@ -2989,7 +3079,9 @@ namespace av
       if (r.place)
         r.place->path.push_back(field);
       r.field_slots.clear();
-      if (direct && !lifetimes_of(cast<CXXRecordDecl>(field->getParent())).empty())
+      if (const auto *parent = cast<CXXRecordDecl>(field->getParent());
+          direct && !lifetimes_of(parent).empty() &&
+          record_of(r.place->root->type) == record_of(m_ctx.getCanonicalTagType(parent)))
         r.field_slots = shape.slots;
       return r;
     }
@@ -6799,12 +6891,29 @@ namespace av
             ready.insert(init->getMember()->getCanonicalDecl());
           if (!init->isMemberInitializer())
           {
-            // A base holds no borrows. Another constructor of this class may leave some in it.
             const auto from = m_temporaries.size();
             const Value v = rvalue(e);
             if (init->isDelegatingInitializer())
               for (const auto &[slot, ids] : v.slots)
                 add(m_state.values[m_this].slots[slot], ids);
+            else if (!all_of(v.slots).empty())
+            {
+              for (const CXXBaseSpecifier &b : ctor->getParent()->bases())
+              {
+                if (!same_type(b.getType(), QualType(init->getBaseClass(), 0)))
+                  continue;
+                for (const auto &[slot, names] : shape_of_base(ctor->getParent(), b))
+                {
+                  const auto it = v.slots.find(slot);
+                  const Ids ids = it == v.slots.end() ? all_of(v.slots) : it->second;
+                  for (const auto &n : names)
+                    if (n == "static")
+                      only_static(ids, "this base class", e->getExprLoc());
+                    else
+                      add(m_state.values[m_this].slots[n], ids);
+                }
+              }
+            }
             end_temporaries(from, e->getEndLoc());
             continue;
           }
