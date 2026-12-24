@@ -48,7 +48,7 @@ add_subdirectory(cli)
 
 # What the tools need while they run. src/shared/places.cpp has the same list. To install only this and not a part of
 # LLVM: cmake --install <build> --component auxid
-install(DIRECTORY validator/lean "${auxid_cli_ROOT}/templates" DESTINATION share/auxid COMPONENT auxid)
+install(DIRECTORY validator/lean "${auxid_cli_ROOT}/templates" "${auxid_cli_ROOT}/packages" DESTINATION share/auxid COMPONENT auxid)
 install(DIRECTORY "${auxid_cli_ROOT}/docs" DESTINATION share/auxid COMPONENT auxid)
 # For `auxid help`, which reads the declarations and the tests that show how they are used.
 set(library "${auxid_cli_ROOT}/libauxid")

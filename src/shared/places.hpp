@@ -18,7 +18,8 @@ namespace av
   auto lean_version() -> std::string; // For elan, such as leanprover/lean4:v4.20.0. Empty if it cannot be read.
   auto templates_dir() -> std::string;
   auto docs_dir() -> std::string;
-  auto library_dir() -> std::string; // The source of Auxid, for looking things up.
+  auto packages_dir() -> std::string; // What `auxid add package` offers. AUXID_PACKAGES names another one.
+  auto library_dir() -> std::string;  // The source of Auxid, for looking things up.
   auto debug_script() -> std::string;
   auto resource_dir() -> std::string; // The headers that Clang itself brings, such as stddef.h.
 

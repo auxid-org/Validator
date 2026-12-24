@@ -13,6 +13,7 @@
 #include "create.hpp"
 #include "database.hpp"
 #include "help.hpp"
+#include "packages.hpp"
 #include "paint.hpp"
 #include "places.hpp"
 #include "project.hpp"
@@ -84,6 +85,8 @@ namespace
     for (const std::string &f : files)
       if (!fs::exists(f))
         return fail(f + " does not exist");
+    if (const std::string wrong = cli::check_packages(p); !wrong.empty())
+      return fail(wrong);
     if (!prepare(p))
     {
       if (agent)
@@ -386,7 +389,8 @@ namespace
       "usage: auxid <command>\n"
       "\n"
       "  new [type] [name]   make a new project. In a terminal, it asks what you want\n"
-      "  add <what> <name>   make a class, source or test in the project\n"
+      "  add <what> <name>   make a class, source or test in the project, or add a package\n"
+      "  packages [words]    list the libraries that can be added\n"
       "  build [targets]     compile the project\n"
       "  test [name]         compile it, and run its tests\n"
       "  run [program]       compile it, and start it. Its arguments come after --\n"
@@ -419,6 +423,8 @@ auto main(int argc, const char **argv) -> int
     return cli::make_project(given);
   if (command == "add")
     return cli::add_files(given);
+  if (command == "packages")
+    return cli::list_packages(given);
   if (command == "build" || command == "test" || command == "run")
     return cli::build(command, given);
   if (command == "help" && !given.empty())

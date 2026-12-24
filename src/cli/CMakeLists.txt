@@ -14,6 +14,7 @@ auxid_add_tool(auxid
     help.cpp
     library.cpp
     main.cpp
+    packages.cpp
     project.cpp
     toml.cpp
 )

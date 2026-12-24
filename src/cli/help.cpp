@@ -10,6 +10,7 @@
 #include "help.hpp"
 
 #include "library.hpp"
+#include "packages.hpp"
 #include "paint.hpp"
 #include "places.hpp"
 #include "rules.hpp"
@@ -169,6 +170,19 @@ namespace cli
           for (Declaration &d :
                declarations_in(fs::path(f).lexically_relative(root).generic_string(), read(f).value_or("")))
             found.push_back(std::move(d));
+        // The packages of the project, with whole paths.
+        std::string why;
+        if (const auto p = read_project(why); p && p->found)
+          for (const auto &e : fs::directory_iterator(p->root / "packages", failed))
+          {
+            std::set<std::string> modules;
+            for (const auto &m : fs::recursive_directory_iterator(e.path() / "src", failed))
+              if (m.path().extension() == ".cppm" || m.path().extension() == ".ixx")
+                modules.insert(m.path().string());
+            for (const std::string &m : modules)
+              for (Declaration &d : declarations_in(m, read(m).value_or("")))
+                found.push_back(std::move(d));
+          }
         return found;
       }();
       return all;
@@ -216,6 +230,8 @@ namespace cli
 
     auto place_of(const Declaration &d) -> std::string
     {
+      if (fs::path(d.file).is_absolute())
+        return fs::path(d.file).lexically_proximate(fs::current_path()).generic_string() + ":" + std::to_string(d.line);
       const std::string root = fs::path(library_dir()).lexically_proximate(fs::current_path()).generic_string();
       // A path through many folders above is harder to read than a whole one.
       return (StringRef(root).starts_with("../../..") ? fs::path(library_dir()).generic_string() : root) + "/" +
@@ -493,6 +509,21 @@ namespace cli
     {
       outs() << paint(Color::Bold, r->name) << ", a rule of the validator\n  " << r->why << "\n  Fix: " << r->fix
              << "\n";
+      return 0;
+    }
+    if (print_package(asked))
+    {
+      // What it has, one line for each. Functions of classes are one question away.
+      std::string why;
+      const auto p = read_project(why);
+      const std::string dir = p ? (p->root / "packages" / asked / "").string() : "";
+      std::set<std::string> said;
+      for (const Declaration &d : declarations())
+        if (!dir.empty() && StringRef(d.file).starts_with(dir) &&
+            !any_of(declarations(), [&](const Declaration &c) { return c.is_class && full_name(c) == d.scope; }) &&
+            said.insert(d.scope + d.text).second)
+          outs() << (said.size() == 1 ? "\nWhat it has. 'auxid help <name>' says more about one:\n" : "") << "  "
+                 << paint(Color::Dim, d.scope + ":") << " " << d.text << "\n";
       return 0;
     }
     if (print_library(asked))

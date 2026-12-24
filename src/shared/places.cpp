@@ -13,6 +13,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <vector>
 
@@ -59,6 +60,12 @@ namespace av
   auto docs_dir() -> std::string
   {
     return place("docs", "docs");
+  }
+
+  auto packages_dir() -> std::string
+  {
+    const char *other = std::getenv("AUXID_PACKAGES");
+    return other && *other ? other : place("packages", "packages");
   }
 
   auto library_dir() -> std::string

@@ -38,6 +38,8 @@ auxid validate && auxid test
 |---------|------|
 | `new [type] [name]` | Makes a project with Auxid that builds, has tests, and passes as Strict. [More](docs/auxid.md#new-projects-and-files) |
 | `add class`, `source`, `test` | Makes a file in it, with everything around the code. [More](docs/auxid.md#new-projects-and-files) |
+| `add package <name>` | Adds a library by IASoft that was validated. [More](docs/auxid.md#packages) |
+| `packages [words]` | Lists those libraries |
 | `build [targets]` | Compiles the project |
 | `test [name]` | Compiles it, and runs its tests |
 | `run [program] [-- arguments]` | Compiles it, and starts it |

@@ -11,6 +11,7 @@
 
 #include "ask.hpp"
 #include "paint.hpp"
+#include "packages.hpp"
 #include "places.hpp"
 #include "toml.hpp"
 
@@ -187,12 +188,6 @@ namespace cli
     {
       const auto t = find_if(types(), [&](const Type &x) { return name == x.name; });
       return t == types().end() ? nullptr : &*t;
-    }
-
-    // Programs keep their code in a library of its own, for the tests.
-    auto code_target(const Project &p) -> std::string
-    {
-      return StringRef(p.type).ends_with("executable") ? p.name + "_code" : p.name;
     }
 
     auto replacements(const Project &p, const Type &type) -> Replace
@@ -423,6 +418,58 @@ namespace cli
     }
   } // namespace
 
+  auto code_target(const Project &p) -> std::string
+  {
+    return StringRef(p.type).ends_with("executable") ? p.name + "_code" : p.name;
+  }
+
+  auto add_to_command(StringRef text, StringRef command, StringRef after, StringRef line) -> std::optional<std::string>
+  {
+    size_t start = StringRef::npos; // Of the command that is wanted, with everything that is in it.
+    std::string inside;
+    int depth = 0;
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+      const char c = text[i];
+      if (c == '#')
+      {
+        i = std::min(text.find('\n', i), text.size()) - 1;
+        continue;
+      }
+      if (c == '"')
+      {
+        const size_t from = i;
+        for (++i; i < text.size() && text[i] != '"'; ++i)
+          i += text[i] == '\\';
+        inside += text.slice(from, i + 1);
+        continue;
+      }
+      if (c == '(' && depth++ == 0)
+      {
+        const StringRef name = text.take_front(i).rtrim(" \t").take_back(command.split('(').first.size());
+        start = name == command.split('(').first ? i : StringRef::npos;
+        inside.clear();
+        continue;
+      }
+      if (c == ')' && --depth == 0 && start != StringRef::npos)
+      {
+        SmallVector<StringRef> words;
+        SplitString(inside, words);
+        if (!words.empty() && words[0] == command.split('(').second && (after.empty() || is_contained(words, after)))
+        {
+          // After the last word. A comment behind it stays where it is.
+          const StringRef before = text.take_front(i);
+          const bool own_line = before.rsplit('\n').second.trim().empty();
+          const std::string end = own_line ? before.rsplit('\n').second.str() : "";
+          const StringRef kept = own_line ? before.rsplit('\n').first : before;
+          return (kept + "\n" + line + "\n" + end + text.drop_front(i)).str();
+        }
+      }
+      inside += c;
+    }
+    return std::nullopt;
+  }
+
   auto make_project(const Args &given) -> int
   {
     if (is_contained(given, "--help") || is_contained(given, "-h"))
@@ -556,6 +603,7 @@ namespace cli
              "  class <Name>        a class with its own file, and a test\n"
              "  source <name>       a file for functions, and its interface\n"
              "  test <name>         a file with tests\n"
+             "  package <name>      a library by IASoft. 'auxid packages' lists them\n"
              "\n"
              "Options:\n"
              "  --about=<text>      what it is for, for the comment\n"
@@ -585,56 +633,6 @@ namespace cli
       for (const StringRef w : words)
         out += w.take_front(1).upper() + w.drop_front(1).str();
       return out;
-    }
-
-    // Puts a line at the end of a CMake command, as in add_library(name ... <here>). `after` has to be in it too.
-    // Nothing if there is no such command.
-    auto add_to_command(StringRef text, StringRef command, StringRef after, StringRef line)
-        -> std::optional<std::string>
-    {
-      size_t start = StringRef::npos; // Of the command that is wanted, with everything that is in it.
-      std::string inside;
-      int depth = 0;
-      for (size_t i = 0; i < text.size(); ++i)
-      {
-        const char c = text[i];
-        if (c == '#')
-        {
-          i = std::min(text.find('\n', i), text.size()) - 1;
-          continue;
-        }
-        if (c == '"')
-        {
-          const size_t from = i;
-          for (++i; i < text.size() && text[i] != '"'; ++i)
-            i += text[i] == '\\';
-          inside += text.slice(from, i + 1);
-          continue;
-        }
-        if (c == '(' && depth++ == 0)
-        {
-          const StringRef name = text.take_front(i).rtrim(" \t").take_back(command.split('(').first.size());
-          start = name == command.split('(').first ? i : StringRef::npos;
-          inside.clear();
-          continue;
-        }
-        if (c == ')' && --depth == 0 && start != StringRef::npos)
-        {
-          SmallVector<StringRef> words;
-          SplitString(inside, words);
-          if (!words.empty() && words[0] == command.split('(').second && (after.empty() || is_contained(words, after)))
-          {
-            // After the last word. A comment behind it stays where it is.
-            const StringRef before = text.take_front(i);
-            const bool own_line = before.rsplit('\n').second.trim().empty();
-            const std::string end = own_line ? before.rsplit('\n').second.str() : "";
-            const StringRef kept = own_line ? before.rsplit('\n').first : before;
-            return (kept + "\n" + line + "\n" + end + text.drop_front(i)).str();
-          }
-        }
-        inside += c;
-      }
-      return std::nullopt;
     }
 
     // The module exports the new part, below its other imports.
@@ -673,6 +671,8 @@ namespace cli
 
   auto add_files(const Args &given) -> int
   {
+    if (!given.empty() && given[0] == "package")
+      return add_package({given.begin() + 1, given.end()});
     if (is_contained(given, "--help") || is_contained(given, "-h"))
       return add_usage(outs());
     std::string about;

@@ -16,6 +16,7 @@ set(suites
     cli/debug
     cli/help
     cli/install
+    cli/packages
     cli/questions
     migrate/migrate
     migrate/fix

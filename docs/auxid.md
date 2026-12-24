@@ -8,6 +8,8 @@ One command for every tool of Auxid. What the tools themselves can do is in guid
 |---------|------|
 | `new [type] [name]` | Makes a project with Auxid that builds, has tests, and passes as Strict. |
 | `add class`, `source`, `test` | Makes a file in it, with everything around the code. |
+| `add package <name>` | Adds a library by IASoft that was validated. [More](#packages) |
+| `packages [words]` | Lists those libraries |
 | `build [targets]` | Compiles the project |
 | `test [name]` | Compiles it, and runs its tests |
 | `run [program] [-- arguments]` | Compiles it, and starts it |
@@ -54,6 +56,24 @@ auxid build
 - `--agent` prints one line for each problem
 
 `auxid validate` has a build directory of its own, because it compiles the modules in another way.
+
+## Packages
+
+```bash
+auxid packages
+```
+
+lists the libraries that a project can add, and `auxid packages usb` those with a word. All of them are by IASoft: nobody else can publish one. A version is only on the list after it passed as Strict, and its tests passed.
+
+```bash
+auxid add package <name>
+```
+
+- The package becomes a git submodule in `packages/`, so git remembers its exact commit. There is no other lock file. It is always the source, never something that was compiled elsewhere
+- It is added to `CMakeLists.txt`, linked with the code of the project, and compiled with the same settings, such as the checks of indexes
+- `auxid help <name>` lists what it has, and `auxid help <name>::<function>` says more about one
+- With `believe` in `auxid.toml`, its marks count as checked. `auxid validate` refuses that if the package was changed, or is at a commit that is not on the list. Then nothing is checked, and the exit code is 2
+- Run it again for the newest version, or with `<name>@<version>` for another one. The list comes with these tools, so update them first
 
 ## Looking things up
 

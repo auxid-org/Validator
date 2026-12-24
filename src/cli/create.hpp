@@ -17,4 +17,11 @@ namespace cli
   auto make_project(const Args &given) -> int;
   // `auxid add`
   auto add_files(const Args &given) -> int;
+
+  // The target with the code of the project. Programs keep it in a library of its own, for the tests.
+  auto code_target(const Project &p) -> std::string;
+  // Puts a line at the end of a CMake command, as in add_library(name ... <here>). `after` has to be in it too.
+  // Nothing if there is no such command.
+  auto add_to_command(llvm::StringRef text, llvm::StringRef command, llvm::StringRef after, llvm::StringRef line)
+      -> std::optional<std::string>;
 } // namespace cli

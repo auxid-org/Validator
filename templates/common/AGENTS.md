@@ -22,6 +22,8 @@ auxid validate --agent --since=HEAD
 auxid test --agent
 ```
 
+Before you write something that a library could do, look for one with `auxid packages <words>`.
+
 `auxid build --agent` only compiles, `auxid test parser --agent` runs the tests with `parser` in their name, and `auxid run -- <arguments>` starts the program. They print the problems and nothing else. Add `--release` for an optimized build.
 
 ## New files
