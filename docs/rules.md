@@ -374,7 +374,7 @@ auto hole(std::string &s) -> std::size_t
 }
 ```
 
-**R19. A `unique_ptr`, a `shared_ptr` or a function pointer is only followed where it cannot be empty.** That is known after a comparison on the same path, after `make_unique`, or from an `AU_INVARIANT(m_p != nullptr)` of the class. Anything that may change it takes the knowledge away.
+**R19. A `unique_ptr`, a `shared_ptr` or a function pointer is only followed where it cannot be empty.** That is known after a comparison on the same path, after `make_unique` or a function that only returns such, or from an `AU_INVARIANT(m_p != nullptr)` of the class. A trusted `return` counts if the function has an `AU_ENSURES(r, r != nullptr)`. Anything that may change it takes the knowledge away.
 
 ```cpp
 auto checked(const std::unique_ptr<int> &p) -> int
