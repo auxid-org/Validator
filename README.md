@@ -176,6 +176,24 @@ auto f(const std::unique_ptr<int> &p) -> int
 
 It understands `if (p)`, `!p`, comparisons with `nullptr`, `&&`, `||`, `?:`, loops and early returns, and knows that `std::make_unique` never returns an empty one. Moving from `p`, or anything that could change it, means it has to be checked again. A result stored in a `bool` first is not understood. For an element of a container, name it first: `const auto &p = v[i];`.
 
+**A class can promise that a member is never empty.** Then its functions need no check:
+
+```cpp
+class Text
+{
+  std::unique_ptr<Impl> m_impl = std::make_unique<Impl>();
+  AU_INVARIANT(m_impl != nullptr);
+
+public:
+  auto size() const -> std::size_t
+  {
+    return m_impl->size; // Fine.
+  }
+};
+```
+
+auvld proves this kind of `AU_INVARIANT` itself: every constructor has to give the member a value before its body, and nothing may empty it later. Two functions cannot rely on it, because they also run on an object that was moved from: a destructor, and an `operator=` that is not `= default`. Several can be joined with `&&`. Any other `AU_INVARIANT` is only checked [while running](#runtime-checks).
+
 **A `shared_ptr` is checked in the same way, and what it leads to can only be read.** Another owner may be using the object at that moment, so changing it is an error (`mutable-from-shared`), even if the type is not `const`. To change it, let one owner keep it in a `unique_ptr`, or put a lock or an atomic inside. A `shared_ptr` with its own deleter, or made from a raw pointer, is not accepted.
 
 **The standard library must be built with its own checks.** An index out of range, or `*` on an empty `optional`, stops the program only then. Strict code that relies on this is an error (`unhardened`, once per file) without one of these flags:

@@ -475,6 +475,124 @@ namespace av
       return is_smart(t) || is_function_pointer(t);
     }
 
+    auto is_null(const Expr *e) -> bool;
+
+    // Adds the members that `e`, the condition of an AU_INVARIANT, says are not empty: `m_p`, `m_p != nullptr`, and
+    // several of those joined by &&. In a template this is the code as written.
+    auto add_promised(const Expr *e, std::set<const FieldDecl *> &out) -> void
+    {
+      e = e->IgnoreParenImpCasts();
+      if (const auto *c = dyn_cast<ExprWithCleanups>(e))
+        return add_promised(c->getSubExpr(), out);
+      if (const auto *c = dyn_cast<ExplicitCastExpr>(e))
+        return add_promised(c->getSubExpr(), out);
+      if (const auto *c = dyn_cast<CXXRewrittenBinaryOperator>(e))
+      {
+        if (c->getOperator() != BO_NE)
+          return;
+        const auto sides = c->getDecomposedForm();
+        if (is_null(sides.RHS) || is_null(sides.LHS))
+          add_promised(is_null(sides.RHS) ? sides.LHS : sides.RHS, out);
+        return;
+      }
+      const Expr *a = nullptr;
+      const Expr *b = nullptr;
+      if (const auto *c = dyn_cast<BinaryOperator>(e))
+      {
+        if (c->getOpcode() == BO_LAnd)
+        {
+          add_promised(c->getLHS(), out);
+          add_promised(c->getRHS(), out);
+          return;
+        }
+        if (c->getOpcode() != BO_NE)
+          return;
+        a = c->getLHS();
+        b = c->getRHS();
+      }
+      else if (const auto *o = dyn_cast<CXXOperatorCallExpr>(e))
+      {
+        if (o->getOperator() != OO_ExclaimEqual || o->getNumArgs() != 2)
+          return;
+        a = o->getArg(0);
+        b = o->getArg(1);
+      }
+      if (a)
+      {
+        if (is_null(b) || is_null(a))
+          add_promised(is_null(b) ? a : b, out);
+        return;
+      }
+      if (const auto *c = dyn_cast<CXXMemberCallExpr>(e);
+          c && c->getMethodDecl() && isa<CXXConversionDecl>(c->getMethodDecl()))
+        return add_promised(c->getImplicitObjectArgument(), out);
+      if (const auto *m = dyn_cast<MemberExpr>(e); m && isa<CXXThisExpr>(m->getBase()->IgnoreParenImpCasts()))
+        if (const auto *f = dyn_cast<FieldDecl>(m->getMemberDecl()))
+          out.insert(f->getCanonicalDecl());
+    }
+
+    // The members that a class promises are never empty, as in AU_INVARIANT(m_impl != nullptr).
+    auto promises_of(const CXXRecordDecl *r) -> std::vector<const FieldDecl *>
+    {
+      std::vector<const FieldDecl *> out;
+      if (!r || !r->hasDefinition() || r->isLambda() || in_std(r))
+        return out;
+      std::set<const FieldDecl *> named;
+      for (const CXXMethodDecl *m : invariants_of(pattern_of(r)))
+        if (const auto *body = dyn_cast_or_null<CompoundStmt>(m->getBody()); body && body->size() == 1)
+          if (const auto *ret = dyn_cast<ReturnStmt>(body->body_front()); ret && ret->getRetValue())
+            add_promised(ret->getRetValue(), named);
+      if (!named.empty())
+        for (const FieldDecl *f : r->getDefinition()->fields())
+          if (named.count(pattern_of(f)->getCanonicalDecl()) && may_be_empty(f->getType()) &&
+              !f->getType()->isReferenceType())
+            out.push_back(f);
+      return out;
+    }
+
+    auto is_promised(const FieldDecl *f) -> bool
+    {
+      return may_be_empty(f->getType()) && llvm::is_contained(promises_of(dyn_cast<CXXRecordDecl>(f->getParent())), f);
+    }
+
+    // True when a part of such an object can be empty after a move, although a class promises that it is not.
+    auto holds_promise(QualType t) -> bool
+    {
+      t = t.getCanonicalType();
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return holds_promise(a->getElementType());
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || t->isReferenceType() || t->isPointerType() || !r->hasDefinition())
+        return false;
+      if (in_std(r))
+      {
+        // Moving from the others leaves nothing in them.
+        static const std::set<std::string> keeps = {"optional", "pair", "tuple", "array"};
+        return keeps.count(std_name(r)) != 0 && llvm::any_of(type_args(r), holds_promise);
+      }
+      r = r->getDefinition();
+      return !promises_of(r).empty() ||
+             llvm::any_of(r->fields(), [](const FieldDecl *f) { return holds_promise(f->getType()); }) ||
+             llvm::any_of(r->bases(), [](const CXXBaseSpecifier &b) { return holds_promise(b.getType()); });
+    }
+
+    // True for make_unique and make_shared, which never give something empty.
+    auto makes_full(const Expr *e) -> bool
+    {
+      for (;;)
+      {
+        e = e->IgnoreImplicit()->IgnoreParens();
+        const auto *c = dyn_cast<CXXConstructExpr>(e);
+        if (!c || c->getNumArgs() != 1)
+          break;
+        e = c->getArg(0);
+      }
+      const auto *c = dyn_cast<CallExpr>(e);
+      const FunctionDecl *f = c ? c->getDirectCallee() : nullptr;
+      return f && in_std(f) && f->getDeclName().isIdentifier() &&
+             (f->getName() == "make_unique" || f->getName() == "make_shared");
+    }
+
     // Library functions that are only defined for some positions or for objects that are not empty. A hardened
     // library stops the program otherwise.
     auto has_precondition(const std::string &cls, const std::string &name) -> bool
@@ -1457,6 +1575,7 @@ namespace av
       bool read_only = false;      // The container is const, even though the element's type is not.
       bool must_be_static = false; // A field that is AU_IN(static), or something in it.
       bool part = false;           // A base of what `place` names, so assigning to it does not replace the whole.
+      const FieldDecl *promised = nullptr; // Set for a member that its class promises is never empty.
     };
 
     struct Access
@@ -1577,6 +1696,8 @@ namespace av
       std::vector<const Root *> m_captures;
       std::set<const Stmt *> m_visited; // Every expression that was evaluated.
       Ids m_escaped;                    // What the body leaves in something that outlives the call.
+      bool m_making = false;            // A constructor has not reached its body yet.
+      bool m_unsettled = false;         // *this may have been moved from, so what its class promises may not hold.
       std::set<const Root *> m_written; // Every variable borrowed mutably or written, directly.
       int m_call = -1;
       int m_calls = 0;
@@ -1894,6 +2015,11 @@ namespace av
       {
         if (mut && r.must_be_static)
           m_unit.error(loc, "unsupported", "a mutable borrow of something that must stay AU_IN(static)");
+        if (mut && r.promised)
+          m_unit.error(loc, "maybe-empty",
+                       "an AU_INVARIANT says that '" + r.promised->getNameAsString() +
+                           "' is never empty, and this could empty it. Only assign a new value that is not empty");
+        need_settled(r, loc);
         if (mut)
           make_mutable(r, loc);
         else
@@ -1904,10 +2030,46 @@ namespace av
           log_through(r.value.outer, mut, loc, nullptr);
           return r.value.outer;
         }
+        const bool keeps = m_unsettled && r.place->root == m_this && r.place->path.empty() && settled();
         access(*r.place, mut, mut ? EndedBy::MutableBorrow : EndedBy::SharedBorrow, loc);
+        if (keeps) // Whoever gets the object keeps what its class promises.
+          for (const FieldDecl *f : promises_of(record_of(m_this->type)))
+            m_state.full.insert(Place{m_this, true, {f}});
         Ids ids = r.value.outer;
         ids.insert(lend(*r.place, mut, loc, elements));
         return ids;
+      }
+
+      // True when every member of *this that is promised not to be empty has a value for sure.
+      auto settled() -> bool
+      {
+        const CXXRecordDecl *r = record_of(m_this->type);
+        const auto promised = promises_of(r);
+        return llvm::all_of(promised,
+                            [&](const FieldDecl *f) { return m_state.full.count(Place{m_this, true, {f}}); }) &&
+               llvm::none_of(r->getDefinition()->fields(),
+                             [](const FieldDecl *f) { return holds_promise(f->getType()); }) &&
+               llvm::none_of(r->getDefinition()->bases(),
+                             [](const CXXBaseSpecifier &b) { return holds_promise(b.getType()); });
+      }
+
+      auto unsettled(SourceLocation loc) -> void
+      {
+        m_unsettled = false; // Once is enough.
+        m_unit.error(loc, "maybe-empty",
+                     isa<CXXDestructorDecl>(m_f)
+                         ? "a destructor also runs after the object was moved from, and then an AU_INVARIANT that says "
+                           "a member is not empty does not hold. Check the member itself here"
+                         : "this operator can be called on an object that was moved from, and it has to give every "
+                           "member that an AU_INVARIANT says is not empty a new value first. Use = default if you can");
+      }
+
+      // A destructor or an operator= may run on an object that was moved from. Others would rely on its promises.
+      auto need_settled(const Result &r, SourceLocation loc) -> void
+      {
+        if (m_unsettled && r.place && r.place->root == m_this && holds_promise(type_at(*r.place)) &&
+            !(r.place->path.empty() && settled()))
+          unsettled(loc);
       }
 
       auto known_full(const Result &r) const -> bool
@@ -1918,6 +2080,7 @@ namespace av
       // Reads the value of an expression.
       auto load(Result r, SourceLocation loc) -> Value
       {
+        need_settled(r, loc);
         if (r.place)
         {
           access(*r.place, false, EndedBy::Read, loc);
@@ -1939,6 +2102,10 @@ namespace av
       {
         if (r.must_be_static)
           only_static(all_of(v.slots), "this field", loc);
+        if (r.promised && !v.full)
+          m_unit.error(loc, "maybe-empty",
+                       "an AU_INVARIANT says that '" + r.promised->getNameAsString() +
+                           "' is never empty, and this value may be. Check it first");
         if (!held.isNull() && drop_uses(held) && !(r.place && m_state.moved.count(*r.place) && moved_out(held)))
           alive(all_of(r.value.slots), loc);
         make_mutable(r, loc);
@@ -3301,6 +3468,13 @@ namespace av
     auto Checker::eval_field(Result r, const FieldDecl *field, const Expr *at, bool constant) -> Result
     {
       r.value.full = false;
+      r.promised = nullptr;
+      if (is_promised(field))
+      {
+        r.promised = field;
+        // Not known yet while a constructor makes the object, or when it may have been moved from.
+        r.value.full = !(r.place && r.place->root == m_this && (m_unsettled || m_making));
+      }
       if (field->getParent()->isUnion())
         m_unit.error(at->getExprLoc(), "banned", "nothing checks which member of a union is in use");
       if (field->isMutable())
@@ -4210,7 +4384,12 @@ namespace av
           const CXXRecordDecl *r = record_of(made->getTemplateArgs()[0].getAsType());
           if (r && is_modelled(r))
             handed(made->getTemplateArgs()[0].getAsType(), args, loc);
-          if (r && !is_modelled(r))
+          // A copy of one that exists, or one that is moved there.
+          const bool same =
+              r && args.size() == 1 && same_type(args[0]->getType(), made->getTemplateArgs()[0].getAsType());
+          if (same && !is_modelled(r))
+            handed(made->getTemplateArgs()[0].getAsType(), args, loc);
+          if (r && !is_modelled(r) && !same)
           {
             unsupported(at, name + " calling a constructor with arguments");
             return out;
@@ -5658,6 +5837,8 @@ namespace av
       if (const auto *method = dyn_cast<CXXMethodDecl>(m_f);
           m_this && !m_lambda && !isa<CXXDestructorDecl>(m_f) && method->getRefQualifier() != RQ_RValue)
         whole_again(m_this, loc);
+      if (m_unsettled && !m_lambda && !isa<CXXDestructorDecl>(m_f) && !settled())
+        unsettled(loc);
 
       alive(result, loc);
       const Ids kept_by_lambdas = all_of(m_state.values[m_kept].slots);
@@ -7419,6 +7600,9 @@ namespace av
         m_state.values[m_this].outer = {region("self")};
         for (const auto &[s, names] : m_sig.self.slots)
           m_state.values[m_this].slots[s] = isa<CXXConstructorDecl>(m_f) ? Ids{} : region_ids(names);
+        m_making = isa<CXXConstructorDecl>(m_f);
+        m_unsettled = m_f->isUserProvided() && holds_promise(m_this->type) &&
+                      (isa<CXXDestructorDecl>(m_f) || m_f->getOverloadedOperator() == OO_Equal);
         if (!isa<CXXConstructorDecl>(m_f))
           note_lambdas(m_this->type, all_of(m_state.values[m_this].slots));
       }
@@ -7469,8 +7653,12 @@ namespace av
             end_temporaries(from, e->getEndLoc());
             continue;
           }
-          if (isa<CXXDefaultInitExpr>(e))
+          if (const auto *d = dyn_cast<CXXDefaultInitExpr>(e))
+          {
+            if (makes_full(d->getExpr()))
+              m_state.full.insert(Place{m_this, true, {init->getMember()}});
             continue;
+          }
           const FieldDecl *field = init->getMember();
           const auto from = m_temporaries.size();
           const Shape shape =
@@ -7512,6 +7700,14 @@ namespace av
                          "this constructor leaves '" + f->getNameAsString() +
                              "' without a value. Give it one before the body",
                          {m_unit.note(f->getLocation(), "it is declared here")});
+
+      if (const auto *ctor = dyn_cast<CXXConstructorDecl>(m_f); ctor && !ctor->isDelegatingConstructor())
+        for (const FieldDecl *f : promises_of(ctor->getParent()))
+          if (!m_state.full.count(Place{m_this, true, {f}}))
+            m_unit.error(loc, "maybe-empty",
+                         "an AU_INVARIANT says that '" + f->getNameAsString() +
+                             "' is never empty, and this constructor may leave it so. Give it a value before the body");
+      m_making = false;
 
       const auto *body = dyn_cast<CompoundStmt>(m_f->getBody());
       if (!body)
@@ -7745,6 +7941,24 @@ namespace av
                          "the library would use this class's own operator new or delete, so it must be trusted");
         if (r->hasAttr<PackedAttr>())
           m_unit.error(loc, "banned", "a packed class has members that a reference cannot refer to");
+        for (const FieldDecl *f : promises_of(r))
+        {
+          const Expr *init = f->getInClassInitializer();
+          const bool by_itself =
+              r->needsImplicitDefaultConstructor() || llvm::any_of(r->ctors(), [](const CXXConstructorDecl *c) {
+                return c->isDefaultConstructor() && !c->isUserProvided() && !c->isDeleted();
+              });
+          if (r->isAggregate())
+            m_unit.error(f->getLocation(), "maybe-empty",
+                         "an AU_INVARIANT says that '" + f->getNameAsString() +
+                             "' is never empty, but anyone can make a " + name + " in which it is. Add a constructor");
+          else if (by_itself && !(init && makes_full(init)))
+            m_unit.error(
+                f->getLocation(), "maybe-empty",
+                "an AU_INVARIANT says that '" + f->getNameAsString() +
+                    "' is never empty, but the default constructor leaves it so. Give it an initial value from "
+                    "make_unique or make_shared");
+        }
         std::vector<const FieldDecl *> nameless; // Those that hold a borrow, but do not say so.
         for (const FieldDecl *f : r->fields())
         {
