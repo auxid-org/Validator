@@ -343,6 +343,19 @@ src/list.cpp:23: note: when this malloc fails, call 1 of it
 - **Tests that never end are a warning**, because a test may wait for a thread that has given up. A lower `--sanitize-timeout` helps here.
 - **The tests run many times**, so leave out those that must not, with `--sanitize-ctest=--exclude-regex=NAME`.
 
+### Threads in unusual orders
+
+Threads nearly always meet in the same order, so a mistake can stay hidden for years. `--orders=50` runs the tests as `--sanitize=thread` does, and then 50 times more. Each time, threads pause at a few other places in your code:
+
+```
+the program:0:0: error: while running: these tests fail when threads run in another order, such as AUVLD_ORDER=8: cache [sanitizer]
+```
+
+- **It finds** data races that ThreadSanitizer does not see in the usual order, tests that fail in another order, and an `AU_REQUIRES`, `AU_ENSURES`, `AU_INVARIANT` or `AU_ASSERT` that does. So assert what has to be true once all threads are done.
+- **To see it again**, keep the build with `--sanitize-dir=DIR`, and run the test in `DIR/thread` with that `AUVLD_ORDER` set. The same number pauses at the same places. That mostly gives the same result, but the system still decides when a thread runs.
+- **Each thread pauses for up to 0.2 seconds in all**, so a test that measures time may fail. Leave it out with `--sanitize-ctest=--exclude-regex=NAME`.
+- **It does not try every order.** More runs find more. This needs Clang.
+
 ### What to know about these checks
 
 - **They find mistakes, but prove nothing.** Only calls that a test makes are checked. auvld also learns nothing from an `AU_ASSERT`, because the program you ship does not check it.

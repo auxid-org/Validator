@@ -96,6 +96,11 @@ static llvm::cl::opt<unsigned> g_failures(
     llvm::cl::desc("Like --sanitize, and then run the tests up to this many times more. Each time, one call "
                    "that allocates memory or uses the system fails"),
     llvm::cl::init(0), llvm::cl::cat(g_category));
+static llvm::cl::opt<unsigned> g_orders(
+    "orders",
+    llvm::cl::desc("Like --sanitize=thread, and then run the tests this many times more. Each time, threads "
+                   "pause at other places, so that they meet in unusual orders"),
+    llvm::cl::init(0), llvm::cl::cat(g_category));
 static llvm::cl::opt<unsigned> g_sanitize_timeout("sanitize-timeout",
                                                   llvm::cl::desc("Seconds for each test (default: 300)"),
                                                   llvm::cl::init(300), llvm::cl::cat(g_category));
@@ -640,6 +645,7 @@ namespace
     o.keep_dir = g_sanitize_dir;
     o.seconds = g_sanitize_timeout;
     o.failures = g_failures;
+    o.orders = g_orders;
     for (const auto &f : parsed.getSourcePathList())
       o.files.push_back(fs::absolute(f).string());
     if (fixed_flags)
@@ -793,6 +799,14 @@ auto main(int argc, const char **argv) -> int
 
   if (g_failures != 0 && g_sanitize == "off")
     g_sanitize = "";
+  if (g_orders != 0)
+  {
+    const std::string kinds = g_sanitize;
+    if (kinds == "off")
+      g_sanitize = "thread";
+    else if (!llvm::StringRef(kinds).contains("thread"))
+      g_sanitize = (kinds.empty() ? "address,undefined" : kinds) + ",thread";
+  }
   options.find_failures = g_failures != 0;
   options.find_promises = g_sanitize != "off";
   options.inputs = g_inputs.getNumOccurrences() != 0 ? g_inputs.getValue() : options.find_promises ? 200 : 0;

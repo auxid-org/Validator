@@ -23,6 +23,7 @@ namespace av
     std::vector<std::string> ctest_args; // Added when its tests are run.
     std::string keep_dir;                // Where to build, instead of a temporary directory that is removed.
     unsigned failures = 0;               // How often to run them again with a call that fails.
+    unsigned orders = 0;                 // How often to run them again with threads in another order.
     unsigned seconds = 300;              // For each test, or for the program.
   };
 

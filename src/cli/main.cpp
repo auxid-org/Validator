@@ -362,7 +362,8 @@ namespace
     for (const std::string &b : p.believe)
       args.push_back("--believe=" + b);
     if (std::any_of(options.begin(), options.end(), [](const std::string &o) {
-          return StringRef(o).starts_with("--sanitize") || StringRef(o).starts_with("--failures");
+          return StringRef(o).starts_with("--sanitize") || StringRef(o).starts_with("--failures") ||
+                 StringRef(o).starts_with("--orders");
         }))
     {
       for (const std::string &c : p.sanitize_cmake)

@@ -91,6 +91,48 @@ AU_TRUSTED("wrong on purpose") auto f(int) -> int
   return right() + second() + size();
 }
 '''
+# Each step is atomic, but not all of them together. Only seen if one thread waits in the middle.
+LOST = START + '''#include <atomic>
+AU_TRUSTED("wrong on purpose") auto f() -> int
+{
+  static std::atomic<int> n = 0;
+  const auto add = [] {
+    const int old = n.load();
+    if (old >= 0)
+      n.store(old + 1);
+  };
+  std::thread a(add);
+  std::thread b(add);
+  a.join();
+  b.join();
+  return n;
+}
+'''
+# A race that only happens if one thread looks while the other one works.
+RARE = START + '''#include <atomic>
+AU_TRUSTED("wrong on purpose") auto f() -> int
+{
+  static std::atomic<int> state = 0;
+  static int data = 0;
+  for (int i = 0; i < 20; ++i)
+  {
+    std::thread a([] {
+      state.store(1);
+      if (state.load() == 1)
+        data = 1;
+      state.store(2);
+    });
+    std::thread b([] {
+      if (state.load() == 1)
+        data = 2;
+    });
+    a.join();
+    b.join();
+  }
+  return data;
+}
+'''
+ENDS = "\nAU_TRUSTED(\"the program\") auto main() -> int { return f() == 2 ? 0 : 1; }\n"
 RETRIES = START + '''#include <cstdlib>
 AU_TRUSTED("tries again") auto f() -> int
 {
@@ -340,6 +382,12 @@ CASES = [
     (*F, "failing calls, but none can", CLEAN + MAIN % "f()", [*ON, "--failures=5"], 0, "the files have none that can"),
     (*F, "failing call, tried again", RETRIES + MAIN % "f()", [*ON, "--failures=5", "--sanitize-timeout=5"], 0, "0 problems"),
     (*F, "failing call that never ends", RETRIES.replace("++tries < 3", "true") + MAIN % "f()", [*ON, "--failures=5", "--sanitize-timeout=5"], 0, "the tests do not end if this malloc fails", "a.cpp:13:1: warning"),
+    # With bad luck, these two already fail in the usual order.
+    (*F, "lost update", LOST + ENDS, ["--orders=60", "--inputs=0"], 1, "with an error w"),
+    (*F, "no lost update", LOST.replace("n.store(old + 1)", "++n") + ENDS, ["--orders=10", "--inputs=0"], 0, "orders: the tests ran 10 times more with threads in other orders, 0 new problems"),
+    (*P, "lost update in a project", LOST + ENDS, TEST, ["--orders=60", "--inputs=0"], 1, "these tests fail w"),
+    (*F, "rare race", RARE + MAIN % "f()", ["--orders=60", "--inputs=0"], 1, "data race"),
+    (*F, "orders and the other sanitizers", LOST.replace("n.store(old + 1)", "++n") + ENDS, ["--sanitize", "--orders=1", "--inputs=0"], 0, "sanitizers (address,undefined): the program ran", "orders: "),
     (*P, "failing calls in a project", FAILS + MAIN % "f(1)", TEST, [*ON, "--failures=20"], 1, "3 problems", "a.cpp:19"),
     (*F, "promise that holds", ENSURES + MAIN % "f(8)", ON, 0, "0 errors"),
     (*F, "promises of all kinds", PROMISES, ON, 0, "ran, 0 problems\n1 file"),

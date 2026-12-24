@@ -218,7 +218,7 @@ namespace av
               heading = next.trim().rtrim(':').str();
               if (places.empty())
                 heading.clear();
-              taken = false;
+              taken = StringRef(heading).starts_with("As if synchronized via sleep"); // Often the pauses of --orders.
             }
           }
           for (Note &n : places) // Addresses change from run to run.
@@ -350,18 +350,21 @@ namespace av
       return all;
     }
 
-    auto flags_of(const Kind &k) -> std::vector<std::string>
+    auto flags_of(const Kind &k, bool orders) -> std::vector<std::string>
     {
       std::string names = k.name;
       if (StringRef(names).contains("undefined"))
         names += ",float-cast-overflow"; // Undefined behavior too, but not part of the group.
       // The project may ask for some checks to stop without a word. Here they have to say what they found.
-      return {"-fsanitize=" + names,
-              "-fno-sanitize-trap=all",
-              "-fno-sanitize-recover=all",
-              "-fno-omit-frame-pointer",
-              "-DRIGID_RUNTIME_VALIDATION=1", // AU_REQUIRES and AU_ASSERT are checked too.
-              "-g"};
+      std::vector<std::string> flags = {"-fsanitize=" + names,
+                                        "-fno-sanitize-trap=all",
+                                        "-fno-sanitize-recover=all",
+                                        "-fno-omit-frame-pointer",
+                                        "-DRIGID_RUNTIME_VALIDATION=1", // AU_REQUIRES and AU_ASSERT are checked too.
+                                        "-g"};
+      if (orders && k.thread)
+        flags.push_back("-fsanitize-coverage=edge,trace-pc,trace-stores"); // Where PAUSES gets called.
+      return flags;
     }
 
     // On Windows, AddressSanitizer is a library next to Clang that programs only find through PATH.
@@ -388,7 +391,7 @@ namespace av
     {
       const std::string old = fs::absolute(o.build_dir).lexically_normal().string();
       std::string flags;
-      for (const auto &f : flags_of(kind))
+      for (const auto &f : flags_of(kind, o.orders != 0))
         flags += (flags.empty() ? "" : " ") + f;
       const std::string checked = overlay.empty() ? "" : " -w -ivfsoverlay \"" + overlay + "\"";
       std::string script;
@@ -497,7 +500,7 @@ namespace av
                      const std::string &overlay, const std::string &object) -> bool
     {
       std::vector<std::string> args = o.flags;
-      for (const auto &f : flags_of(kind))
+      for (const auto &f : flags_of(kind, o.orders != 0))
         args.push_back(f);
       if (!overlay.empty())
         args.insert(args.end(), {"-w", "-ivfsoverlay", overlay});
@@ -634,20 +637,105 @@ __attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_
 }
 )code";
 
+    // Lets threads pause at branches and before they store something. AUVLD_ORDER says how often, how long and where.
+    // ThreadSanitizer does not see this code, so it is no synchronization that could hide a race.
+    constexpr const char *PAUSES = R"code(
+#include <cerrno>
+#include <cstdlib>
+#include <time.h>
+
+static unsigned g_threads = 0;
+static __thread unsigned t_random = 0; // 0 before the first call of a thread.
+static __thread unsigned t_pauses = 0;
+static __thread unsigned t_left = 0;   // Microseconds that this thread may still pause.
+
+static void pause_for(unsigned microseconds)
+{
+  const int before = errno;
+  const unsigned cost = microseconds + 50; // A short pause takes longer than asked for.
+  t_left -= cost < t_left ? cost : t_left;
+  const timespec time = {0, static_cast<long>(microseconds) * 1000};
+  nanosleep(&time, nullptr);
+  errno = before;
+}
+
+static void maybe_pause(void *place)
+{
+  static const char *const chosen = std::getenv("AUVLD_ORDER");
+  static const unsigned order = chosen ? static_cast<unsigned>(std::atoi(chosen)) : 0;
+  if (order == 0)
+    return;
+  if (t_random == 0)
+  {
+    const unsigned id = __atomic_add_fetch(&g_threads, 1, __ATOMIC_RELAXED);
+    t_random = (order * 2654435761u ^ id * 2246822519u) | 1;
+    t_left = 200000;
+    if (id > 1 && (t_random >> 8) % 4 == 0)
+      pause_for((t_random >> 10) % 3000); // Threads also start in another order.
+  }
+  if (t_left == 0 || __atomic_load_n(&g_threads, __ATOMIC_RELAXED) < 2)
+    return;
+  // Every order has a few places of its own where all threads pause. Programs are loaded at other addresses each time,
+  // but always at the start of a page, so what is below that is the same.
+  unsigned hash = (static_cast<unsigned>(reinterpret_cast<unsigned long>(place)) & 4095) * 2654435761u ^ order * 40503u;
+  hash = (hash ^ hash >> 15) * 2246822519u;
+  if ((hash >> 16 & ((2u << order % 4) - 1)) != 0)
+    return;
+  t_random ^= t_random << 13;
+  t_random ^= t_random >> 17;
+  t_random ^= t_random << 5;
+  // Less and less often, so that a loop does not use up all of the time.
+  if ((t_random >> 4) % (1 + t_pauses / 4) != 0)
+    return;
+  ++t_pauses;
+  pause_for((t_random >> 16) % (order % 3 == 0 ? 100 : 2000));
+}
+
+extern "C"
+{
+  void __sanitizer_cov_trace_pc() { maybe_pause(__builtin_return_address(0)); }
+  void __sanitizer_cov_store1(unsigned char *) { maybe_pause(__builtin_return_address(0)); }
+  void __sanitizer_cov_store2(unsigned short *) { maybe_pause(__builtin_return_address(0)); }
+  void __sanitizer_cov_store4(unsigned *) { maybe_pause(__builtin_return_address(0)); }
+  void __sanitizer_cov_store8(unsigned long long *) { maybe_pause(__builtin_return_address(0)); }
+  void __sanitizer_cov_store16(__int128 *) { maybe_pause(__builtin_return_address(0)); }
+}
+)code";
+
     // Without anything from the C++ library, because it is linked into C programs too.
-    auto compile_switch(const std::string &compiler, const std::string &dir, std::string &object) -> bool
+    auto compile_helper(const std::string &compiler, const std::string &dir, bool orders, std::string &object) -> bool
     {
       std::error_code ec;
       fs::create_directories(dir, ec);
-      raw_fd_ostream(dir + "/failures.cpp", ec) << SWITCH;
-      object = dir + "/failures.o";
+      raw_fd_ostream(dir + "/helper.cpp", ec) << SWITCH << (orders ? PAUSES : "");
+      object = dir + "/helper.o";
       if (!ec && run(compiler,
                      {"-std=c++20", "-fPIC", "-w", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-c",
-                      dir + "/failures.cpp", "-o", object},
-                     dir + "/failures.txt") == 0)
+                      dir + "/helper.cpp", "-o", object},
+                     dir + "/helper.txt") == 0)
         return true;
-      errs() << tail(read(dir + "/failures.txt"), 30) << "what makes calls fail could not be compiled\n";
+      errs() << tail(read(dir + "/helper.txt"), 30)
+             << "what --failures and --orders link into the program could not be compiled\n";
       return false;
+    }
+
+    auto ran_too_long(const std::string &printed) -> bool
+    {
+      return StringRef(printed).contains("***Timeout") || StringRef(printed).contains("timed out");
+    }
+
+    // The names of the tests that failed, from what ctest printed.
+    auto failed_tests(const std::string &printed) -> std::string
+    {
+      std::string failed;
+      SmallVector<StringRef> lines;
+      SmallVector<StringRef> m;
+      StringRef(printed).split(lines, '\n');
+      const Regex one("^[ \t]+[0-9]+ - ([^ ]+) \\(");
+      for (const StringRef l : lines)
+        if (one.match(l, &m))
+          failed += (failed.empty() ? "" : ", ") + m[1].str();
+      return failed;
     }
 
     // Runs the tests again and again, with another call failing each time. Returns what to say about it.
@@ -697,8 +785,7 @@ __attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_
         for (const auto &e : fs::directory_iterator(reports, ec))
           reader.add(read(e.path().string()), false);
         reader.put_new_checks(before);
-        if (const std::string printed = read(log);
-            StringRef(printed).contains("***Timeout") || StringRef(printed).contains("timed out"))
+        if (ran_too_long(read(log)))
         {
           // Only a warning, because a test may wait for a thread that has given up, as it should.
           reader.put(file, line, "1", "the tests do not end if this " + name.str() + " fails", {}, "sanitizer", false);
@@ -712,6 +799,50 @@ __attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_
       return "failures: " + std::to_string(calls.size()) + (calls.size() == 1 ? " call" : " calls") +
              " that can fail reached, " + std::to_string(runs) + " of " + std::to_string(todo.size()) +
              " runs with one failing done, " + std::to_string(problems) + " problems";
+    }
+
+    // Runs the tests again and again, with threads that pause at other places. Returns what to say about it.
+    auto try_orders(Results &results, const SanitizeOptions &o, bool project, const std::string &source,
+                    const std::string &reports, const std::string &dir, const Reader &before, bool passed,
+                    const std::function<int(const std::string &)> &run_tests) -> std::string
+    {
+      unsigned problems = 0;
+      std::set<std::string> failed;
+      for (unsigned order = 1; order <= o.orders; ++order)
+      {
+        std::error_code ec;
+        for (const auto &e : fs::directory_iterator(reports, ec))
+          fs::remove(e.path(), ec);
+        set_env("AUVLD_ORDER", std::to_string(order));
+        const std::string log = dir + "/order.txt";
+        const int code = run_tests(log);
+        set_env("AUVLD_ORDER", "");
+
+        const size_t found = results.diagnostics.size();
+        Reader reader(results, source, project, o.files);
+        for (const auto &e : fs::directory_iterator(reports, ec))
+          reader.add(read(e.path().string()), false);
+        const std::string printed = read(log);
+        const bool silent = fs::is_empty(reports, ec) && !StringRef(printed).contains(": panic: ");
+        reader.add(printed, false);
+        reader.put_new_checks(before);
+        if (ran_too_long(printed))
+          reader.put("", "0", "0", "the tests do not end in time in another order of threads", {}, "sanitizer", false);
+        else if (const std::string which = project ? failed_tests(printed) : "the program";
+                 code != 0 && passed && silent && failed.insert(which).second)
+          reader.put("", "0", "0",
+                     (project ? "these tests fail" : "the program ends with an error") +
+                         std::string(" when threads run in another order, such as AUVLD_ORDER=") +
+                         std::to_string(order) + (project ? ": " + which : ""),
+                     {});
+        for (size_t i = found; i < results.diagnostics.size(); ++i)
+          if (Diagnostic &d = results.diagnostics[i]; d.line != 0)
+            d.notes.push_back(
+                {d.file, d.line, "threads had to pause for this. The order was AUVLD_ORDER=" + std::to_string(order)});
+        problems += reader.count();
+      }
+      return "orders: the tests ran " + std::to_string(o.orders) + " times more with threads in other orders, " +
+             std::to_string(problems) + " new problems";
     }
   } // namespace
 
@@ -749,8 +880,8 @@ __attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_
     const std::string base = o.keep_dir.empty() ? scratch : fs::absolute(o.keep_dir).string();
     std::string overlay = check_promises(results, base + "/checked");
     std::string unchecked;
-    std::string object; // What decides which call fails.
-    if (!overlay.empty())
+    std::string object; // What decides which call fails, and where threads pause.
+    if (!overlay.empty() || o.orders != 0)
     {
       std::string compiler = compiler_for_files();
       if (project)
@@ -760,10 +891,15 @@ __attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_
       if (run(compiler, {"--version"}, base + "/version.txt") != 0 ||
           !StringRef(read(base + "/version.txt")).contains("clang"))
       {
+        if (o.orders != 0)
+        {
+          errs() << "--orders needs Clang, but this is built with " << compiler << "\n";
+          return {false, ""};
+        }
         overlay.clear();
         unchecked = "AU_ENSURES and AU_INVARIANT were not checked while running, because that needs Clang";
       }
-      else if (o.failures != 0 && !compile_switch(compiler, base, object))
+      else if (o.failures + o.orders != 0 && !compile_helper(compiler, base, o.orders != 0, object))
         return {false, ""};
     }
     for (const Kind &kind : kinds)
@@ -829,7 +965,7 @@ __attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_
         return project ? run("ctest", args, log) : run(dir + "/program" + EXE, {}, log, o.seconds);
       };
       const std::string sites = dir + "/sites.txt";
-      const bool failing = !object.empty() && !overlay.empty() && !kind.thread;
+      const bool failing = o.failures != 0 && !object.empty() && !overlay.empty() && !kind.thread;
       if (failing)
       {
         fs::remove(sites, ec);
@@ -857,25 +993,20 @@ __attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_
       if (code != 0 && ran != 0 && reader.count() == 0)
       {
         errs() << tail(printed, 40);
-        std::string failed;
-        SmallVector<StringRef> lines;
-        SmallVector<StringRef> m;
-        StringRef(printed).split(lines, '\n');
-        const Regex one("^[ \t]+[0-9]+ - ([^ ]+) \\(");
-        for (const StringRef l : lines)
-          if (one.match(l, &m))
-            failed += (failed.empty() ? "" : ", ") + m[1].str();
-        reader.put("", "0", "0",
-                   (project ? "these tests fail with " + kind.name + ", although it reports nothing: " + failed
-                            : "the program ended with an error with " + kind.name),
-                   {});
+        reader.put(
+            "", "0", "0",
+            (project ? "these tests fail with " + kind.name + ", although it reports nothing: " + failed_tests(printed)
+                     : "the program ended with an error with " + kind.name),
+            {});
       }
       out.summary += (out.summary.empty() ? "" : "\n") + std::string("sanitizers (") + kind.name +
                      "): " + (project ? std::to_string(ran) + " tests" : std::string("the program")) + " ran, " +
                      std::to_string(reader.count()) + " problems";
       if (const size_t quiet = reader.quiet_panics(); quiet != 0)
         out.summary += ", and " + std::to_string(quiet) + " runtime checks failed in tests that passed";
-      if (o.failures != 0 && !failing)
+      if (o.orders != 0 && kind.thread)
+        out.summary += "\n" + try_orders(results, o, project, source, reports, dir, reader, code == 0, run_tests);
+      if (o.failures != 0 && !failing && (!kind.thread || kinds.size() == 1))
         out.summary += std::string("\nfailures: no call was made to fail, because ") +
                        (kind.thread         ? "that is only done with the other sanitizers"
                         : unchecked.empty() ? "the files have none that can"
