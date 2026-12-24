@@ -1,6 +1,6 @@
 # @NAME@
 
-```bash
+@ABOUT@```bash
 cmake --list-presets
 cmake --preset @NAME@-<platform>
 cmake --build --preset @NAME@-<platform> --config Release

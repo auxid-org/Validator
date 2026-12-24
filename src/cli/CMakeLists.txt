@@ -8,7 +8,10 @@
 # Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 auxid_add_tool(auxid
+    ask.cpp
+    create.cpp
     main.cpp
+    project.cpp
     toml.cpp
 )
 
@@ -27,7 +30,7 @@ if(EXISTS "${library}/.git")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${git_dir}/HEAD")
     endif()
 endif()
-set_source_files_properties(main.cpp PROPERTIES COMPILE_DEFINITIONS
+set_source_files_properties(main.cpp create.cpp PROPERTIES COMPILE_DEFINITIONS
     "AUXID_LIBRARY_VERSION=\"${library_version}\";AUXID_LIBRARY_REF=\"${library_ref}\"")
 
 # It runs the other tools.

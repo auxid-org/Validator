@@ -11,6 +11,7 @@
 #include "hints.hpp"
 #include "link.hpp"
 #include "modules.hpp"
+#include "paint.hpp"
 #include "places.hpp"
 #include "rules.hpp"
 #include "sanitize.hpp"
@@ -460,8 +461,10 @@ public:
     }
     for (const auto &d : r.diagnostics)
     {
-      llvm::outs() << d.file << ":" << d.line << ":" << d.column << ": " << (d.error ? "error" : "warning") << ": "
-                   << d.text << " [" << d.rule << "]\n";
+      llvm::outs() << d.file << ":" << d.line << ":" << d.column << ": "
+                   << av::paint(d.error ? av::Color::Red : av::Color::Yellow, d.error ? "error" : "warning") << ": "
+                   << av::paint(av::Color::Bold, d.text) << " " << av::paint(av::Color::Dim, "[" + d.rule + "]")
+                   << "\n";
       constexpr size_t MOST = 10; // --json has them all.
       for (size_t i = 0; i < d.notes.size() && i < MOST; ++i)
         llvm::outs() << d.notes[i].file << ":" << d.notes[i].line << ": note: " << d.notes[i].text << "\n";
@@ -869,8 +872,13 @@ auto main(int argc, const char **argv) -> int
     const int code = tool.run(&factory);
     status = status == 1 || code == 1 ? 1 : std::max(status, code);
   };
+  av::Progress progress;
+  size_t file_number = 0;
   for (const std::string &file : parsed->getSourcePathList())
   {
+    if (!g_agent && !g_json && parsed->getSourcePathList().size() > 1)
+      progress.show("checking " + std::to_string(++file_number) + "/" +
+                    std::to_string(parsed->getSourcePathList().size()) + " " + av::shorten(file));
     // It can be compiled into several programs.
     const auto commands = parsed->getCompilations().getCompileCommands(getAbsolutePath(file));
     if (commands.size() < 2)
@@ -879,6 +887,7 @@ auto main(int argc, const char **argv) -> int
       for (const CompileCommand &c : commands)
         read(OneCommand(c), file);
   }
+  progress.clear();
   if (status != 0)
     llvm::errs() << modules.failures();
   av::SanitizeResult sanitized{true, ""};
@@ -997,7 +1006,9 @@ auto main(int argc, const char **argv) -> int
     report(results);
   if (!g_json && !g_agent)
   {
-    llvm::outs() << results.checked.size() << " Strict functions checked, " << results.errors() << " errors\n";
+    const unsigned errors = results.errors();
+    llvm::outs() << (ok ? av::paint(av::Color::Green, "PASSED") : av::paint(av::Color::Red, "FAILED")) << ": "
+                 << results.checked.size() << " Strict functions checked, " << errors << " errors\n";
     if (!believed.empty())
       llvm::outs() << believed << "\n";
     if (const std::string built = modules.summary(); !built.empty())

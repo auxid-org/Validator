@@ -22,6 +22,8 @@ To compile projects you also need Clang (`brew install llvm` on macOS, version 2
 auxid new executable Hello
 ```
 
+It asks for the rest, such as the license.
+
 ```bash
 cd Hello && auxid validate
 ```
@@ -30,7 +32,8 @@ cd Hello && auxid validate
 
 | Command | Does |
 |---------|------|
-| `new <type> <name>` | Makes a project with Auxid that builds, and passes as Strict. `auxid new` lists the types. The project gets the version of Auxid that these tools were tested with, as a git submodule in `libauxid`, and `--auxid=<url>#<tag>` takes another one. Its `AGENTS.md` tells AI agents how to work in it |
+| `new [type] [name]` | Makes a project with Auxid that builds, has tests, and passes as Strict. [More](#new-projects-and-files) |
+| `add class`, `source`, `test` | Makes a file in it, with everything around the code. [More](#new-projects-and-files) |
 | `validate [files]` | [Checks](docs/validator.md) the project, or some files or folders of it |
 | `prove` | Also checks the [Lean proofs](docs/validator.md#how-proofs-are-checked) of functions that have one |
 | `report` | Also lists trusted code with its reasons, and what needs a proof |
@@ -49,6 +52,22 @@ Each tool is also a program of its own, for projects that do not want `auxid`:
 | `auxid-migrate` | Moves a project to Strict, and out again | [docs/migrate.md](docs/migrate.md) |
 
 [docs/rules.md](docs/rules.md) says what Strict code may do, and what that is meant to guarantee.
+
+## New projects and files
+
+`auxid new` asks for a name, type, description, author and license, which Auxid to use, and whether you want tests and a git repository. Each of them is also an option, and what you give is not asked. Without a terminal, as in CI or for an AI agent, nothing is ever asked:
+
+```bash
+auxid new executable Hello --license=mit --description="Says hello." --yes
+```
+
+`auxid new --help` lists all options, types and licenses. The project gets the version of Auxid that these tools were tested with, as a git submodule in `libauxid`. `--auxid=latest` takes the newest release instead, and `--auxid=<url>#<tag>` any other. Its `AGENTS.md` tells AI agents how to work in it.
+
+```bash
+auxid add class HttpClient --about="Sends requests to one server."
+```
+
+This makes the interface, the source and a test, with the license header, module lines and namespace, and adds them to `CMakeLists.txt`. `auxid add source <name>` is for functions, and `auxid add test <name>` for more tests. What it makes builds and passes as Strict before you write a line. `--agent` prints only the files, each with the line where the code goes.
 
 ## Settings of a project
 
@@ -69,6 +88,7 @@ cmake = ["-DMY_OPTION=ON"]
 
 | Setting | Means |
 |---------|-------|
+| `project.name`, `type`, `description`, `author`, `license` | Written by `auxid new`, and used by `auxid add`. The license is an [SPDX](https://spdx.org/licenses/) name, or `proprietary` |
 | `validate.profile`, `validate.compliance` | As the options of the validator |
 | `validate.paths` | Only check these files and folders |
 | `libraries.exclude` | Other people's libraries. They are treated like system headers: not checked, and Strict code needs a wrapper with trusted code to call them |

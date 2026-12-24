@@ -28,6 +28,6 @@ include(cmake/find_deps.cmake)
 add_subdirectory(src)
 
 option(@NAME@_BUILD_TESTS "Build unit tests" ${@NAME@_IS_TOP_LEVEL})
-if(@NAME@_BUILD_TESTS)
+if(@NAME@_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
     add_subdirectory(tests)
 endif()

@@ -1,4 +1,6 @@
-add_library(@NAME@ @LIB@ cpp/@NAME@.cpp)
+add_library(@NAME@ @LIB@
+    cpp/@NAME@.cpp
+)
 
 target_include_directories(@NAME@ PUBLIC
     $<BUILD_INTERFACE:${@NAME@_ROOT}/include>

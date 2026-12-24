@@ -1,5 +1,6 @@
 # Settings of the auxid command. Only it reads this file, and passes them on to the other tools.
 
+@PROJECT@
 [validate]
 profile = "strict"
 compliance = "error"

@@ -9,10 +9,12 @@
 
 // Only a front end. It finds out what to pass to the other programs, which all work without it.
 
+#include "create.hpp"
 #include "database.hpp"
+#include "paint.hpp"
 #include "places.hpp"
+#include "project.hpp"
 #include "system.hpp"
-#include "toml.hpp"
 
 #include <clang/Basic/Version.h>
 #include <llvm/ADT/StringRef.h>
@@ -37,52 +39,12 @@
 
 using namespace llvm;
 namespace fs = std::filesystem;
-using av::shorten;
+using av::Color, av::paint, av::shorten;
+using cli::Args, cli::Project, cli::PROJECT_FILE, cli::fail, cli::read, cli::read_project, cli::run, cli::run_shown,
+    cli::write;
 
 namespace
 {
-  using Args = std::vector<std::string>;
-
-  constexpr const char *PROJECT_FILE = "auxid.toml";
-
-  auto fail(const Twine &why) -> int
-  {
-    errs() << "auxid: " << why << "\n";
-    return 2;
-  }
-
-  auto read(const std::string &path) -> std::optional<std::string>
-  {
-    const auto text = MemoryBuffer::getFile(path);
-    return text ? std::optional((*text)->getBuffer().str()) : std::nullopt;
-  }
-
-  auto write(const fs::path &path, StringRef text) -> bool
-  {
-    std::error_code failed;
-    fs::create_directories(path.parent_path(), failed);
-    raw_fd_ostream out(path.string(), failed);
-    if (failed)
-      return false;
-    out << text;
-    return true;
-  }
-
-  // Runs a program. With a log, everything that it prints goes there.
-  auto run(const std::string &program, Args args, const std::string &log = "") -> int
-  {
-    const auto found = av::find_program(program);
-    if (!found)
-      return 127;
-    args.insert(args.begin(), *found);
-    const std::vector<StringRef> refs(args.begin(), args.end());
-    outs().flush();
-    if (log.empty())
-      return sys::ExecuteAndWait(*found, refs);
-    av::start_log(log);
-    return sys::ExecuteAndWait(*found, refs, std::nullopt, {StringRef(), StringRef(log), StringRef(log)});
-  }
-
   auto print_end(const std::string &log) -> void
   {
     const std::string text = read(log).value_or("");
@@ -108,99 +70,6 @@ namespace
   {
     const std::string self = sys::fs::getMainExecutable(program, reinterpret_cast<void *>(&print_end));
     return (fs::path(self).parent_path() / (name + av::EXE)).string();
-  }
-
-  // ---- The project file
-
-  struct Project
-  {
-    fs::path root;
-    std::string build; // Empty if auxid makes its own.
-    Args cmake;        // For configuring its own.
-    Args paths;
-    Args exclude; // Other libraries,
-    Args believe; // and those that are checked in a project of their own.
-    std::string profile;
-    std::string compliance;
-    Args sanitize_cmake; // For --sanitize.
-    Args sanitize_ctest;
-    bool found = false; // Whether there is a project file.
-  };
-
-  // Reads auxid.toml, here or above. It may be missing, because everything in it has a default.
-  auto read_project(std::string &why) -> std::optional<Project>
-  {
-    Project p;
-    p.root = fs::current_path();
-    for (fs::path d = p.root;; d = d.parent_path())
-    {
-      if (fs::exists(d / PROJECT_FILE))
-      {
-        p.root = d;
-        p.found = true;
-        break;
-      }
-      if (d == d.parent_path())
-        break;
-    }
-    if (!p.found)
-      return p;
-    const std::string file = (p.root / PROJECT_FILE).string();
-    const auto text = read(file);
-    if (!text)
-    {
-      why = "cannot read " + file;
-      return std::nullopt;
-    }
-    const auto settings = cli::read_toml(*text, why);
-    if (!settings)
-    {
-      why = file + ":" + why;
-      return std::nullopt;
-    }
-    const std::map<std::string, std::string *> texts = {
-        {"build.directory", &p.build}, {"validate.profile", &p.profile}, {"validate.compliance", &p.compliance}};
-    const std::map<std::string, Args *> lists = {{"build.cmake", &p.cmake},
-                                                 {"validate.paths", &p.paths},
-                                                 {"libraries.believe", &p.believe},
-                                                 {"libraries.exclude", &p.exclude},
-                                                 {"sanitize.cmake", &p.sanitize_cmake},
-                                                 {"sanitize.ctest", &p.sanitize_ctest}};
-    for (const cli::Setting &s : *settings)
-    {
-      const std::string name = s.table + "." + s.key;
-      const auto as_text = texts.find(name);
-      const auto as_list = lists.find(name);
-      if (as_text == texts.end() && as_list == lists.end())
-      {
-        // A typing mistake would turn off what it was meant to turn on.
-        std::string all;
-        for (const auto &[n, _] : texts)
-          all += (all.empty() ? "" : ", ") + n;
-        for (const auto &[n, _] : lists)
-          all += ", " + n;
-        why = file + ":" + std::to_string(s.line) + ": there is no setting '" + (s.table.empty() ? s.key : name) +
-              "'. There are " + all;
-        return std::nullopt;
-      }
-      if (s.is_list != (as_list != lists.end()))
-      {
-        why = file + ":" + std::to_string(s.line) + ": '" + s.key + "' has to be " +
-              (s.is_list ? "one text" : "a list of texts, in [ ]");
-        return std::nullopt;
-      }
-      if (s.is_list)
-        *as_list->second = s.values;
-      else
-        *as_text->second = s.values[0];
-    }
-    if (!p.build.empty() && !p.cmake.empty())
-    {
-      why =
-          file + ": 'cmake' in [build] is for the build directory that auxid makes, and 'directory' names another one";
-      return std::nullopt;
-    }
-    return p;
   }
 
   // ---- The build directory
@@ -256,7 +125,6 @@ namespace
     const bool known = read(dir + "/auxid.txt") == wanted && fs::exists(dir + "/compile_commands.json");
     if (!known)
     {
-      errs() << "configuring " << p.build << "\n";
       if (!write(dir + "/auxid.cmake", "# Written by auxid. Keeps the lifetimes in compiled modules.\n"
                                        "add_compile_definitions(__auxid_validator__)\n"
                                        "set(AUXID_VALIDATING ON)\n"))
@@ -265,7 +133,7 @@ namespace
         return false;
       }
       args.push_back("--fresh");
-      if (const int code = run("cmake", args, log); code != 0)
+      if (const int code = run_shown("configuring " + p.build, "cmake", args, log); code != 0)
       {
         if (code == 127)
           fail("CMake was not found");
@@ -280,8 +148,7 @@ namespace
       if (!write(dir + "/auxid.txt", wanted))
         return false;
     }
-    errs() << "building " << p.build << "\n";
-    if (run("cmake", {"--build", p.build}, log) != 0)
+    if (run_shown("building " + p.build, "cmake", {"--build", p.build}, log) != 0)
     {
       print_end(log);
       fail("the project does not build, so it cannot be checked");
@@ -558,7 +425,10 @@ namespace
       return fail("cannot create a temporary file");
     bool good = true;
     const auto line = [&](bool ok, bool needed, const std::string &name, const std::string &text) {
-      outs() << (ok ? "ok       " : needed ? "MISSING  " : "not here ") << name << ": " << text << "\n";
+      outs() << (ok       ? paint(Color::Green, "ok") + "       "
+                 : needed ? paint(Color::Red, "MISSING") + "  "
+                          : paint(Color::Yellow, "not here") + " ")
+             << paint(Color::Bold, name) << ": " << text << "\n";
       good = good && (ok || !needed);
     };
     // The first number that a program prints is its version.
@@ -615,150 +485,11 @@ namespace
     return good ? 0 : 1;
   }
 
-  // ---- new
-
-  struct Type
-  {
-    const char *name;
-    const char *what;
-    std::vector<const char *> folders; // Later ones replace files of earlier ones.
-    const char *library;
-  };
-
-  auto types() -> const std::vector<Type> &
-  {
-    static const std::vector<Type> all = {
-        {"executable", "a program", {"common", "executable"}, ""},
-        {"static_lib", "a static library", {"common", "library"}, "STATIC"},
-        {"shared_lib", "a shared library", {"common", "library"}, "SHARED"},
-        {"wasm_lib", "a library for WebAssembly", {"common", "library", "wasm"}, "STATIC"},
-        {"legacy_executable", "a program without a module of its own", {"common", "legacy_executable"}, ""},
-        {"legacy_static_lib", "a static library with headers", {"common", "legacy_library"}, "STATIC"},
-        {"legacy_shared_lib", "a shared library with headers", {"common", "legacy_library"}, "SHARED"},
-        {"legacy_wasm_lib",
-         "a library with headers for WebAssembly",
-         {"common", "legacy_library", "legacy_wasm"},
-         "STATIC"},
-    };
-    return all;
-  }
-
-  auto new_usage() -> int
-  {
-    errs() << "usage: auxid new <type> <name> [--no-git] [--auxid=<url or path>[#<tag or commit>]]\n\n";
-    for (const Type &t : types())
-      errs() << "  " << left_justify(t.name, 19) << t.what << "\n";
-    return 2;
-  }
-
-  auto make_project(const Args &given) -> int
-  {
-    // The Auxid that these tools were built and tested with, and not the newest.
-    std::string source = "https://github.com/auxid-org/libauxid";
-    std::string at = AUXID_LIBRARY_REF;
-    bool git = true;
-    Args names;
-    for (const std::string &a : given)
-      if (a == "--no-git")
-        git = false;
-      else if (StringRef(a).starts_with("--auxid="))
-      {
-        source = a.substr(8);
-        at.clear();
-        if (const size_t sharp = source.rfind('#'); sharp != std::string::npos && !fs::exists(source))
-        {
-          at = source.substr(sharp + 1);
-          source.resize(sharp);
-        }
-      }
-      else if (StringRef(a).starts_with("-"))
-        return new_usage();
-      else
-        names.push_back(a);
-    if (names.size() != 2)
-      return new_usage();
-    const auto type = std::find_if(types().begin(), types().end(), [&](const Type &t) { return names[0] == t.name; });
-    if (type == types().end())
-      return new_usage();
-    const std::string &name = names[1];
-    // It becomes a namespace, a module and a CMake target.
-    static const std::set<std::string> taken = {
-        "au",     "std",    "auxid",  "libauxid", "test",      "auto",   "bool",    "case",   "char",    "class",
-        "const",  "do",     "double", "else",     "enum",      "export", "float",   "for",    "if",      "import",
-        "int",    "long",   "main",   "module",   "namespace", "new",    "private", "public", "short",   "static",
-        "struct", "switch", "this",   "union",    "void",      "while",  "all",     "clean",  "install", "TestSuite"};
-    if (!Regex("^[A-Za-z][A-Za-z0-9_]*$").match(name) || StringRef(name).contains("__") || taken.count(name))
-      return fail("'" + name + "' cannot be the name of a namespace, a module and a target. Use letters, digits and _");
-    const fs::path root = fs::absolute(name);
-    std::error_code failed;
-    if (fs::exists(root) && !fs::is_empty(root, failed))
-      return fail(root.string() + " exists, and is not empty");
-
-    std::string prefix = StringRef(name).lower();
-    std::string exported = "create";
-    SmallVector<StringRef> words;
-    StringRef(name).split(words, '_', -1, false);
-    for (const StringRef w : words)
-      exported += w.take_front(1).upper() + w.drop_front(1).str();
-    exported += "Module";
-    const std::vector<std::pair<std::string, std::string>> replace = {
-        {"@NAME@", name}, {"@LIB@", type->library}, {"@PREFIX@", prefix}, {"@EXPORT@", exported}};
-    const auto fill = [&](std::string text) {
-      for (const auto &[from, to] : replace)
-        for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
-          text.replace(at, from.size(), to);
-      return text;
-    };
-    for (const char *folder : type->folders)
-    {
-      const fs::path base = fs::path(av::templates_dir()) / folder;
-      if (!fs::exists(base))
-        return fail(base.string() + " is missing. Install auxid again");
-      for (const auto &e : fs::recursive_directory_iterator(base))
-      {
-        if (!e.is_regular_file())
-          continue;
-        // A name like .gitignore would already work where the templates are.
-        fs::path to = root;
-        for (const fs::path &part : e.path().lexically_relative(base))
-          to /= StringRef(part.string()).starts_with("dot.") ? part.string().substr(3) : fill(part.string());
-        const auto text = read(e.path().string());
-        if (!text || !write(to, fill(*text)))
-          return fail("cannot write " + to.string());
-      }
-    }
-    outs() << "made " << name << ", " << type->what << "\n";
-    if (!git)
-    {
-      outs() << "Auxid itself has to be in " << name << "/libauxid";
-      if (!at.empty())
-        outs() << ", from " << source << " at " << at;
-      outs() << "\n";
-      return 0;
-    }
-    Args add = {"-C", root.string()};
-    if (fs::exists(source))
-    {
-      source = fs::absolute(source).string();
-      add.insert(add.end(), {"-c", "protocol.file.allow=always"});
-    }
-    add.insert(add.end(), {"submodule", "--quiet", "add", source, "libauxid"});
-    if (run("git", {"init", "--quiet", root.string()}) != 0 || run("git", add) != 0)
-      return fail("the files are there, but git could not add Auxid from " + source + ". In " + name +
-                  ", run: git submodule add " + source + " libauxid");
-    const std::string library = (root / "libauxid").string();
-    if (!at.empty() && (run("git", {"-C", library, "checkout", "--quiet", "--detach", at}) != 0 ||
-                        run("git", {"-C", root.string(), "add", "libauxid"}) != 0))
-      return fail("the files are there, but " + source + " has no " + at + ". Choose another version in " + name +
-                  "/libauxid");
-    outs() << "Next: cd " << name << ", and auxid validate\n";
-    return 0;
-  }
-
   constexpr const char *USAGE =
       "usage: auxid <command>\n"
       "\n"
-      "  new <type> <name>   make a new project\n"
+      "  new [type] [name]   make a new project. In a terminal, it asks what you want\n"
+      "  add <what> <name>   make a class, source or test in the project\n"
       "  validate [files]    check the project, or some of its files, with the validator\n"
       "  prove [files]       also check the proofs\n"
       "  report [files]      also list trusted code and what needs a proof\n"
@@ -784,7 +515,9 @@ auto main(int argc, const char **argv) -> int
     return 0;
   }
   if (command == "new")
-    return make_project(given);
+    return cli::make_project(given);
+  if (command == "add")
+    return cli::add_files(given);
   if (command == "doctor")
     return doctor(argv[0]);
   if (command == "debug")
@@ -805,7 +538,17 @@ auto main(int argc, const char **argv) -> int
   if (!passed && command != "migrate")
   {
     const bool help = command == "help" || command == "--help" || command == "-h";
-    (help ? outs() : errs()) << USAGE;
+    if (!help && !command.empty())
+      fail("there is no command '" + Twine(command) + "'\n");
+    // The names of commands stand out: they are the first word of a line that starts with two spaces.
+    SmallVector<StringRef> lines;
+    StringRef(USAGE).split(lines, '\n');
+    lines.pop_back();
+    for (const StringRef l : lines)
+    {
+      const size_t end = l.starts_with("  ") ? l.find(' ', 2) : 0;
+      (help ? outs() : errs()) << paint(Color::Cyan, l.take_front(end), !help) << l.drop_front(end) << "\n";
+    }
     return help ? 0 : 2;
   }
 

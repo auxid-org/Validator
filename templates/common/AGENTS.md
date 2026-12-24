@@ -23,6 +23,18 @@ cmake --list-presets
 cmake --preset <preset> && cmake --build --preset <preset> --config Release
 ```
 
+## New files
+
+Do not write the boilerplate by hand. `auxid add` makes the files with their license header, module lines, namespace and test, adds them to `CMakeLists.txt`, and prints where to fill in code:
+
+```bash
+auxid add class HttpClient --about="Sends requests to one server." --agent
+auxid add source parser --agent
+auxid add test parser --agent
+```
+
+What they make passes as Strict already. In a project with modules, each file is a part of the module `@NAME@`, so `import @NAME@;` brings in all of them, and one part gets another with `import :parser;`. `auxid.toml` holds the name, author and license of the project.
+
 ## How to write code here
 
 - `auto name(int x) -> int`, with the return type at the end. No exceptions, no RTTI, no `new` or `delete`, no `<iostream>`. Log with `auxid::get_thread_logger()`. Print with `io::print`, read with `io::read_line`, and get the command line from `env::arguments()`.

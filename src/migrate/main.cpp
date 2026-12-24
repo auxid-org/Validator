@@ -13,6 +13,7 @@
 
 #include "database.hpp"
 #include "fix.hpp"
+#include "paint.hpp"
 #include "remove.hpp"
 #include "rules.hpp"
 #include "system.hpp"
@@ -313,7 +314,7 @@ namespace
 
   auto fail(const Twine &why) -> void
   {
-    errs() << "auxid-migrate: " << why << "\n";
+    errs() << av::paint(av::Color::Red, "auxid-migrate: ", true) << why << "\n";
   }
 
   // The C++ files of the project that are compiled.
@@ -991,9 +992,9 @@ namespace
   auto check(const Project &project, const Baseline &old) -> int
   {
     const Change c = compare(project, old, outs());
-    outs() << (c.added != 0        ? "FAILED"
-               : c.unreadable != 0 ? "INCOMPLETE"
-                                   : "PASSED")
+    outs() << (c.added != 0        ? av::paint(av::Color::Red, "FAILED")
+               : c.unreadable != 0 ? av::paint(av::Color::Yellow, "INCOMPLETE")
+                                   : av::paint(av::Color::Green, "PASSED"))
            << ": " << counted(c.added, "new problem") << ", " << c.fixed << " fixed\n";
     if (c.uncovered != 0)
       outs() << counted(c.uncovered, "problem") << " can only be seen now, because lifetimes were written. They do not "

@@ -1,4 +1,6 @@
-add_library(@NAME@ @LIB@ cpp/@NAME@.cpp)
+add_library(@NAME@ @LIB@
+    cpp/@NAME@.cpp
+)
 
 target_sources(@NAME@
     PUBLIC FILE_SET project_modules TYPE CXX_MODULES

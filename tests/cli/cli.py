@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 
@@ -56,7 +57,7 @@ def new_projects(d):
                and f"module New_{t};" in (d / f"New_{t}/AGENTS.md").read_text()
                and (d / f"New_{t}/CLAUDE.md").read_text() == "@AGENTS.md\n")
         expect(f"{t}: no iostream", not any("<iostream>" in x for f, x in text.items() if f.suffix != ".md"))
-        expect(f"{t}: tests", (d / f"New_{t}/tests").exists() == ("executable" not in t))
+        expect(f"{t}: tests", (d / f"New_{t}/tests").exists())
         expect(f"{t}: wasm", (d / f"New_{t}/wasm").exists() == ("wasm" in t))
     code, out = run(d, "new", "executable", "New_executable", "--no-git")
     expect("an existing folder", code == 2 and "not empty" in out, out)
@@ -76,6 +77,12 @@ def new_projects(d):
     code, out = run(d, "new", "executable", "Pinned", f"--auxid={fake}#{first}")
     expect("an older version", code == 0 and git(d / "Pinned/libauxid", "rev-parse", "HEAD") == first
            and git(d / "Pinned", "ls-files", "-s", "libauxid").split()[1] == first, out)
+    code, out = run(d, "new", "executable", "Untagged", f"--auxid={fake}#latest")
+    expect("no release yet", code == 2 and "no release was found" in out, out)
+    for tag, commit in (("v0.9.0", "HEAD"), ("v0.10.0", first), ("other", "HEAD")):
+        git(fake, "tag", tag, commit)
+    code, out = run(d, "new", "executable", "Latest", f"--auxid={fake}#latest")
+    expect("the latest release", code == 0 and git(d / "Latest/libauxid", "rev-parse", "HEAD") == first, out)
     code, out = run(d, "new", "executable", "Unknown", f"--auxid={fake}#v9.9.9")
     expect("no such version", code == 2 and "has no v9.9.9" in out, out)
     # By default, it is the version that these tools were built with.
@@ -89,18 +96,111 @@ def new_projects(d):
     expect("no Auxid there", code == 2 and "git submodule add" in out, out)
 
 
+def project_options(d):
+    """What a person is asked can also be an option. These tests have no terminal, so nothing is ever asked."""
+    code, out = run(d, "new", "static_lib", "--no-git", "Full", '--description=A "quoted" \\ @NAME@ text', "--author=Zoë // Co", "--license=MIT")
+    toml = tomllib.loads((d / "Full/auxid.toml").read_text())
+    expect("the project part", code == 0 and toml["project"] == {"name": "Full", "type": "static_lib", "license": "MIT",
+           "description": 'A "quoted" \\ @NAME@ text', "author": "Zoë // Co"}, f"{toml}\n{out}")
+    year = time.strftime("%Y")
+    header = f'// Full: A "quoted" \\ @NAME@ text\n//\n// Copyright (C) {year} Zoë // Co\n//\n// SPDX-License-Identifier: MIT\n\n'
+    sources = [f for f in (d / "Full").rglob("*") if f.suffix in (".cpp", ".cppm", ".hpp")]
+    expect("every source has the header", len(sources) == 4 and all(f.read_text().startswith(header) for f in sources))
+    expect("the license", f"Copyright (c) {year} Zoë // Co\n" in (d / "Full/LICENSE").read_text())
+    expect("the README", 'A "quoted"' in (d / "Full/README.md").read_text())
+    expect("doctor reads it", run(d / "Full", "doctor")[0] == 0)
+    for option, files, line in (("apache-2.0", ["LICENSE"], "Identifier: Apache-2.0\n"), ("proprietary", ["LICENSE"], "All rights reserved.\n"),
+                                ("apache-2.0-or-mit", ["LICENSE-APACHE", "LICENSE-MIT"], "Identifier: Apache-2.0 OR MIT\n"),
+                                ("gpl-3.0", ["LICENSE"], "Identifier: GPL-3.0-or-later\n"), ("none", [], "")):
+        name = "L_" + re.sub(r"\W", "_", option)
+        code, out = run(d, "new", "executable", name, "--no-git", f"--license={option}", "--author=A", "--no-tests")
+        text = (d / name / "src/cpp/main.cpp").read_text()
+        expect(f"license {option}", code == 0 and sorted(f.name for f in (d / name).glob("LICENSE*")) == files and line in text
+               and ("SPDX" in text) == ("Identifier" in line) and not (d / name / "tests").exists(), out + text)
+    code, out = run(d, "new", "Easy", "--yes", "--no-git")
+    expect("--yes", code == 0 and 'type = "executable"' in (d / "Easy/auxid.toml").read_text(), out)
+    before = sorted(d.iterdir())
+    for args, why in (((), "the name of the project is missing"), (("Name",), "the type of the project is missing"),
+                      (("--yes",), "the name of the project is missing"),
+                      (("--type=what", "Name"), "there is no type 'what'"), (("executable", "Name", "--license=x"), "there is no license 'x'"),
+                      (("executable", "Name", "--author=a\nb"), "--author: this has to be one line"),
+                      (("executable", "Name", "--description=a\\"), "cannot end with a")):
+        code, out = run(d, "new", *args)
+        expect(f"new {args}", code == 2 and why in out and sorted(d.iterdir()) == before, out)
+
+
+def adding(d):
+    """Files that `auxid add` makes, and what it refuses. real_project() builds some."""
+    def files(p):
+        return {f: f.read_text() for f in p.rglob("*") if f.is_file()}
+
+    run(d, "new", "static_lib", "Mod", "--no-git", "--license=mit", "--author=A")
+    run(d, "new", "legacy_executable", "Old", "--no-git", "--no-tests")
+    mod, old = d / "Mod", d / "Old"
+    code, out = run(mod / "src", "add", "class", "HTTPClient2", "--about=Sends things.", "--agent")
+    expect("a class", code == 0 and [l.split()[1].split(":")[0] for l in out.splitlines()] == [
+        "modules/http_client2.cppm", "cpp/http_client2.cpp", "../tests/cpp/http_client2_test.cpp",
+        "CMakeLists.txt", "modules/Mod.cppm", "../tests/CMakeLists.txt"], out)
+    for line in out.splitlines():
+        if line.startswith("made"):
+            path, number = line.split()[1].rsplit(":", 1)
+            expect(f"{path}: the line to fill in", "TODO" in (mod / "src" / path).read_text().splitlines()[int(number) - 1]
+                   or "made{}" in (mod / "src" / path).read_text().splitlines()[int(number) - 1], line)
+    text = (mod / "src/modules/http_client2.cppm").read_text()
+    expect("what is in it", "// SPDX-License-Identifier: MIT\n" in text and "// Sends things.\n  class HTTPClient2\n" in text
+           and "export module Mod:http_client2;" in text and "export import :http_client2;\n" in (mod / "src/modules/Mod.cppm").read_text(), text)
+    code, out = run(mod, "add", "source", "FastParser")
+    expect("a source", code == 0 and (mod / "src/cpp/fast_parser.cpp").exists() and not (mod / "tests/cpp/fast_parser_test.cpp").exists(), out)
+    code, out = run(mod, "add", "class", "alone", "--no-test")
+    expect("a class without a test", code == 0 and "class Alone" in (mod / "src/modules/alone.cppm").read_text()
+           and not (mod / "tests/cpp/alone_test.cpp").exists(), out)
+    code, out = run(old, "add", "class", "Thing")
+    expect("a class with a header", code == 0 and "#pragma once" in (old / "include/Old/thing.hpp").read_text()
+           and not (old / "tests").exists(), out)
+    code, out = run(old, "add", "test", "thing")
+    expect("the first test", code == 0 and "#include <Old/thing.hpp>" in (old / "tests/cpp/thing_test.cpp").read_text()
+           and (old / "tests/cpp/main.cpp").exists() and '"cpp/thing_test.cpp"' in (old / "tests/CMakeLists.txt").read_text()
+           and "sample" not in (old / "tests/CMakeLists.txt").read_text() and not re.search(r"@[A-Z]+@", (old / "tests/CMakeLists.txt").read_text()), out)
+
+    # A file that a person has changed since.
+    cmake = mod / "src/CMakeLists.txt"
+    cmake.write_text('# add_library(Mod x)\nset(A "add_library(Mod " B)\nadd_library(Mod STATIC cpp/Mod.cpp) # one ) line\n'
+                     "target_sources(Mod PRIVATE extra.cpp)\n" + cmake.read_text().split("\n)\n", 1)[1])
+    code, out = run(mod, "add", "source", "later")
+    text = cmake.read_text()
+    expect("another layout", code == 0 and "add_library(Mod STATIC cpp/Mod.cpp\n    cpp/later.cpp\n) # one ) line\n" in text
+           and "extra.cpp)" in text and "modules/later.cppm\n)" in text, out + text)
+
+    before = files(d)
+    for where, args, why in ((mod, ("class", "HttpClient2"), "exists already"), (mod, ("source", "x-y"), "cannot be a name"),
+                             (mod, ("source", "main"), "taken already"), (mod, ("class", "Class"), "taken already"),
+                             (mod, ("class",), "usage:"), (mod, ("thing", "x"), "usage:"), (mod, ("class", "x", "--what"), "usage:"),
+                             (mod, ("class", "x", "--about=a\nb"), "one line"), (d, ("class", "x"), "auxid new")):
+        code, out = run(where, "add", *args)
+        expect(f"add {args}", code == 2 and why in out and files(d) == before, out)
+    for path, text in ((cmake, "add_library(Other a.cpp)\n"), (mod / "src/modules/Mod.cppm", "export module Else;\n"),
+                       (mod / "tests/CMakeLists.txt", "\n"), (mod / "auxid.toml", "[validate]\n")):
+        path.write_text(text)
+        now = files(d)
+        code, out = run(mod, "add", "class", "Never")
+        expect(f"add with another {path.name}", code == 2 and files(d) == now and ("nothing was made" in out or "[project]" in out), out)
+        path.write_text(before[path])
+
+
 def real_project(d, kind):
     """One that is built with the real Auxid. It has to pass without a change."""
     run(d, "new", kind, "Real", "--no-git")
     p = d / "Real"
+    for args in (("class", "HttpClient"), ("source", "parser"), ("test", "parser")):
+        expect(f"{kind}: add {args}", run(p, "add", *args)[0] == 0)
     shutil.copytree(ROOT / "libauxid", p / "libauxid", ignore=shutil.ignore_patterns(".git", "out", "build"))
     code, out = run(p, "validate")
     expect(f"{kind} passes", code == 0 and " 0 errors" in out and "warning:" not in out and "believed" in out, out)
     code, out = run(p, "--list-presets", program="cmake")
     expect(f"{kind} has presets", code == 0 and "Real-x64-linux" in out and "Real-arm64-darwin" in out, out)
-    if "lib" in kind:
-        code, out = run(p, "--test-dir", "out/auxid", program="ctest")
-        expect(f"{kind}: its tests pass", code == 0 and "100% tests passed" in out, out)
+    code, out = run(p, "--test-dir", "out/auxid", program="ctest")
+    expect(f"{kind}: its tests pass", code == 0 and "100% tests passed" in out, out)
+    if "legacy" not in kind:
         source = p / "src/cpp/Real.cpp"
         source.write_text(source.read_text().replace("return static_cast<i64>(value) * 2;",
                                                      "const i32 *p = nullptr;\n    return *p + value;"))
@@ -231,14 +331,15 @@ def settings(d):
 
 with tempfile.TemporaryDirectory() as tmp:
     top = pathlib.Path(tmp).resolve()
-    jobs = [(new_projects, "new"), (settings, "settings"),
-            (lambda d: [real_project(d / k, k) for k in ("static_lib", "legacy_executable") if not (d / k).mkdir()], "real")]
+    jobs = [(new_projects, "new"), (project_options, "options"), (adding, "adding"), (settings, "settings"),
+            (lambda d: [real_project(d / k, k) for k in ("static_lib", "legacy_executable", "executable") if not (d / k).mkdir()], "real")]
     with ThreadPoolExecutor(3) as pool:
         for done in [pool.submit(f, top / n) for f, n in jobs if not (top / n).mkdir()]:
             done.result()
     code, out = run(top, "doctor")
     expect("doctor", "auxid-validator" in out and "Clang" in out and code == 0, out)
 expect("help", run(ROOT, "help")[0] == 0 and run(ROOT)[0] == 2 and run(ROOT, "nonsense")[0] == 2)
+expect("help of one command", all(run(ROOT, c, "--help")[0] == 0 for c in ("new", "add")))
 expect("explain", run(ROOT, "explain", "bounds")[1].startswith("bounds\n"))
 
 print(f"{len(failures)} problems")
