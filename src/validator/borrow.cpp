@@ -4706,6 +4706,52 @@ namespace av
       return out;
     }
 
+    // Whether an object of type `t` holds a borrow that its class has a name for, outside of any `moved` in it.
+    auto borrows_by_name(QualType t, QualType moved, std::set<const Type *> &seen) -> bool
+    {
+      t = t.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || t == moved.getNonReferenceType().getCanonicalType().getUnqualifiedType() ||
+          !seen.insert(t.getTypePtr()).second)
+        return false;
+      return !lifetimes_of(r).empty() ||
+             llvm::any_of(type_args(r), [&](QualType x) { return borrows_by_name(x, moved, seen); });
+    }
+
+    // Whether something that calls returned may belong to somebody else, although it says that it is a part of its
+    // object. A guard of a mutex gives its value that way.
+    auto may_lead_away(const Expr *e) -> bool
+    {
+      for (;;)
+      {
+        e = e->IgnoreParenImpCasts();
+        const auto *u = dyn_cast<UnaryOperator>(e);
+        if (const auto *m = dyn_cast<MemberExpr>(e))
+          e = m->getBase();
+        else if (const auto *a = dyn_cast<ArraySubscriptExpr>(e))
+          e = a->getBase();
+        else if (u && u->getOpcode() == UO_Deref)
+          e = u->getSubExpr();
+        else if (const auto *call = dyn_cast<CallExpr>(e))
+        {
+          std::vector<const Expr *> from(call->arg_begin(), call->arg_end());
+          if (const auto *m = dyn_cast<CXXMemberCallExpr>(call))
+            from.insert(from.begin(), m->getImplicitObjectArgument());
+          const auto pointee = [](QualType t) { return t->isPointerType() ? t->getPointeeType() : t; };
+          if (llvm::any_of(from, [&](const Expr *x) {
+                std::set<const Type *> seen;
+                return borrows_by_name(pointee(x->getType()), pointee(e->getType()), seen);
+              }))
+            return true;
+          if (from.empty())
+            return false;
+          e = from[0]; // An element of this, or of what this gave.
+        }
+        else
+          return false;
+      }
+    }
+
     auto Checker::eval_move(const Expr *arg, SourceLocation loc) -> Result
     {
       Result r = eval(arg);
@@ -4719,7 +4765,7 @@ namespace av
                      "value there");
         return r;
       }
-      if (!r.place && r.upgrade && !r.read_only && !r.must_be_static && !m_lambda &&
+      if (!r.place && r.upgrade && !r.read_only && !r.must_be_static && !m_lambda && !may_lead_away(arg) &&
           !arg->getType().isConstQualified() && holds_itself(type_at(*r.upgrade)))
       {
         // An element of a container, as in std::move(v.back()). Until something removes it or the container gets a
@@ -4759,7 +4805,7 @@ namespace av
         // variable, the whole variable counts as moved from.
         make_mutable(r, loc);
         std::set<const Root *> owners;
-        bool local = !r.value.outer.empty();
+        bool local = !r.value.outer.empty() && !may_lead_away(arg);
         for (const int id : r.value.outer)
           if (id < 0 || !m_loans[id].mut || m_loans[id].place.deref || !m_loans[id].place.root->can_move)
             local = false;
@@ -4792,7 +4838,11 @@ namespace av
       {
         m_unit.error(loc, "move-from-borrow",
                      "only a variable, a parameter or a member of one can be moved from. This would leave a "
-                     "hole in something that is owned elsewhere");
+                     "hole in something that is owned elsewhere" +
+                         std::string(may_lead_away(arg) && !m_lambda
+                                         ? ". Use std::exchange(x, {}), or take a reference first, as in `auto &x = "
+                                           "*guard;`, move from that, and give it a new value"
+                                         : ""));
         return r;
       }
       const Place place = *r.place;
