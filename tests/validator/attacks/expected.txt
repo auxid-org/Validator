@@ -963,7 +963,6 @@ own/caught_iterators.cpp:267 unknown-library
 own/caught_iterators.cpp:27 maybe-empty
 own/caught_iterators.cpp:273 unknown-library
 own/caught_iterators.cpp:273 unsupported
-own/caught_iterators.cpp:278 unknown-library
 own/caught_iterators.cpp:283 unknown-library
 own/caught_iterators.cpp:288 conflicting-borrow
 own/caught_iterators.cpp:293 unknown-library
@@ -998,7 +997,6 @@ own/caught_iterators.cpp:468 maybe-empty
 own/caught_iterators.cpp:47 invalidated-borrow
 own/caught_iterators.cpp:473 unknown-library
 own/caught_iterators.cpp:478 unknown-library
-own/caught_iterators.cpp:483 unknown-library
 own/caught_iterators.cpp:490 unknown-library
 own/caught_iterators.cpp:499 maybe-empty
 own/caught_iterators.cpp:511 dangling-borrow

@@ -27,6 +27,7 @@ namespace av
       Shift = 8,
       Convert = 16,
       Finite = 32, // Flags like -ffast-math make an infinity or a NaN undefined.
+      Bounds = 64, // An index into an array.
     };
 
     auto constant(const Expr *e, const ASTContext &ctx) -> std::optional<llvm::APSInt>
@@ -142,6 +143,8 @@ namespace av
         flags.insert("shift-exponent");
       if ((needs & Convert) && !stops(SanitizerKind::FloatCastOverflow))
         flags.insert("float-cast-overflow");
+      if ((needs & Bounds) && !stops(SanitizerKind::ArrayBounds))
+        flags.insert("array-bounds");
       if ((needs & Finite) && (lang.NoHonorNaNs || lang.NoHonorInfs))
         flags.insert("finite");
       return flags;
@@ -180,8 +183,8 @@ namespace av
   auto Unit::arithmetic_checks(SourceLocation loc) const -> std::set<std::string>
   {
     std::set<std::string> checks = {"signed-integer-overflow", "integer-divide-by-zero", "shift-exponent",
-                                    "float-cast-overflow", "finite"};
-    for (const auto &m : missing(*this, Overflow | Divide | DivideOverflow | Shift | Convert | Finite, loc))
+                                    "float-cast-overflow",     "array-bounds",           "finite"};
+    for (const auto &m : missing(*this, Overflow | Divide | DivideOverflow | Shift | Convert | Finite | Bounds, loc))
       checks.erase(m);
     if (checks.erase("finite"))
       checks.insert("no -ffast-math");
@@ -199,6 +202,11 @@ namespace av
       if (undefined_at.isInvalid() || ctx.getSourceManager().isBeforeInTranslationUnit(loc, undefined_at))
         undefined_at = loc;
     }
+  }
+
+  auto Unit::need_array_bounds(SourceLocation loc) -> void
+  {
+    need(Bounds, loc);
   }
 
   auto Unit::need_arithmetic(const Expr *e) -> void
@@ -306,11 +314,11 @@ namespace av
       if (k != "finite")
         kinds += (kinds.empty() ? "" : ",") + k;
     if (!kinds.empty())
-      error(
-          undefined_at, "unchecked-arithmetic",
-          "C++ leaves it undefined when arithmetic here goes wrong, and the program is built without checks that stop "
-          "it. Add -fsanitize=" +
-              kinds + " -fsanitize-trap=" + kinds + ". The program itself needs the same flags");
+      error(undefined_at, "unchecked-arithmetic",
+            "C++ leaves it undefined when arithmetic or an index here goes wrong, and the program is built without "
+            "checks that stop "
+            "it. Add -fsanitize=" +
+                kinds + " -fsanitize-trap=" + kinds + ". The program itself needs the same flags");
     if (undefined.count("finite"))
       error(undefined_at, "unchecked-arithmetic",
             "with -ffast-math or -ffinite-math-only, an infinity or a NaN is undefined. Build without it");

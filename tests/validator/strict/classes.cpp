@@ -387,7 +387,8 @@ private:
   auto unknown_index(int i) -> int
   {
     const int a[2] = {1, 2};
-    return a[i]; // expect: bounds
+    const int &x = a[i]; // expect: bounds
+    return x;
   }
 
   auto array_dies() -> int

@@ -27,7 +27,7 @@ namespace av
   {
     constexpr const char *HARDENED = "the standard library stops at a wrong index or an empty value";
     constexpr const char *ARITHMETIC[] = {"signed-integer-overflow", "integer-divide-by-zero", "shift-exponent",
-                                          "float-cast-overflow"};
+                                          "float-cast-overflow", "array-bounds"};
     constexpr const char *ENDLESS = "-fno-finite-loops";
 
     // Which checks a command turns on. The last flag counts, as for the compiler.
@@ -66,7 +66,7 @@ namespace av
           continue;
         for (const StringRef name : llvm::split(arg, ','))
           for (const char *a : ARITHMETIC)
-            // "undefined" has all of these but the last.
+            // "undefined" has all of these but one.
             if (name == a || name == "all" || (name == "undefined" && StringRef(a) != ARITHMETIC[3]))
               set(a, more);
       }

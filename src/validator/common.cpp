@@ -210,7 +210,12 @@ namespace av
   // the right answer for one that came from a module compiled with other flags.
   static auto is_hardened(const FunctionDecl *f, Preprocessor &pp) -> bool
   {
-    if (const auto *tag = f->getAttr<AbiTagAttr>())
+    const auto *tag = f->getAttr<AbiTagAttr>();
+    if (!tag) // Written outside its class. Only the declaration inside has the tag then.
+      for (const FunctionDecl *d : pattern_of(f)->redecls())
+        if (tag = d->getAttr<AbiTagAttr>(); tag)
+          break;
+    if (tag)
       for (const StringRef t : tag->tags())
       {
         const StringRef letters = t.take_while([](char c) { return llvm::isAlpha(c); });

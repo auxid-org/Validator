@@ -300,6 +300,8 @@ public:
 
     // The same for arithmetic that C++ leaves undefined: in `e` itself, or in what a library function does.
     auto need_arithmetic(const clang::Expr *e) -> void;
+    // The same for an index that only the compiler can check, because it is not a constant.
+    auto need_array_bounds(clang::SourceLocation loc) -> void;
     auto need_library_arithmetic(const clang::FunctionDecl *f, clang::SourceLocation loc) -> void;
     // The same for loops: C++ lets the compiler assume that they end.
     auto need_endless_loops(const clang::FunctionDecl *f) -> void;

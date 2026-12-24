@@ -9,7 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
-#include <deque>
+#include <forward_list>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -463,7 +463,7 @@ namespace wrong
 
   auto an(const std::vector<int> &v) -> int
   {
-    return std::accumulate(v.begin(), v.end(), 0); // expect: unknown-library
+    return std::reduce(v.begin(), v.end(), 0); // expect: unknown-library
   }
 
   auto ao() -> int
@@ -474,8 +474,8 @@ namespace wrong
 
   auto ap() -> int
   {
-    std::deque<int> t; // expect: unknown-library
-    return t[0]; // expect: unknown-library
+    std::forward_list<int> t; // expect: unknown-library
+    return t.front(); // expect: unknown-library
   }
 
   auto aq() -> int

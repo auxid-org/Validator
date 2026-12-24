@@ -396,7 +396,7 @@ auto changed(std::unique_ptr<int> &p) -> int
 }
 ```
 
-**R20. An index is checked**, when the program runs or by the validator. The containers of the library check theirs (A3). For an array it has to be a constant inside it, or a range-based `for`.
+**R20. An index is checked**, when the program runs or by the validator. The containers of the library check theirs (A3). An index into an array that is a variable is checked by the compiler, if it is built with the check for that (`-fsanitize=array-bounds`). For any other array, such as a member of a class, it has to be a constant inside it, or a range-based `for`.
 
 ```cpp
 auto element(const std::vector<int> &v, std::size_t i) -> int
@@ -404,10 +404,15 @@ auto element(const std::vector<int> &v, std::size_t i) -> int
   return v[i]; // Stops the program if it is wrong.
 }
 
-auto in_array(std::size_t i) -> int
+struct Three
+{
+  int x[3];
+};
+
+auto in_array(const Three &t, std::size_t i) -> int
 {
   const int x[3] = {1, 2, 3};
-  return x[2] + x[i]; // refused: bounds
+  return x[2] + x[i] + t.x[i]; // refused: bounds
 }
 ```
 

@@ -5,7 +5,7 @@
 #include "trusted.hpp"
 
 #include <algorithm>
-#include <deque>
+#include <list>
 #include <memory>
 #include <span>
 #include <string>
@@ -106,7 +106,7 @@ namespace rules
 
   auto unknown() -> void
   {
-    const std::deque<int> m; // expect: unknown-library
+    const std::list<int> m; // expect: unknown-library
   }
 
   auto unknown_function(int x, int low, int high) -> int

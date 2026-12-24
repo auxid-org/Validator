@@ -19,7 +19,8 @@ TOOL = sys.argv[1]
 START = "#include <auxid/validator.hpp>\nAU_PROFILE(strict);\n"
 # For Windows, Clang lets signed numbers wrap around unless it is told not to, so there is nothing to refuse.
 BASE = ["-std=c++20", "-fno-exceptions", INCLUDE, "-fno-finite-loops", *HARDENED, *(["-fno-wrapv"] if WINDOWS else [])]
-OVER, DIV, SHIFT, CONVERT = KINDS = ["signed-integer-overflow", "integer-divide-by-zero", "shift-exponent", "float-cast-overflow"]
+OVER, DIV, SHIFT, CONVERT, INDEX = KINDS = ["signed-integer-overflow", "integer-divide-by-zero", "shift-exponent", "float-cast-overflow",
+                                                "array-bounds"]
 MIN, MAX = "(-2147483647 - 1)", "2147483647"
 
 
@@ -50,6 +51,13 @@ WRONG = [
     ({CONVERT}, "auto f(double a, int) -> int { int n = 1; n = a; return n; }", "1e300, 0"),
     ({CONVERT}, "auto f(double a, int n) -> int { n *= a; return n; }", "1e300, 5"),
     ({SHIFT}, "#include <cstddef>\nauto f(std::byte a, int b) -> std::byte { return a << b; }", "std::byte{1}, 77"),
+    ({INDEX}, "auto f(int a, int) -> int { const int t[4] = {1, 2, 3, 4}; return t[a]; }", "4, 0"),
+    ({INDEX}, "auto f(int a, int) -> int { const int t[4] = {1, 2, 3, 4}; return t[a]; }", "-1, 0"),
+    ({INDEX}, "auto f(unsigned long a, int) -> int { const int t[1] = {1}; return t[a]; }", "1, 0"),
+    ({INDEX}, "auto f(int a, int b) -> int { const int t[2][3] = {}; return t[a][b]; }", "0, 3"),
+    ({INDEX}, "auto f(int a, int b) -> int { const int t[2][3] = {}; return t[a][b]; }", "2, 0"),
+    ({INDEX}, "auto f(int a, int b) -> int { int t[2] = {}; t[a] = b; return t[0]; }", "2, 1"),
+    ({OVER}, "#include <cstdlib>\nauto f(int a, int) -> int { return std::abs(a); }", f"{MIN}, 0"),
     ({OVER, DIV}, "#include <chrono>\nauto f(std::chrono::seconds a, int b) -> std::chrono::seconds { return a / b; }",
      "std::chrono::seconds(1), 0"),
     ({OVER}, "template<typename T> auto g(T a) -> T { return a + a; }\nauto f(int a, int) -> int { return g(a); }", f"{MAX}, 0"),

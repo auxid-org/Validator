@@ -61,7 +61,7 @@ def check(name, library, wanted, options=("--believe=lib/",), project=ALL, modul
 check("the same flags", ALL, {})
 check("without the checks of the library", CHECKED, {"unhardened": [2]})
 check("only the module is without them", ALL, {"unhardened": [1]}, module=CHECKED)
-check("without checked arithmetic", [*HARDENED, "-fno-finite-loops"], {"unchecked-arithmetic": [2] * 4})
+check("without checked arithmetic", [*HARDENED, "-fno-finite-loops"], {"unchecked-arithmetic": [2] * 5})
 check("may remove endless loops", [*ALL, "-ffinite-loops"], {"finite-loops": [2]})
 check("the last flag counts", [*ALL, "-fno-sanitize=shift-exponent"], {"unchecked-arithmetic": [2]})
 check("undefined has most of them", [*HARDENED, "-fsanitize=undefined", "-fsanitize=float-cast-overflow", "-fno-finite-loops"], {})
