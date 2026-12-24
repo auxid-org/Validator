@@ -9,6 +9,7 @@
 
 // Only a front end. It finds out what to pass to the other programs, which all work without it.
 
+#include "build.hpp"
 #include "create.hpp"
 #include "database.hpp"
 #include "help.hpp"
@@ -41,121 +42,16 @@
 using namespace llvm;
 namespace fs = std::filesystem;
 using av::Color, av::paint, av::shorten;
-using cli::Args, cli::Project, cli::PROJECT_FILE, cli::fail, cli::read, cli::read_project, cli::run, cli::run_shown,
-    cli::write;
+using cli::Args, cli::Project, cli::PROJECT_FILE, cli::fail, cli::prepare, cli::print_end, cli::read, cli::read_project,
+    cli::run, cli::write;
 
 namespace
 {
-  auto print_end(const std::string &log) -> void
-  {
-    const std::string text = read(log).value_or("");
-    SmallVector<StringRef> lines;
-    StringRef(text).rtrim().split(lines, '\n');
-    // The first error, or else the end.
-    size_t from = lines.size() > 40 ? lines.size() - 40 : 0;
-    for (size_t i = 0; i < lines.size(); ++i)
-      if (lines[i].contains("error: ") || lines[i].starts_with("CMake Error"))
-      {
-        from = i;
-        break;
-      }
-    // Without what CMake and Ninja say about steps that went well.
-    static const Regex step("^\\[ *[0-9]+[/%]");
-    for (size_t i = from; i < lines.size() && i < from + 40; ++i)
-      if (!step.match(lines[i]))
-        errs() << lines[i] << "\n";
-  }
-
   // The other programs are next to this one.
   auto tool(const char *program, const std::string &name) -> std::string
   {
-    const std::string self = sys::fs::getMainExecutable(program, reinterpret_cast<void *>(&print_end));
+    const std::string self = sys::fs::getMainExecutable(program, reinterpret_cast<void *>(&cli::fail));
     return (fs::path(self).parent_path() / (name + av::EXE)).string();
-  }
-
-  // ---- The build directory
-
-  // Makes sure that there is one that the validator can read. Its own is configured with the compiler that the
-  // validator was built with, and with the lifetimes in the modules. Everything is built, because modules and generated
-  // files have to be up to date.
-  auto prepare(Project &p) -> bool
-  {
-    if (!p.build.empty())
-    {
-      std::string why;
-      if (!av::compiled_files(p.build, why).empty())
-        return true;
-      fail(why);
-      return false;
-    }
-    if (!fs::exists("CMakeLists.txt"))
-    {
-      fail("there is no CMakeLists.txt in " + p.root.string() + ". With another build system, make a build directory " +
-           "with a compile_commands.json, and name it as 'directory' in [build] in " + PROJECT_FILE);
-      return false;
-    }
-    p.build = "out/auxid";
-    const std::string dir = fs::absolute(p.build).generic_string();
-    const std::string log = dir + "/auxid.log";
-    Args args = {"-S",
-                 ".",
-                 "-B",
-                 p.build,
-                 "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-                 "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=" + dir + "/auxid.cmake"};
-    const auto given = [&](StringRef text) {
-      return std::any_of(p.cmake.begin(), p.cmake.end(),
-                         [&](const std::string &a) { return StringRef(a).contains(text); });
-    };
-    if (!given("CMAKE_CXX_COMPILER") && !given("--preset") && !given("TOOLCHAIN"))
-    {
-      args.push_back("-DCMAKE_CXX_COMPILER=" + av::clang());
-      const std::string cxx = av::clang();
-      if (const size_t at = cxx.rfind("clang++"); at != std::string::npos && !given("CMAKE_C_COMPILER"))
-        args.push_back("-DCMAKE_C_COMPILER=" + cxx.substr(0, at) + "clang" + cxx.substr(at + 7));
-    }
-    if (!given("-G") && !given("--preset"))
-      args.insert(args.end(), {"-G", "Ninja"});
-    if (!given("CMAKE_BUILD_TYPE") && !given("--preset"))
-      args.push_back("-DCMAKE_BUILD_TYPE=Release");
-    args.insert(args.end(), p.cmake.begin(), p.cmake.end());
-
-    std::string wanted;
-    for (const std::string &a : args)
-      wanted += a + "\n";
-    const bool known = read(dir + "/auxid.txt") == wanted && fs::exists(dir + "/compile_commands.json");
-    if (!known)
-    {
-      if (!write(dir + "/auxid.cmake", "# Written by auxid. Keeps the lifetimes in compiled modules.\n"
-                                       "add_compile_definitions(__auxid_validator__)\n"
-                                       "set(AUXID_VALIDATING ON)\n"))
-      {
-        fail("cannot write to " + dir);
-        return false;
-      }
-      args.push_back("--fresh");
-      if (const int code = run_shown("configuring " + p.build, "cmake", args, log); code != 0)
-      {
-        if (code == 127)
-          fail("CMake was not found");
-        else
-        {
-          print_end(log);
-          fail("the project could not be configured. Settings for CMake go to 'cmake' in [build] in " +
-               Twine(PROJECT_FILE));
-        }
-        return false;
-      }
-      if (!write(dir + "/auxid.txt", wanted))
-        return false;
-    }
-    if (run_shown("building " + p.build, "cmake", {"--build", p.build}, log) != 0)
-    {
-      print_end(log);
-      fail("the project does not build, so it cannot be checked");
-      return false;
-    }
-    return true;
   }
 
   // ---- Commands that check
@@ -491,6 +387,9 @@ namespace
       "\n"
       "  new [type] [name]   make a new project. In a terminal, it asks what you want\n"
       "  add <what> <name>   make a class, source or test in the project\n"
+      "  build [targets]     compile the project\n"
+      "  test [name]         compile it, and run its tests\n"
+      "  run [program]       compile it, and start it. Its arguments come after --\n"
       "  validate [files]    check the project, or some of its files, with the validator\n"
       "  prove [files]       also check the proofs\n"
       "  report [files]      also list trusted code and what needs a proof\n"
@@ -520,6 +419,8 @@ auto main(int argc, const char **argv) -> int
     return cli::make_project(given);
   if (command == "add")
     return cli::add_files(given);
+  if (command == "build" || command == "test" || command == "run")
+    return cli::build(command, given);
   if (command == "help" && !given.empty())
     return cli::help(given);
   if (command == "doctor")
@@ -543,7 +444,21 @@ auto main(int argc, const char **argv) -> int
   {
     const bool help = command == "help" || command == "--help" || command == "-h";
     if (!help && !command.empty())
-      fail("there is no command '" + Twine(command) + "'\n");
+    {
+      // The closest one, for typing mistakes.
+      SmallVector<StringRef> all;
+      StringRef(USAGE).split(all, '\n');
+      StringRef best;
+      unsigned distance = 3;
+      for (StringRef l : all)
+        if (l.consume_front("  ") && StringRef(command).edit_distance(l.split(' ').first, true, distance) < distance)
+        {
+          best = l.split(' ').first;
+          distance = StringRef(command).edit_distance(best);
+        }
+      return fail("there is no command '" + Twine(command) + "'. " +
+                  (best.empty() ? Twine("'auxid help' lists all of them") : "Did you mean '" + best + "'?"));
+    }
     // The names of commands stand out: they are the first word of a line that starts with two spaces.
     SmallVector<StringRef> lines;
     StringRef(USAGE).split(lines, '\n');

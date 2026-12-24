@@ -198,6 +198,19 @@ def real_project(d, kind):
     expect(f"{kind} passes", code == 0 and " 0 errors" in out and "warning:" not in out and "believed" in out, out)
     code, out = run(p, "--list-presets", program="cmake")
     expect(f"{kind} has presets", code == 0 and "Real-x64-linux" in out and "Real-arm64-darwin" in out, out)
+    if kind == "executable":
+        code, out = run(p, "run")
+        expect("auxid run", code == 0 and "Hello from Real" in out, out)
+        code, out = run(p, "test", "parser")
+        expect("auxid test with a name", code == 0 and "PASSED: 1 passed" in out, out)
+        code, out = run(p, "test", "--agent")
+        expect("auxid test", code == 0 and out == "tests: PASSED, 3 passed, 0 failed\n", out)
+        test = p / "tests/cpp/sample_test.cpp"
+        test.write_text(test.read_text().replace(", 42,", ", 43,"))
+        code, out = run(p, "test", "--agent")
+        expect("a failed test", code == 1 and out.startswith("failed Real::sample::twice\n") and "Expected: 43" in out
+               and out.endswith("tests: FAILED, 2 passed, 1 failed\n") and "\x1b" not in out and "parser" not in out, out)
+        test.write_text(test.read_text().replace(", 43,", ", 42,"))
     code, out = run(p, "--test-dir", "out/auxid", program="ctest")
     expect(f"{kind}: its tests pass", code == 0 and "100% tests passed" in out, out)
     if "legacy" not in kind:

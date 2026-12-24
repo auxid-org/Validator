@@ -16,12 +16,13 @@ Before you say that you are done:
 auxid validate --agent --since=HEAD
 ```
 
-`--since=HEAD` also warns if a change since the last commit silences checks instead of fixing the code. Then build and test:
+`--since=HEAD` also warns if a change since the last commit silences checks instead of fixing the code. Then test:
 
 ```bash
-cmake --list-presets
-cmake --preset <preset> && cmake --build --preset <preset> --config Release
+auxid test --agent
 ```
+
+`auxid build --agent` only compiles, `auxid test parser --agent` runs the tests with `parser` in their name, and `auxid run -- <arguments>` starts the program. They print the problems and nothing else. Add `--release` for an optimized build.
 
 ## New files
 
@@ -66,4 +67,4 @@ If the rules refuse code that you think is right, look for a simpler way to writ
 
 ## If the program goes wrong
 
-`auxid debug why <program>` says where it crashes, `auxid debug hang <program>` where it is stuck, and `auxid debug who <value> <file>:<line> <program>` what changes a value. Each runs the program once and then ends by itself. The program has to be built with `-g`.
+`auxid debug why <program>` says where it crashes, `auxid debug hang <program>` where it is stuck, and `auxid debug who <value> <file>:<line> <program>` what changes a value. Each runs the program once and then ends by itself. A debug build, as `auxid build` makes it, has what they need.

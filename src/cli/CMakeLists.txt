@@ -9,6 +9,7 @@
 
 auxid_add_tool(auxid
     ask.cpp
+    build.cpp
     create.cpp
     help.cpp
     library.cpp

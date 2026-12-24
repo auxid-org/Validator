@@ -1,9 +1,9 @@
 # @NAME@
 
 @ABOUT@```bash
-cmake --list-presets
-cmake --preset @NAME@-<platform>
-cmake --build --preset @NAME@-<platform> --config Release
+auxid build
+auxid test
+auxid validate
 ```
 
-`auxid validate` checks the code. [auxid.toml](auxid.toml) says what it checks: every file has the profile `strict`.
+It is an ordinary CMake project, so `cmake --list-presets` works as well. `auxid validate` checks the code. [auxid.toml](auxid.toml) says what it checks: every file has the profile `strict`.

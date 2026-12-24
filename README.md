@@ -25,7 +25,11 @@ auxid new executable Hello
 It asks for the rest, such as the license.
 
 ```bash
-cd Hello && auxid validate
+cd Hello && auxid run
+```
+
+```bash
+auxid validate && auxid test
 ```
 
 ## Commands
@@ -34,6 +38,9 @@ cd Hello && auxid validate
 |---------|------|
 | `new [type] [name]` | Makes a project with Auxid that builds, has tests, and passes as Strict. [More](docs/auxid.md#new-projects-and-files) |
 | `add class`, `source`, `test` | Makes a file in it, with everything around the code. [More](docs/auxid.md#new-projects-and-files) |
+| `build [targets]` | Compiles the project |
+| `test [name]` | Compiles it, and runs its tests |
+| `run [program] [-- arguments]` | Compiles it, and starts it |
 | `validate [files]` | [Checks](docs/validator.md) the project, or some files or folders of it |
 | `prove` | Also checks the [Lean proofs](docs/validator.md#how-proofs-are-checked) of functions that have one |
 | `report` | Also lists trusted code with its reasons, and what needs a proof |

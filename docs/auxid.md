@@ -8,6 +8,9 @@ One command for every tool of Auxid. What the tools themselves can do is in guid
 |---------|------|
 | `new [type] [name]` | Makes a project with Auxid that builds, has tests, and passes as Strict. |
 | `add class`, `source`, `test` | Makes a file in it, with everything around the code. |
+| `build [targets]` | Compiles the project |
+| `test [name]` | Compiles it, and runs its tests |
+| `run [program] [-- arguments]` | Compiles it, and starts it |
 | `validate [files]` | [Checks](validator.md) the project, or some files or folders of it |
 | `prove` | Also checks the [Lean proofs](validator.md#how-proofs-are-checked) of functions that have one |
 | `report` | Also lists trusted code with its reasons, and what needs a proof |
@@ -34,6 +37,23 @@ auxid add class HttpClient --about="Sends requests to one server."
 ```
 
 This makes the interface, the source and a test, with the license header, module lines and namespace, and adds them to `CMakeLists.txt`. `auxid add source <name>` is for functions, and `auxid add test <name>` for more tests. What it makes builds and passes as Strict before you write a line. `--agent` prints only the files, each with the line where the code goes.
+
+## Building, testing and running
+
+```bash
+auxid build
+```
+
+`auxid build`, `auxid test` and `auxid run` compile what has changed, with CMake and Ninja, and print only what matters: the problems, and in the end the programs, the number of tests, or what the program prints. All files with errors are reported at once. Warnings of libraries that are not yours are left out.
+
+- They make a debug build, and `--release` one with optimization. Checks such as those of indexes are in both
+- If the project has a `CMakePresets.json`, the preset whose name ends like this computer is used, such as `Hello-arm64-darwin` or `Hello-x64-linux`. `--target=arm64-linux` takes the one for another system, and `--preset=<name>` any. Without presets, everything goes to `out/build/auxid`, and is compiled with the Clang of the validator
+- `auxid test parser` only runs tests with `parser` in their name, also inside a program that uses `auxid.test`. What comes after `--` goes to CTest
+- `auxid run` starts the program that is called like the project, or the one that is named. What comes after `--` goes to it. The exit code is the one of the program, and if it crashes, the last line says how to find out where
+- The exit code of `build` and `test` is 1 if something is wrong with the code, and 2 if nothing could be compiled or tested at all
+- `--agent` prints one line for each problem
+
+`auxid validate` has a build directory of its own, because it compiles the modules in another way.
 
 ## Looking things up
 
@@ -67,7 +87,7 @@ cmake = ["-DMY_OPTION=ON"]
 | `validate.paths` | Only check these files and folders |
 | `libraries.exclude` | Other people's libraries. They are treated like system headers: not checked, and Strict code needs a wrapper with trusted code to call them |
 | `libraries.believe` | Libraries that are checked in a project of their own, such as Auxid. Strict code may call them, and their lifetimes are taken as they are written |
-| `build.cmake` | Arguments for configuring `out/auxid`, the build directory that it makes |
+| `build.cmake` | Arguments for CMake, for all build directories that `auxid` makes |
 | `build.directory` | Another build directory to use instead. `auxid` does not configure or build that one |
 | `sanitize.cmake`, `sanitize.ctest` | Arguments for `--sanitize`, as `--sanitize-cmake` and `--sanitize-ctest` of the validator |
 

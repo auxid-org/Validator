@@ -19,6 +19,7 @@ import lldb
 
 ASK = json.loads(os.environ["AUXID_ASK"])
 LIMIT = ASK["seconds"]
+START_LIMIT = 40
 ROOT = os.path.realpath(ASK["root"])
 FOUND, NOTHING, FAILED = 1, 0, 2
 FATAL = {"SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGABRT", "SIGTRAP", "SIGSYS"}
@@ -131,6 +132,7 @@ class Run:
         self.process = None
         self.leaving = []  # Breakpoints where the program is about to exit.
         self.status = None
+        self.started = False
         self.target = debugger.CreateTarget(ASK["program"], None, None, False, error)
         self.listener = lldb.SBListener("auxid")
         self.until = time.time() + LIMIT
@@ -148,7 +150,6 @@ class Run:
         # LLDB can lose the connection to a program that ends quickly, and the exit status with it.
         self.leaving = [self.target.BreakpointCreateByName(name) for name in ("_exit", "__exit")]
         error = lldb.SBError()
-        self.until = time.time() + LIMIT
         self.process = self.target.Launch(info, error)
         if not error.Success():
             say(f"cannot start the program: {error}")
@@ -157,13 +158,17 @@ class Run:
     def wait(self, until=None):
         """Until it stops for a reason that matters: 'stopped', 'exited', or 'time' if the time is up."""
         event = lldb.SBEvent()
-        until = until or self.until
+        # Starting a program can take seconds on a busy computer. The limit is for the program, so it counts from there.
+        until = (until or self.until) if self.started else time.time() + START_LIMIT
         while time.time() < until:
             if not self.listener.WaitForEvent(1, event) or not lldb.SBProcess.EventIsProcessEvent(event):
                 continue
             if lldb.SBProcess.GetRestartedFromEvent(event):
                 continue
             state = lldb.SBProcess.GetStateFromEvent(event)
+            if state == lldb.eStateRunning and not self.started:
+                self.started = True
+                until = self.until = time.time() + LIMIT
             if state == lldb.eStateExited:
                 return "exited"
             if state not in (lldb.eStateStopped, lldb.eStateCrashed):
@@ -182,6 +187,17 @@ class Run:
                 return "stopped"
             self.process.Continue()  # Such as a signal that the program handles itself.
         return "time"
+
+    def stop(self):
+        """Stops it, and waits until its threads can be read. LLDB only knows them once the event was taken."""
+        event = lldb.SBEvent()
+        self.process.Stop()
+        end = time.time() + 20
+        while time.time() < end:
+            if self.process.GetState() == lldb.eStateStopped and any(t.GetNumFrames() for t in self.process):
+                return True
+            self.listener.WaitForEvent(1, event)
+        return False
 
     def is_leaving(self, thread):
         return thread.GetStopReason() == lldb.eStopReasonBreakpoint and any(
@@ -254,11 +270,7 @@ def hang(run):
     if how == "stopped":
         say("it did not hang. It crashed, so ask: auxid debug why")
         return FAILED
-    run.process.Stop()
-    end = time.time() + 5
-    while run.process.GetState() != lldb.eStateStopped and time.time() < end:
-        time.sleep(0.05)
-    if run.process.GetState() != lldb.eStateStopped:
+    if not run.stop():
         say("it is still running, and could not be stopped")
         return FAILED
     threads = {t.GetThreadID(): t.GetIndexID() for t in run.process}

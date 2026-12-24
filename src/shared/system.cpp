@@ -123,8 +123,11 @@ namespace av
 
   auto start_log(const std::string &path) -> void
   {
-    if (std::error_code failed; !path.empty())
-      const llvm::raw_fd_ostream empty(path, failed);
+    if (path.empty())
+      return;
+    std::error_code failed;
+    llvm::sys::fs::create_directories(llvm::sys::path::parent_path(path));
+    const llvm::raw_fd_ostream empty(path, failed);
   }
 
   auto find_program(const std::string &program) -> std::optional<std::string>
