@@ -25,6 +25,7 @@ auxid_add_tool(auxid-validator
     modules.cpp
     promises.cpp
     sanitize.cpp
+    shipped.cpp
     threads.cpp
     written.cpp
 )

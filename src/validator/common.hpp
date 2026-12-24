@@ -25,6 +25,11 @@
 #include <utility>
 #include <vector>
 
+namespace clang
+{
+  class CompilerInstance;
+}
+
 namespace av
 {
   enum class Profile
@@ -296,6 +301,9 @@ public:
     // The same for arithmetic that C++ leaves undefined: in `e` itself, or in what a library function does.
     auto need_arithmetic(const clang::Expr *e) -> void;
     auto need_library_arithmetic(const clang::FunctionDecl *f, clang::SourceLocation loc) -> void;
+    // The same for loops: C++ lets the compiler assume that they end.
+    auto need_endless_loops(const clang::FunctionDecl *f) -> void;
+    clang::SourceLocation endless_at; // The first place that needs it.
     auto report_arithmetic() -> void;
     auto arithmetic_checks(clang::SourceLocation loc) const -> std::set<std::string>;
 
@@ -428,6 +436,8 @@ private:
   auto check_promise(Unit &unit, const clang::FunctionDecl *f) -> void;
   // Warns if `f` is trusted code that needs more from a pointer than Strict code has to give, and does not say so.
   auto check_marks(Unit &unit, const clang::FunctionDecl *f) -> void;
+  // Reports an override that asks more of its caller, or promises less, than the function it overrides.
+  auto check_override(Unit &unit, const clang::CXXMethodDecl *f) -> void;
 
   // ---- Threads
 
@@ -467,6 +477,8 @@ private:
   };
 
   auto check_written(Unit &unit, const Written &written) -> void;
+  // Whether the compiler, which does not define __auxid_validator__, sees the same code.
+  auto check_shipped(Unit &unit, clang::CompilerInstance &ci) -> void;
   auto check_unit(Unit &unit) -> void;
   auto emit_unit(Unit &unit) -> void;
   auto check_compliance(Unit &unit) -> void;

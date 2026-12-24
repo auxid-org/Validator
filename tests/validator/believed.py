@@ -45,7 +45,7 @@ def check(name, library, wanted, options=("--believe=lib/",), project=ALL, modul
         done = subprocess.run([TOOL, "check", "--compliance=off", "--json", "-p", ".", *options, "main.cpp"],
                               cwd=here, capture_output=True, text=True)
         try:
-            found = [d for d in json.loads(done.stdout)["diagnostics"] if d["rule"] in ("unhardened", "unchecked-arithmetic")]
+            found = [d for d in json.loads(done.stdout)["diagnostics"] if d["rule"] in ("unhardened", "unchecked-arithmetic", "finite-loops")]
         except ValueError:
             found = [{"rule": "no output", "message": done.stdout + done.stderr}]
         got = {}
@@ -61,9 +61,10 @@ def check(name, library, wanted, options=("--believe=lib/",), project=ALL, modul
 check("the same flags", ALL, {})
 check("without the checks of the library", CHECKED, {"unhardened": [2]})
 check("only the module is without them", ALL, {"unhardened": [1]}, module=CHECKED)
-check("without checked arithmetic", HARDENED, {"unchecked-arithmetic": [2] * 4})
+check("without checked arithmetic", [*HARDENED, "-fno-finite-loops"], {"unchecked-arithmetic": [2] * 4})
+check("may remove endless loops", [*ALL, "-ffinite-loops"], {"finite-loops": [2]})
 check("the last flag counts", [*ALL, "-fno-sanitize=shift-exponent"], {"unchecked-arithmetic": [2]})
-check("undefined has most of them", [*HARDENED, "-fsanitize=undefined", "-fsanitize=float-cast-overflow"], {})
+check("undefined has most of them", [*HARDENED, "-fsanitize=undefined", "-fsanitize=float-cast-overflow", "-fno-finite-loops"], {})
 check("wrapping is defined too", [*HARDENED, "-fwrapv", *CHECKED, "-fno-sanitize=signed-integer-overflow", "-fwrapv"], {}, module=ALL)
 check("more than the project is fine", ALL, {}, project=HARDENED)
 # Strict code cannot call it then, which is another report.

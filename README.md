@@ -1,6 +1,6 @@
 # auxid
 
-One command for writing C++20 that is checked like Rust: it makes projects, checks borrows, lifetimes and threads, proves functions, finds out why a program crashes, and moves existing code over step by step. Your own compiler still builds the program.
+One command for writing safer C++20: it makes projects, checks borrows, lifetimes and threads with rules much like Rust's, proves functions, finds out why a program crashes, and moves existing code over step by step. Your own compiler still builds the program.
 
 It works with [Auxid](https://github.com/auxid-org/libauxid), the library, and checks against the [Rigid C++](https://github.com/I-A-S/Rigid-Cpp) contract.
 

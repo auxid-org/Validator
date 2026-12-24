@@ -14,7 +14,7 @@ That rests on these assumptions. If one is false, nothing is promised:
 
 - **A1. Trusted code is right.** Whatever Strict code hands to it, within the types and marks of its declaration, it causes no undefined behavior and keeps what its lifetimes say.
 - **A2. The standard library is right**, and does what the model in the validator says.
-- **A3. The program is built with the flags that the validator saw**, among them the checks of the standard library and of arithmetic.
+- **A3. The program is built with the flags that the validator saw**, among them the checks of the standard library and of arithmetic, and the one that keeps endless loops.
 - **A4. The compiler and the hardware are right.**
 - **A5. All files were given to one run**, so that they could be compared with each other. Files that are believed were checked elsewhere, with the same flags.
 
@@ -442,7 +442,7 @@ auto stale(std::vector<int> &v) -> int
 }
 ```
 
-**R23. Arithmetic does not leave what is defined.** Where a signed number can overflow, a divisor be zero, a shift be too long or a conversion from floating point not fit, the program has to be built so that it stops there. A value of an enum without a fixed type stays in its range.
+**R23. Arithmetic does not leave what is defined.** Where a signed number can overflow, a divisor be zero, a shift be too long or a conversion from floating point not fit, the program has to be built so that it stops there. A value of an enum without a fixed type stays in its range. A program with a loop or a recursion that may never end has to be built with `-fno-finite-loops`, because C++ otherwise lets the compiler remove it, and the code after it.
 
 ```cpp
 enum Small
@@ -624,7 +624,7 @@ auto member(const Point &p) -> int
 | `copied-lambda` | R27 |
 | `dangling-borrow` | R3, R8, R11 |
 | `destroyed-global`, `init-order`, `mutable-global`, `unchecked-global` | R28 |
-| `enum-range`, `unchecked-arithmetic` | R23 |
+| `enum-range`, `finite-loops`, `unchecked-arithmetic` | R23 |
 | `exception` | R34 |
 | `hidden-borrow`, `missing-lifetime` | R12, R14 |
 | `hidden-code`, `module`, `not-checked`, `not-instantiated`, `not-linked`, `unsupported` | R35 |
@@ -643,4 +643,4 @@ auto member(const Point &p) -> int
 | `unknown-library` | R32 |
 | `unsequenced` | R25 |
 
-The other reports are not about these rules: `lean-setup`, `lean-stale`, `not-translatable`, `spec` and `unproven` are about proofs, `runtime` and `sanitizer` come from running the program, `not-compliant` and `switch-default` are other parts of the Rigid C++ contract, and `likely-bug`, `missing-mark`, `move-const` and `silenced` are advice.
+The other reports are not about these rules: `lean-setup`, `lean-stale`, `not-translatable`, `spec` and `unproven` are about proofs, `runtime` and `sanitizer` come from running the program, `not-compliant` and `switch-default` are other parts of the Rigid C++ contract, and `likely-bug`, `missing-mark` (A1), `move-const` and `silenced` are advice.

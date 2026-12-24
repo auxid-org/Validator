@@ -185,6 +185,8 @@ namespace av
       checks.erase(m);
     if (checks.erase("finite"))
       checks.insert("no -ffast-math");
+    if (codegen.getFiniteLoops() == CodeGenOptions::FiniteLoopsKind::Never)
+      checks.insert("no-finite-loops");
     return checks;
   }
 
@@ -203,6 +205,58 @@ namespace av
   {
     if (const unsigned needs = needs_of(e, ctx))
       need(needs, e->getExprLoc());
+  }
+
+  auto Unit::need_endless_loops(const FunctionDecl *f) -> void
+  {
+    if (codegen.getFiniteLoops() == CodeGenOptions::FiniteLoopsKind::Never)
+      return;
+
+    // Any loop may run forever, and so may a call, if what it calls could lead back to `f`.
+    struct Finder : RecursiveASTVisitor<Finder>
+    {
+      Unit *unit;
+      const FunctionDecl *f;
+      SourceLocation at;
+
+      auto shouldVisitTemplateInstantiations() const -> bool
+      {
+        return true;
+      }
+
+      auto stop_at(SourceLocation loc) -> bool
+      {
+        at = loc;
+        return false;
+      }
+
+      auto VisitStmt(Stmt *s) -> bool
+      {
+        return !isa<WhileStmt, DoStmt, ForStmt>(s) || stop_at(s->getBeginLoc());
+      }
+
+      auto VisitCallExpr(CallExpr *e) -> bool
+      {
+        const FunctionDecl *g = e->getDirectCallee();
+        if (!g || is_macro_helper(g) || unit->profile_of(g) == Profile::System)
+          return true;
+        const FunctionDecl *def = nullptr;
+        const auto &sm = unit->ctx.getSourceManager();
+        const bool earlier = g->hasBody(def) && !def->isTemplateInstantiation() && !isa<CXXMethodDecl>(def) &&
+                             sm.isBeforeInTranslationUnit(def->getLocation(), f->getLocation());
+        return earlier || stop_at(e->getExprLoc());
+      }
+    };
+
+    Finder finder;
+    finder.unit = this;
+    finder.f = f;
+    finder.TraverseDecl(const_cast<FunctionDecl *>(f));
+    if (finder.at.isInvalid())
+      return;
+    found.insert("finite-loops: the program is built without -fno-finite-loops");
+    if (endless_at.isInvalid() || ctx.getSourceManager().isBeforeInTranslationUnit(finder.at, endless_at))
+      endless_at = finder.at;
   }
 
   auto Unit::need_library_arithmetic(const FunctionDecl *f, SourceLocation loc) -> void
@@ -241,6 +295,10 @@ namespace av
 
   auto Unit::report_arithmetic() -> void
   {
+    if (endless_at.isValid())
+      error(endless_at, "finite-loops",
+            "C++ lets the compiler assume that every loop and every recursion ends. It may remove one that does not, "
+            "together with the code after it. Add -fno-finite-loops. The program itself needs the same flag");
     if (undefined.empty())
       return;
     std::string kinds;

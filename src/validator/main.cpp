@@ -193,6 +193,7 @@ namespace
       const unsigned before = results.errors();
       av::check_unit(unit);
       av::check_written(unit, written);
+      av::check_shipped(unit, ci);
       av::find_unmarked(unit);
       av::record_unit(unit);
       for (const auto &[loc, file] : includes)

@@ -18,7 +18,7 @@ from common import CLANG, EXE, HARDENED, INCLUDE, SDK, WINDOWS, stopped
 TOOL = sys.argv[1]
 START = "#include <auxid/validator.hpp>\nAU_PROFILE(strict);\n"
 # For Windows, Clang lets signed numbers wrap around unless it is told not to, so there is nothing to refuse.
-BASE = ["-std=c++20", "-fno-exceptions", INCLUDE, *HARDENED, *(["-fno-wrapv"] if WINDOWS else [])]
+BASE = ["-std=c++20", "-fno-exceptions", INCLUDE, "-fno-finite-loops", *HARDENED, *(["-fno-wrapv"] if WINDOWS else [])]
 OVER, DIV, SHIFT, CONVERT = KINDS = ["signed-integer-overflow", "integer-divide-by-zero", "shift-exponent", "float-cast-overflow"]
 MIN, MAX = "(-2147483647 - 1)", "2147483647"
 
@@ -83,6 +83,31 @@ BUILDS = [
 ]
 
 
+# Whether the program needs -fno-finite-loops. Without it, an endless loop may be removed, with the code after it.
+LOOPS = [
+    ("while", "auto f(unsigned x) -> int { while (true) { x += 2; } }", True),
+    ("do", "auto f(unsigned x) -> unsigned { do { x += 2; } while (x != 1); return x; }", True),
+    ("for", "auto f(unsigned x) -> unsigned { for (; x != 1; x += 2) {} return x; }", True),
+    ("in a lambda", "auto f(unsigned x) -> unsigned { return [](unsigned y) -> unsigned { while (y != 1) y += 2; return y; }(x); }", True),
+    ("recursion", "auto f(unsigned x) -> unsigned { return x == 1 ? 1 : f(x + 2); }", True),
+    ("two functions", "auto g(unsigned x) -> unsigned;\nauto f(unsigned x) -> unsigned { return x == 1 ? 1 : g(x + 2); }\n"
+                      "auto g(unsigned x) -> unsigned { return f(x); }", True),
+    ("a range", "auto f() -> unsigned { constexpr unsigned a[] = {1, 2}; unsigned n = 0; for (const unsigned x : a) n += x; return n; }", False),
+    ("an earlier function", "auto g(unsigned x) -> unsigned { return x + 1; }\nauto f(unsigned x) -> unsigned { return g(x); }", False),
+]
+
+
+def loop(case):
+    what, source, refused = case
+    with tempfile.TemporaryDirectory() as t:
+        d = pathlib.Path(t)
+        with_flag, _ = check(d, source, [])
+        without, _ = check(d, source, ["-ffinite-loops"])
+    if with_flag.returncode or without.returncode != int(refused) or without.stdout.count("[finite-loops]") != int(refused):
+        return f"{what}: {with_flag.stdout}{without.stdout}{without.stderr}"
+    return ""
+
+
 def check(d, source, flags):
     (d / "a.cpp").write_text(START + source + "\n")
     (d / "ignore").write_text("src:*\n")
@@ -128,7 +153,7 @@ def build(case):
 
 
 with ThreadPoolExecutor(8) as pool:
-    failed = [f for f in [*pool.map(wrong, WRONG), *pool.map(fine, FINE), *pool.map(build, BUILDS)] if f]
-print(f"{len(WRONG) + len(FINE) + len(BUILDS)} programs, {len(failed)} problems")
+    failed = [f for f in [*pool.map(wrong, WRONG), *pool.map(fine, FINE), *pool.map(build, BUILDS), *pool.map(loop, LOOPS)] if f]
+print(f"{len(WRONG) + len(FINE) + len(BUILDS) + len(LOOPS)} programs, {len(failed)} problems")
 print("\n".join(failed))
 sys.exit(bool(failed))

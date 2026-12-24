@@ -2349,6 +2349,7 @@ namespace av
       auto known_order(QualType t, bool hashed) -> bool;
       auto check_table_call(const CXXRecordDecl *r, const std::string &name, ArrayRef<const Expr *> args,
                             const Expr *at) -> bool;
+      auto global_value(const VarDecl *v, SourceLocation loc) -> Result;
       auto taken_by(const CXXRecordDecl *r, ArrayRef<const Expr *> args, std::vector<Result> &values) -> Ids;
       auto eval_init_list(const InitListExpr *e) -> Result;
       auto eval_operator(const CXXOperatorCallExpr *e) -> Result;
@@ -3007,8 +3008,7 @@ namespace av
             m_unit.error(e->getExprLoc(), "mutable-global",
                          "'" + v->getNameAsString() +
                              "' is a global that can change. Strict code may not use it directly");
-          m_unit.use_global(v, e->getExprLoc());
-          return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false};
+          return global_value(v, e->getExprLoc());
         }
         const auto it = m_vars.find(captured ? static_cast<const ValueDecl *>(binding) : v);
         if (v && v == m_declaring)
@@ -3500,8 +3500,7 @@ namespace av
         eval(e->getBase()); // It has no use, but it runs.
         if (const auto *v = dyn_cast<VarDecl>(e->getMemberDecl()); v && v->getType().isConstQualified())
         {
-          m_unit.use_global(v, e->getExprLoc());
-          return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false};
+          return global_value(v, e->getExprLoc());
         }
         if (isa<EnumConstantDecl>(e->getMemberDecl()))
           return {};
@@ -3932,6 +3931,16 @@ namespace av
     auto Checker::taken_by(const CXXRecordDecl *r, ArrayRef<const Expr *> args, std::vector<Result> &values) -> Ids
     {
       const QualType r_type = m_ctx.getCanonicalTagType(r);
+      // The container keeps a copy of its allocator, not a reference to it.
+      const auto is_allocator = [&](const Expr *e) {
+        const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r);
+        if (!spec || (std_name(r) != "vector" && std_name(r) != "basic_string"))
+          return false;
+        const auto &of = spec->getTemplateArgs();
+        const unsigned last = of.size() - 1;
+        return is_policy(r, last) && same_type(e->getType(), of[last].getAsType()) &&
+               !same_type(of[0].getAsType(), of[last].getAsType());
+      };
       eval_args(args, values);
       Ids all;
       for (size_t i = 0; i < args.size(); ++i)
@@ -3939,13 +3948,29 @@ namespace av
         if (isa<CXXDefaultArgExpr>(args[i]))
           continue;
         forbid_copy(args[i], values[i].value.slots);
-        if (!slots_of(r_type).empty() &&
+        if (!slots_of(r_type).empty() && !is_allocator(args[i]) &&
             converts(args[i], r, std_name(r) == "pair" && args.size() == 2 ? static_cast<int>(i) : -1))
           add(all, borrow(values[i], false, args[i]->getExprLoc()));
         for (const auto &[_, ids] : load(values[i], args[i]->getExprLoc()).slots)
           add(all, ids);
       }
       return all;
+    }
+
+    // A global, or a static member.
+    auto Checker::global_value(const VarDecl *v, SourceLocation loc) -> Result
+    {
+      m_unit.use_global(v, loc);
+      if (v->getTLSKind() == VarDecl::TLS_None)
+        return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false};
+      // It is gone when its thread ends, and nobody knows when that is. So a borrow of it stays in here.
+      const Root *root = new_root(v->getNameAsString(), v->getType(), false, loc);
+      m_scopes.front().push_back(root);
+      Result r;
+      r.place = Place{root, false, {}};
+      r.glvalue = true;
+      r.value.slots = fit({}, v->getType(), v->getType());
+      return r;
     }
 
     auto Checker::eval_construct(const CXXConstructExpr *e) -> Result
@@ -3962,6 +3987,8 @@ namespace av
 
       if (r && r->isLambda() && args.empty())
         use_lambda_type(e->getType());
+      if (!ctor->isUserProvided() || is_modelled(r))
+        check_caller(m_unit, ctor, args, e->getExprLoc());
       if (args.empty() && !e->requiresZeroInitialization() && !ctor->isUserProvided() && leaves_unset(e->getType()))
         m_unit.error(e->getExprLoc(), "uninitialized",
                      "this leaves a member without a value. Write {}, or give the member an initial value");
@@ -4839,8 +4866,14 @@ namespace av
 
       if (name == "bit_cast")
         for (const QualType t : {given, args[0]->getType()})
-          if (const QualType c = t.getCanonicalType(); !c->isArithmeticType() || c->isBooleanType())
+        {
+          // An enum without a type cannot hold every number, and a long double has unused bytes.
+          const QualType c = t.getCanonicalType();
+          const auto *e = c->getAs<EnumType>();
+          if (!c->isArithmeticType() || c->isBooleanType() || (e && !e->getDecl()->getDefinitionOrSelf()->isFixed()) ||
+              c->isSpecificBuiltinType(BuiltinType::LongDouble))
             return "only numbers can be reinterpreted";
+        }
 
       // The order of an atomic operation. Some are not allowed, and nothing checks that.
       std::vector<std::string> orders;
@@ -7768,12 +7801,6 @@ namespace av
         m_unit.error(loc, "unsupported", "variadic functions are not supported yet");
         return;
       }
-      if (method)
-        for (const CXXMethodDecl *base : method->overridden_methods())
-          if (signature_of(pattern_of(base), base).text() != m_sig.text())
-            m_unit.error(loc, "annotation-mismatch",
-                         "the lifetimes here differ from the function this overrides, which is what callers see",
-                         {m_unit.note(base->getLocation(), "it is declared here")});
       if (m_f->getReturnType()->isRValueReferenceType())
       {
         m_unit.error(loc, "unsupported", "returning an rvalue reference is not supported");
@@ -8020,9 +8047,23 @@ namespace av
           if (p == Profile::Strict && !used(f) && !is_invariant(f))
             m_unit.warning(f->getLocation(), "not-instantiated",
                            "'" + f->getQualifiedNameAsString() + "' was not checked: this template is never used here");
+          if (!used(f) && f->isExternallyVisible() && f->getAccess() != AS_private)
+            check_marks(m_unit, f);
           return true;
         }
         check_promise(m_unit, f);
+        if (const auto *m = dyn_cast<CXXMethodDecl>(f))
+        {
+          check_override(m_unit, m);
+          // Trusted code too: nobody who calls the base sees what is written here.
+          for (const CXXMethodDecl *base : m->overridden_methods())
+            if (((p == Profile::Strict && !trusted_reason(f)) ||
+                 ((p == Profile::Trusted || trusted_reason(f)) && m_unit.profile_of(base) != Profile::System)) &&
+                signature_of(pattern_of(base), base).text() != signature_of(pattern_of(f), f).text())
+              m_unit.error(f->getLocation(), "annotation-mismatch",
+                           "the lifetimes here differ from the function this overrides, which is what callers see",
+                           {m_unit.note(base->getLocation(), "it is declared here")});
+        }
         // Others only matter if Strict code calls them, and are looked at then.
         if (f->isExternallyVisible() && f->getAccess() != AS_private)
           check_marks(m_unit, f);
@@ -8258,6 +8299,7 @@ namespace av
       unit.found.clear();
       unit.function = f->getQualifiedNameAsString();
       Checker(unit, f, lambdas).run();
+      unit.need_endless_loops(f);
       const std::string name = unit.position(f->getLocation()) + " " + f->getQualifiedNameAsString();
       unit.results.checked.insert(name);
       if (!unit.found.empty())

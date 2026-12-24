@@ -71,7 +71,9 @@ namespace av
       for (const auto *a : r->specific_attrs<AnnotateAttr>())
       {
         StringRef text = a->getAnnotation();
-        if (!text.consume_front("au::profile:"))
+        // Two files with an AU_PROFILE in the same line declare the same struct, and the second also has the mark of
+        // the first.
+        if (a->isInherited() || !text.consume_front("au::profile:"))
           continue;
 
         Profile p = Profile::Legacy;

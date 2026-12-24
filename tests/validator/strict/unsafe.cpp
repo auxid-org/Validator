@@ -11,7 +11,7 @@ AU_PROFILE(strict);
 
 namespace unsafe
 {
-  auto read(const int *p) -> int
+  auto read(const int *p) -> int // expect: missing-mark
   {
     // Any words before it are not part of the reason.
     // SAFETY: the caller passes a valid pointer,
@@ -27,23 +27,24 @@ namespace unsafe
   }
 
   // SAFETY: the whole function is trusted.
-  AU_UNSAFE auto whole(int *p) -> int // reason: the whole function is trusted.
+  AU_UNSAFE auto whole( // reason: the whole function is trusted.
+      int *p) -> int // expect: missing-mark
   {
     return *p++;
   }
 
-  auto no_comment(const int *p) -> int
+  auto no_comment(const int *p) -> int // expect: missing-mark
   {
     AU_UNSAFE return *p; // expect: trusted-reason
   }
 
-  auto other_comment(const int *p) -> int
+  auto other_comment(const int *p) -> int // expect: missing-mark
   {
     // Reads the number.
     AU_UNSAFE return *p; // expect: trusted-reason
   }
 
-  auto too_far(const int *p) -> int
+  auto too_far(const int *p) -> int // expect: missing-mark
   {
     // SAFETY: this belongs to the first line only.
     AU_UNSAFE const int x = *p; // reason: this belongs to the first line only.

@@ -15,7 +15,7 @@ from common import CLANG, HARDENED, ROOT, SDK
 VALIDATOR = pathlib.Path(sys.argv[1]).resolve()
 TOOL = VALIDATOR.with_name("auxid-migrate" + VALIDATOR.suffix)
 CHECKED = ["-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow",
-           "-fsanitize-trap=all"]
+           "-fsanitize-trap=all", "-fno-finite-loops"]
 failures = []
 
 # What is between « and » is what it has to write.

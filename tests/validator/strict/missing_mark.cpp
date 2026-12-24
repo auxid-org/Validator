@@ -17,6 +17,8 @@ AU_TRUSTED("wrong") auto indexes(const int *p) -> int { return p ? p[1] : 0; }  
 AU_TRUSTED("wrong") auto counts(const int p[4]) -> int { return p[3]; }               // expect: missing-mark
 AU_TRUSTED("wrong") auto walks(const char *p) -> const char * { return p == nullptr ? p : p + 1; } // expect: missing-mark
 
+AU_TRUSTED("wrong") auto frees(void *p) -> void { std::free(p); } // expect: missing-mark
+
 // AU_REQUIRES does nothing in an ordinary build.
 AU_TRUSTED("wrong") auto required(const int *p) -> int // expect: missing-mark
 {
@@ -39,8 +41,6 @@ AU_TRUSTED("the text ends") auto marked_text(AU_NULL_TERMINATED const char *p) -
 AU_NEEDS_TRUSTED("p has two values") AU_TRUSTED("the caller") auto marked(const int *p) -> int { return p[1]; }
 AU_TRUSTED("the caller") auto marked_there(AU_NEEDS_TRUSTED("p has two values") const int *p) -> int { return p[1]; }
 AU_TRUSTED("only looks at the address") auto address(const int *p) -> bool { return p != nullptr; }
-// Strict code cannot pass a pointer to something that can be changed.
-AU_TRUSTED("Strict cannot call it") auto frees(void *p) -> void { std::free(p); }
 
 namespace
 {
@@ -67,4 +67,61 @@ auto passes_one_there() -> int
 {
   const int x = 1;
   return marked_there(&x); // expect: needs-trusted
+}
+
+// What trusted code uses later has to be right when it is given.
+class Block
+{
+public:
+  AU_TRUSTED("wrong") Block(int *p, int n) : m_p(p), m_n(n) {} // expect: missing-mark
+
+  AU_TRUSTED("wrong") auto set(int *p) -> void { m_p = p; } // expect: missing-mark
+
+  AU_TRUSTED("wrong") auto at(int i) const -> int { return m_p[i]; } // expect: missing-mark
+
+  AU_TRUSTED("wrong") auto pair(int i) const -> int { return *(m_p + i * 2); } // expect: missing-mark
+
+  AU_TRUSTED("i is checked") auto checked(int i) const -> int { return i < 0 || i >= m_n ? 0 : m_p[i]; }
+
+  AU_TRUSTED("i is wrapped") auto wrapped(unsigned i) const -> int { return m_p[i % 4]; }
+
+  AU_NEEDS_TRUSTED("i is below the size") auto risky(int i) const -> int
+  {
+    AU_TRUSTED("the caller keeps it") { return m_p[i]; }
+  }
+
+private:
+  int *m_p; // expect: raw-pointer
+  int m_n;
+};
+
+struct Open
+{
+  int values[4];
+  AU_TRUSTED("wrong") int *p = nullptr; // expect: missing-mark expect: raw-pointer
+  int offset = 0;                       // expect: missing-mark
+
+  AU_TRUSTED("wrong") auto get() const -> int { return p[offset]; }
+};
+
+// A template that nobody uses is read as it stands.
+template<typename T> struct Unused
+{
+  AU_TRUSTED("wrong") explicit Unused(int *q) : m_q(q) {} // expect: missing-mark expect: not-instantiated
+
+private:
+  int *m_q;
+};
+
+// Only a part of the function is trusted.
+auto partly(const int *p) -> int // expect: missing-mark
+{
+  AU_TRUSTED("wrong") return *p;
+}
+
+auto partly_checked(const int *p) -> int
+{
+  if (p == nullptr)
+    return 0;
+  AU_TRUSTED("null is checked") return *p;
 }

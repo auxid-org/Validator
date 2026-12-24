@@ -114,16 +114,44 @@ namespace av
                                            [&](const AnnotateAttr *a) { return a->getAnnotation() == mark; });
     }
 
-    // Whether any declaration of `f` says that its parameter `i` is AU_NULL_TERMINATED.
+    // Whether any declaration of `f` has this mark on its parameter `i`.
+    auto has_param_mark(const FunctionDecl *f, unsigned i, StringRef mark) -> bool
+    {
+      return llvm::any_of(pattern_of(f)->redecls(), [&](const FunctionDecl *d) {
+        return i < d->getNumParams() && has_mark(d->getParamDecl(i), mark);
+      });
+    }
+
     auto wants_text(const FunctionDecl *f, unsigned i) -> bool
     {
-      return llvm::any_of(f->redecls(), [&](const FunctionDecl *d) {
-        return i < d->getNumParams() && has_mark(d->getParamDecl(i), "au::null_terminated");
-      });
+      return has_param_mark(f, i, "au::null_terminated");
+    }
+
+    // Whether the compiler wrote this constructor.
+    auto is_implied(const FunctionDecl *f) -> bool
+    {
+      return isa<CXXConstructorDecl>(f) && !f->isUserProvided();
     }
 
     auto read(Unit &unit, const FunctionDecl *def) -> Body
     {
+      if (is_implied(def))
+      {
+        // Nobody wrote its calls, so nobody vouched for them, unless the member itself is trusted.
+        Body out;
+        if (unit.profile_of(def) == Profile::Trusted)
+          return out;
+        for (const CXXCtorInitializer *i : cast<CXXConstructorDecl>(def)->inits())
+        {
+          if (i->isAnyMemberInitializer() && trusted_reason(i->getAnyMember()))
+            continue;
+          Calls calls;
+          calls.TraverseStmt(i->getInit());
+          llvm::append_range(out.calls, calls.functions);
+          llvm::append_range(out.hidden, calls.marked);
+        }
+        return out;
+      }
       Calls calls;
       calls.TraverseDecl(const_cast<FunctionDecl *>(def));
       Body out;
@@ -140,6 +168,15 @@ namespace av
         for (const auto *c = dyn_cast<CXXRecordDecl>(written->getDeclContext()); c;
              c = dyn_cast<CXXRecordDecl>(c->getDeclContext()))
           named.classes.insert(pattern_of(c)->getCanonicalDecl());
+        // A constructor also builds the bases and fields of its class.
+        if (isa<CXXConstructorDecl>(written))
+        {
+          const auto *c = cast<CXXRecordDecl>(written->getDeclContext());
+          for (const CXXBaseSpecifier &b : c->bases())
+            named.add(b.getType());
+          for (const FieldDecl *f : c->fields())
+            named.add(f->getType());
+        }
         llvm::erase_if(calls.marked, [&](const CXXConstructorDecl *c) {
           return named.classes.count(pattern_of(c->getParent())->getCanonicalDecl()) != 0;
         });
@@ -163,8 +200,9 @@ namespace av
         const FunctionDecl *g = open.back();
         open.pop_back();
         const FunctionDecl *def = nullptr;
-        // Only a template, or something in one, can meet a type that its author did not know.
-        if (!g->hasBody(def) || !def->isTemplateInstantiation() || !seen.insert(def).second)
+        // Only a template, or something in one, can meet a type that its author did not know. And nobody wrote the
+        // constructors that the compiler makes.
+        if (!g->hasBody(def) || !(def->isTemplateInstantiation() || is_implied(def)) || !seen.insert(def).second)
           continue;
         auto it = known.find(def);
         if (it == known.end())
@@ -232,21 +270,51 @@ namespace av
     {
       Unit *unit;
       const ParmVarDecl *p;
-      bool checked = false; // Compared with null.
-      SourceLocation read;  // As one object,
-      SourceLocation many;  // as an array,
-      SourceLocation given; // or by code that knows more about it than its type says.
+      bool checked = false;   // Compared with null.
+      SourceLocation read;    // As one object,
+      SourceLocation many;    // as an array,
+      SourceLocation given;   // or by code that knows more about it than its type says,
+      SourceLocation kept;    // or it stays in a member, for later.
+      bool everywhere = true; // The whole function is trusted, and not only parts of it.
+      int trusted = 0;
+
+      auto TraverseAttributedStmt(AttributedStmt *s) -> bool
+      {
+        const int is = reason_in(s->getAttrs(), unit->ctx.getSourceManager()).has_value();
+        trusted += is;
+        const bool go_on = RecursiveASTVisitor::TraverseAttributedStmt(s);
+        trusted -= is;
+        return go_on;
+      }
 
       auto is_it(const Expr *e) const -> bool
       {
+        const auto *l = dyn_cast<ParenListExpr>(e); // In a template, m(p) is not a conversion yet.
+        e = l && l->getNumExprs() == 1 ? l->getExpr(0) : e;
         const auto *r = dyn_cast<DeclRefExpr>(e->IgnoreParenCasts());
         return r && r->getDecl() == p;
       }
 
-      static auto first(SourceLocation &place, const Expr *e) -> void
+      // The borrow checker looks at the rest.
+      auto first(SourceLocation &place, const Expr *e) const -> void
       {
-        if (place.isInvalid())
+        if (place.isInvalid() && (everywhere || trusted > 0))
           place = e->getExprLoc();
+      }
+
+      auto TraverseConstructorInitializer(CXXCtorInitializer *i) -> bool
+      {
+        if (i->isAnyMemberInitializer() && is_it(i->getInit()))
+          keep(i->getAnyMember(), i->getInit());
+        return RecursiveASTVisitor::TraverseConstructorInitializer(i);
+      }
+
+      // A const pointer that is lent for a while is what lifetimes are for. Only trusted code can use the others.
+      auto keep(const FieldDecl *f, const Expr *e) -> void
+      {
+        if (f && f->getType()->isPointerType() &&
+            (trusted_reason(f) || !f->getType()->getPointeeType().isConstQualified()))
+          first(kept, e);
       }
 
       // AU_REQUIRES and AU_ASSERT do nothing in an ordinary build.
@@ -295,6 +363,8 @@ namespace av
         if (!left && !right)
           return true;
         const Expr *other = left ? e->getRHS() : e->getLHS();
+        if (const auto *m = dyn_cast<MemberExpr>(e->getLHS()->IgnoreParens()); m && right && e->isAssignmentOp())
+          keep(dyn_cast<FieldDecl>(m->getMemberDecl()), e);
         if (e->isEqualityOp())
           checked = checked || other->isNullPointerConstant(unit->ctx, Expr::NPC_ValueDependentIsNotNull);
         else if (e->isAdditiveOp() || e->isRelationalOp() || (left && e->isCompoundAssignmentOp()))
@@ -316,6 +386,141 @@ namespace av
     };
   } // namespace
 
+  namespace
+  {
+    // Where a function steps through raw memory with a number, which only trusted code can do.
+    struct IndexUses : RecursiveASTVisitor<IndexUses>
+    {
+      std::map<const ParmVarDecl *, SourceLocation> steps;
+      std::map<const FieldDecl *, SourceLocation> fields; // Of the object itself, pointers and numbers.
+      std::set<const ParmVarDecl *> compared;
+      const SourceManager *sm;
+      bool everywhere = true; // The whole function is trusted, and not only parts of it.
+      int trusted = 0;
+
+      auto TraverseAttributedStmt(AttributedStmt *s) -> bool
+      {
+        const int is = reason_in(s->getAttrs(), *sm).has_value();
+        trusted += is;
+        const bool go_on = RecursiveASTVisitor::TraverseAttributedStmt(s);
+        trusted -= is;
+        return go_on;
+      }
+
+      static auto is_raw(const Expr *e) -> bool
+      {
+        return e->IgnoreParenImpCasts()->getType()->isPointerType();
+      }
+
+      auto own_field(const Expr *e) -> void
+      {
+        const auto *m = dyn_cast<MemberExpr>(e->IgnoreParenCasts());
+        const auto *f = m ? dyn_cast<FieldDecl>(m->getMemberDecl()) : nullptr;
+        if (f && (everywhere || trusted > 0) && isa<CXXThisExpr>(m->getBase()->IgnoreParenImpCasts()))
+          fields.try_emplace(f, e->getExprLoc());
+      }
+
+      auto step(const Expr *e) -> void
+      {
+        own_field(e);
+        e = e->IgnoreParenCasts();
+        if (const auto *b = dyn_cast<BinaryOperator>(e); b && (b->isAdditiveOp() || b->isMultiplicativeOp()))
+        {
+          step(b->getLHS());
+          step(b->getRHS());
+        }
+        else if (const auto *r = dyn_cast<DeclRefExpr>(e))
+          if (const auto *p = dyn_cast<ParmVarDecl>(r->getDecl());
+              p && p->getType()->isIntegerType() && (everywhere || trusted > 0))
+            steps.try_emplace(p, e->getExprLoc());
+      }
+
+      auto look_at(const Expr *e) -> void
+      {
+        struct Names : RecursiveASTVisitor<Names>
+        {
+          std::set<const ParmVarDecl *> *out;
+
+          auto VisitDeclRefExpr(DeclRefExpr *r) -> bool
+          {
+            if (const auto *p = dyn_cast<ParmVarDecl>(r->getDecl()))
+              out->insert(p);
+            return true;
+          }
+        };
+
+        Names names;
+        names.out = &compared;
+        names.TraverseStmt(const_cast<Expr *>(e));
+      }
+
+      auto TraverseCallExpr(CallExpr *e) -> bool
+      {
+        const FunctionDecl *f = e->getDirectCallee();
+        return (f && is_macro_helper(f)) || RecursiveASTVisitor::TraverseCallExpr(e);
+      }
+
+      auto VisitArraySubscriptExpr(ArraySubscriptExpr *e) -> bool
+      {
+        if (is_raw(e->getBase()))
+        {
+          own_field(e->getBase());
+          step(e->getIdx());
+        }
+        return true;
+      }
+
+      auto VisitUnaryOperator(UnaryOperator *e) -> bool
+      {
+        if (e->getOpcode() == UO_Deref && is_raw(e->getSubExpr()))
+          own_field(e->getSubExpr());
+        return true;
+      }
+
+      auto VisitBinaryOperator(BinaryOperator *e) -> bool
+      {
+        if (e->isComparisonOp() || e->getOpcode() == BO_Rem)
+          look_at(e);
+        else if (e->isAdditiveOp() && is_raw(e->getLHS()) != is_raw(e->getRHS()))
+        {
+          step(e->getLHS());
+          step(e->getRHS());
+        }
+        return true;
+      }
+
+      // Whatever another function does with the number may be the check.
+      auto VisitCallExpr(CallExpr *e) -> bool
+      {
+        for (const Expr *a : e->arguments())
+          look_at(a);
+        return true;
+      }
+    };
+
+    auto check_steps(Unit &unit, const FunctionDecl *def, const FunctionDecl *written) -> void
+    {
+      IndexUses uses;
+      uses.sm = &unit.ctx.getSourceManager();
+      uses.everywhere = trusted_reason(def) || unit.profile_of(def) == Profile::Trusted;
+      uses.TraverseDecl(const_cast<FunctionDecl *>(def));
+      const auto line = [&](SourceLocation at) { return " in line " + std::to_string(unit.note(at, "").line); };
+      for (const auto &[p, at] : uses.steps)
+        if (p->getDeclContext() == def && !uses.compared.count(p) &&
+            p->getFunctionScopeIndex() < written->getNumParams())
+          unit.warning(p->getLocation(), "missing-mark",
+                       "'" + p->getNameAsString() + "' leads to a place in raw memory" + line(at) +
+                           " and is never compared with anything, but Strict code can pass any number. Check it first, "
+                           "or write AU_NEEDS_TRUSTED");
+      for (const auto &[f, at] : uses.fields)
+        if (f->getAccess() == AS_public && !f->getType().isConstQualified() && !f->getParent()->isLambda() &&
+            f->getParent()->getAccess() != AS_private)
+          unit.warning(f->getLocation(), "missing-mark",
+                       "trusted code relies on '" + f->getNameAsString() + "'" + line(at) +
+                           ", but Strict code can change it, because it is public. Make it private");
+    }
+  } // namespace
+
   auto check_marks(Unit &unit, const FunctionDecl *f) -> void
   {
     const FunctionDecl *def = nullptr;
@@ -323,22 +528,22 @@ namespace av
       return;
     const Profile profile = unit.profile_of(def);
     if (unit.origin_of(def->getLocation()) != Origin::Project ||
-        (!trusted_reason(def) && profile != Profile::Trusted) || def->isMain())
+        (!trusted_reason(def) && profile != Profile::Trusted && profile != Profile::Strict) || def->isMain())
       return;
     const FunctionDecl *written = pattern_of(def);
+    check_steps(unit, def, written);
     for (unsigned i = 0; i < def->getNumParams(); ++i)
     {
       const ParmVarDecl *p = def->getParamDecl(i);
       const auto w = written_index(written, def, i);
-      // Strict code cannot pass a pointer to something that can be changed. And if T is a pointer, the author of
-      // f(T x) did not know it.
-      if (!w || !p->getType()->isPointerType() || !p->getType()->getPointeeType().isConstQualified() ||
-          p->getType()->isFunctionPointerType() || !written->getParamDecl(*w)->getType()->isPointerType() ||
-          wants_text(written, *w))
+      // If T is a pointer, the author of f(T x) did not know it.
+      if (!w || !p->getType()->isPointerType() || p->getType()->isFunctionPointerType() ||
+          !written->getParamDecl(*w)->getType()->isPointerType() || wants_text(written, *w))
         continue;
       PointerUses uses;
       uses.unit = &unit;
       uses.p = p;
+      uses.everywhere = trusted_reason(def) || profile == Profile::Trusted;
       uses.TraverseDecl(const_cast<FunctionDecl *>(def));
       const std::string name = "'" + p->getNameAsString() + "'";
       const auto line = [&](SourceLocation at) { return " in line " + std::to_string(unit.note(at, "").line); };
@@ -351,6 +556,8 @@ namespace av
         text = name + " is used as an array" + line(uses.many) + anything;
       else if (uses.given.isValid())
         text = name + " is passed on" + line(uses.given) + " to a function that may need more" + anything;
+      else if (uses.kept.isValid())
+        text = name + " is kept" + line(uses.kept) + " for trusted code to use later" + anything;
       else if (uses.read.isValid() && !uses.checked)
         text = name + " is read" + line(uses.read) +
                " and never compared with null, but Strict code can pass null. Take a reference, or check it first";
@@ -367,6 +574,27 @@ namespace av
       if (const auto w = written_index(written, f, i); w && wants_text(written, *w))
         out += "text " + std::to_string(i) + ";";
     return returns_terminated(f) ? out + "text result;" : out;
+  }
+
+  auto check_override(Unit &unit, const CXXMethodDecl *f) -> void
+  {
+    for (const CXXMethodDecl *base : f->overridden_methods())
+    {
+      std::string text;
+      if (caller_promise(f) && !caller_promise(base))
+        text = "only trusted code may call this, but Strict code can call it through the function that it overrides. "
+               "That one needs an AU_NEEDS_TRUSTED too";
+      else if (returns_terminated(base) && !returns_terminated(f))
+        text = "the function that this overrides promises an AU_NULL_TERMINATED result, so this must, too";
+      for (unsigned i = 0; text.empty() && i < f->getNumParams(); ++i)
+        for (const StringRef mark : {"au::null_terminated", "au::needs_send", "au::needs_sync"})
+          if (has_param_mark(f, i, mark) && !has_param_mark(base, i, mark))
+            text = "this needs more from '" + f->getParamDecl(i)->getNameAsString() +
+                   "' than the function that it overrides, which is all that callers see. Write the same mark there";
+      if (!text.empty())
+        unit.error(f->getLocation(), "annotation-mismatch", text,
+                   {unit.note(base->getLocation(), "it overrides this one")});
+    }
   }
 
   auto returns_terminated(const FunctionDecl *f) -> bool

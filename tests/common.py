@@ -17,7 +17,7 @@ SDK = ["-isysroot", subprocess.check_output(["xcrun", "--show-sdk-path"], text=T
 HARDENED = ["-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST"] if MAC else \
     ["-D_MSVC_STL_HARDENING=1"] if WINDOWS else ["-D_GLIBCXX_ASSERTIONS"]
 ARITHMETIC = "signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow"
-CHECKED = [f"-fsanitize={ARITHMETIC}", f"-fsanitize-trap={ARITHMETIC}"]
+CHECKED = [f"-fsanitize={ARITHMETIC}", f"-fsanitize-trap={ARITHMETIC}", "-fno-finite-loops"]
 INCLUDE = f"-I{ROOT}/include"
 
 

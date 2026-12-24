@@ -27,7 +27,8 @@ namespace trusted
 
   inline auto write_to(int *p) -> void
   {
-    *p = 1;
+    if (p != nullptr)
+      *p = 1;
   }
 
   struct Pick

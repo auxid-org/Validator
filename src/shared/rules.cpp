@@ -47,6 +47,9 @@ namespace av
          "Return a std::optional, an enum or a class that says what went wrong. To give up, call a function that ends "
          "the "
          "program."},
+        {"finite-loops",
+         "C++ lets the compiler assume that every loop ends. It may remove one that does not, and what comes after it.",
+         "Build the program, and what the validator reads, with -fno-finite-loops.", 1},
         {"hidden-borrow", "A class that holds a borrow must say so, or its users will not know.",
          "Mark the class AU_LIFETIME(a), and the member AU_IN(a)."},
         {"hidden-code", "The validator must see the same code as the compiler.",

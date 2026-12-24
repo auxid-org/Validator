@@ -209,8 +209,12 @@ auto open(AU_NULL_TERMINATED const char *path) -> File;
 
 - **`AU_NEEDS_TRUSTED("the promise")`**: only trusted code may call the function, or take its address. It can also stand at the parameter that it is about. This is Rust's `unsafe fn`. A constructor with this mark is also found when a template calls it, as in `optional<View>().emplace(p, 100)`.
 - **`AU_NULL_TERMINATED`** on a `const char *` parameter: the argument has to be a string literal, `c_str()`, or something else with this mark. On a function, it says this about its result. In a template it only counts for types that are char pointers. Text inside another object, such as a `pair`, is not followed.
-- **A forgotten mark is a warning (`missing-mark`)** if a trusted function takes a raw pointer, and Strict code could call it with a wrong one: it reads the pointer without comparing it with null, uses it as an array, or passes it to a library. What happens to a pointer that is stored is not followed.
-- **Nothing finds other forgotten marks**, such as for an index. If a `SAFETY` reason says "the caller", the function probably needs one.
+- **A forgotten mark is a warning (`missing-mark`)** where Strict code could give trusted code something wrong:
+  - a raw pointer that is read without comparing it with null, used as an array, passed to a library, or kept in a member for later
+  - a number that leads to a place in raw memory and is never compared with anything
+  - a public member that trusted code uses to find a place in raw memory. Make it private.
+- **It does not find every forgotten mark.** Any comparison counts as a check, also a wrong one, and a handle that is a plain number, such as a file descriptor, looks like any other number. If a `SAFETY` reason says "the caller", the function probably needs a mark.
+- **An override may not ask for more** than the function that it overrides, because callers only see that one (`annotation-mismatch`).
 
 ## Projects with modules
 
@@ -223,7 +227,7 @@ modules: the validator compiled 14, because those of the build were compiled wit
 So any build directory will do, even one that was only configured. It needs `compile_commands.json`, and the flags that Strict asks of the program itself:
 
 ```bash
-cmake -B build -G Ninja "-DCMAKE_CXX_FLAGS=-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST -fsanitize=undefined -fsanitize-trap=undefined" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake -B build -G Ninja "-DCMAKE_CXX_FLAGS=-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST -fsanitize=undefined -fsanitize-trap=undefined -fno-finite-loops" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 auxid-validator check -p build src/*.cpp
 ```
 
@@ -361,7 +365,8 @@ The second flag turns a failed check into one instruction that stops the program
 - **The library:** a call to a function outside the model is followed into its body, so `std::byte` shifts and `std::chrono` arithmetic need the flags too.
 - **Not enough:** `-fwrapv` defines overflow, but not `INT_MIN / -1`. A list of exceptions, or `-fsanitize-skip-hot-cutoff`, leaves places without a check.
 - **Refused:** `-ffast-math` and `-ffinite-math-only`, and a value that an enum without a fixed type may not hold (`enum-range`).
-- **Cost:** in a small test on Auxid, containers and text took about as long as before, except that filling a vector took a third longer. Tight loops that sum or convert integers took 2.4 to 3.4 times as long, because the compiler no longer runs them on several numbers at once.
+- **Cost:** in a small test on Auxid, containers and text took about as long as before, except that filling a vector took a third longer. Tight loops that sum or convert integers took 2.4 to 3.4 times as long there, and about 7 times in another test, because the compiler no longer runs them on several numbers at once.
+- **Loops that never end:** C++ lets the compiler assume that most loops end, and Clang then may remove one that does not, with the code after it. So a Strict file with a `while`, `do` or `for`, or a call that may be a recursion, needs `-fno-finite-loops` too (`finite-loops`).
 - **On Windows**, Clang lets signed numbers wrap around unless `-fno-wrapv` is given. That is defined, so overflow is not reported there, but the program gives other results than one that stops. Division, shifts and conversions still need the flags.
 - **MSVC** has no such flags, so Strict code with this kind of arithmetic needs Clang or GCC. It has only been tried with Clang.
 
@@ -369,6 +374,7 @@ The second flag turns a failed check into one instruction that stops the program
 
 - Strict code may only use attributes and pragmas from a [list](../src/validator/written.cpp) of harmless ones, such as `[[nodiscard]]` and `#pragma GCC diagnostic`. Any other is an error, also one that Clang does not know. Trusted functions and blocks may use any attribute.
 - Code that depends on `__auxid_validator__` is an error (`hidden-code`), except the definitions of macros that start with `AU_`. Otherwise a file could show the validator other code than the compiler.
+- For the same reason the validator reads each Strict file twice, once as the compiler does, and compares the two. Only what `AU_` macros stand for may differ. Code outside of these macros may not use the namespace `au::validator`.
 
 ## Statement expressions
 
@@ -462,13 +468,14 @@ An agent, like anyone in a hurry, may silence a report instead of fixing the cod
 
 **Not checked:** Standard and Legacy files. The tool says so for each one, and `--hints` finds [likely bugs](#likely-bugs) in them. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
 
-**Known holes:** clean Strict code can still have undefined behavior. No single program that shows it is known at the moment, but there have been many, and [tests/validator/holes](../tests/validator/holes) is where the next one goes. Files are only compared if they are given to the same run. See [Several files](#several-files).
+**Known holes:** clean Strict code can still have undefined behavior. There have been many programs that showed it. In December 2026 a review found six in Auxid itself, whose trusted functions were not all marked, and four in the validator. The ones we know of are fixed, and [tests/validator/holes](../tests/validator/holes) is where the next one goes. Files are only compared if they are given to the same run. See [Several files](#several-files).
 
 **Why not "sound":**
 
 - [The rules](rules.md) are written down, each with examples that are tests. But nobody except their authors has reviewed them, and nothing is proven about them.
 - Attacks keep finding ways past it. While writing the first tests, its author found seven. Later attacks by the same author found none, but two other AI models then found 35 more in about 20 minutes each, and a third round found more again. Those that are fixed are kept in [tests/validator/attacks](../tests/validator/attacks) and [tests/validator/strict/attacks.cpp](../tests/validator/strict/attacks.cpp). There are probably more.
 - The library model is written by hand and has not been checked against the library. Outside it, the validator goes by types and a list of functions known to have other rules. A function with a rule that is missing from that list is accepted.
+- Trusted code is only as good as its author. A library with one wrong or unmarked trusted function lets Strict code break memory.
 - A template is only checked for the types it is used with. One that is never used gets a warning.
 
 **Only checked when the program runs:** an index that is out of range, `front()` of an empty `vector`, or `*` on an empty `optional`. The library stops the program at these, but only when it is built with its own checks. See [Empty values and bounds](#empty-values-and-bounds).

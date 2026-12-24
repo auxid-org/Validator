@@ -40,7 +40,7 @@ namespace pointers
     return x;
   }
 
-  AU_TRUSTED("reads one number") auto read(int *p) -> int
+  AU_TRUSTED("reads one number") auto read(int *p) -> int // expect: missing-mark
   {
     return *p;
   }

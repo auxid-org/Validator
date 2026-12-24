@@ -98,7 +98,7 @@ def settings(d):
     p = d / "Plain"
     for name, text in {
         "CMakeLists.txt": "cmake_minimum_required(VERSION 3.28)\nproject(Plain CXX)\nset(CMAKE_CXX_STANDARD 20)\n"
-                          "add_compile_options(-fno-exceptions -fno-rtti -fsanitize=undefined -fsanitize-trap=undefined)\noption(EXTRA \"\" OFF)\nif(EXTRA)\n"
+                          "add_compile_options(-fno-exceptions -fno-rtti -fsanitize=undefined -fsanitize-trap=undefined -fno-finite-loops)\noption(EXTRA \"\" OFF)\nif(EXTRA)\n"
                           "add_compile_definitions(EXTRA)\nendif()\n"
                           "add_executable(Plain src/main.cpp src/one.cpp other/old.cpp)\ntarget_include_directories(Plain PRIVATE .)\n"
                           "enable_testing()\nadd_test(NAME fails COMMAND Plain)\nadd_test(NAME works COMMAND ${CMAKE_COMMAND} -E true)\n"
