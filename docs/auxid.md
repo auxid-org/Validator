@@ -13,6 +13,7 @@ One command for every tool of Auxid. What the tools themselves can do is in guid
 | `build [targets]` | Compiles the project |
 | `test [name]` | Compiles it, and runs its tests |
 | `run [program] [-- arguments]` | Compiles it, and starts it |
+| `profile [program] [-- arguments]` | [Says where it spends](#why-is-it-slow) its time, or its memory |
 | `validate [files]` | [Checks](validator.md) the project, or some files or folders of it |
 | `prove` | Also checks the [Lean proofs](validator.md#how-proofs-are-checked) of functions that have one |
 | `report` | Also lists trusted code with its reasons, and what needs a proof |
@@ -56,6 +57,38 @@ auxid build
 - `--agent` prints one line for each problem
 
 `auxid validate` has a build directory of its own, because it compiles the modules in another way.
+
+## Why is it slow?
+
+```bash
+auxid profile
+```
+
+compiles the program with optimization, runs it once, and lists the functions and lines that cost the most time:
+
+```
+profile: 0.27 s, and 0.27 s of processor time
+
+functions: own time, and with what they call
+ 75.8%  75.8%  spin  src/cpp/main.cpp:24
+ 21.0%  21.0%  count_words  src/cpp/main.cpp:7
+  3.2% 100.0%  main  src/cpp/main.cpp:33
+
+lines
+ 75.8%  src/cpp/main.cpp:28  x = (x >> 1) ^ ((x & 1) != 0 ? 0xEDB88320U : i);
+ 12.3%  src/cpp/main.cpp:17  seen.insert(key, n);
+          in au::containers::HashMap<...>::insert
+```
+
+- Only your code is listed. What it calls in a library, Auxid included, counts for the line that calls it
+- `--memory` lists where the memory comes from that the program had at its peak, and which lines allocate most often. For this, Auxid is compiled without its own allocator
+- Only time on a processor counts, in all threads. Waiting for a file, the network or another thread does not, but the first line shows how long the program ran in all
+- `--seconds=10` ends a program that does not end by itself, such as a server. So does Ctrl+C. `--top=20` lists more
+- Programs and arguments are named as for `auxid run`. `auxid profile TestSuite` looks at the tests
+- It looks about 1,000 times a second, so a difference of a few percent means little if the program ran for less than a second
+- It has build directories of its own, so the first time takes longer. With `directory` in `[build]`, it takes that one as it is, and lines are only known if that has debug info
+
+It needs no special rights and no other program such as `perf`. A small library is loaded into the program, which looks where its threads are. So it does not work for programs that are linked without shared libraries, nor on Windows yet.
 
 ## Packages
 

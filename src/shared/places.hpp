@@ -21,6 +21,8 @@ namespace av
   auto packages_dir() -> std::string; // What `auxid add package` offers. AUXID_PACKAGES names another one.
   auto library_dir() -> std::string;  // The source of Auxid, for looking things up.
   auto debug_script() -> std::string;
+  // What `auxid profile` puts into a program.
+  auto sampler_source() -> std::string;
   auto resource_dir() -> std::string; // The headers that Clang itself brings, such as stddef.h.
 
   // The Clang that compiles code for the tools. An installed one looks for the same version first.

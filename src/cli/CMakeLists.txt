@@ -15,6 +15,7 @@ auxid_add_tool(auxid
     library.cpp
     main.cpp
     packages.cpp
+    profile.cpp
     project.cpp
     toml.cpp
 )
@@ -36,6 +37,9 @@ if(EXISTS "${library}/.git")
 endif()
 set_source_files_properties(main.cpp create.cpp PROPERTIES COMPILE_DEFINITIONS
     "AUXID_LIBRARY_VERSION=\"${library_version}\";AUXID_LIBRARY_REF=\"${library_ref}\"")
+
+# `auxid profile` reads the debug info of programs.
+target_link_libraries(auxid PRIVATE LLVMSymbolize)
 
 # It runs the other tools.
 add_dependencies(auxid auxid-validator auxid-migrate)

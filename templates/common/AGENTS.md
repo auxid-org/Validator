@@ -70,3 +70,5 @@ If the rules refuse code that you think is right, look for a simpler way to writ
 ## If the program goes wrong
 
 `auxid debug why <program>` says where it crashes, `auxid debug hang <program>` where it is stuck, and `auxid debug who <value> <file>:<line> <program>` what changes a value. Each runs the program once and then ends by itself. A debug build, as `auxid build` makes it, has what they need.
+
+If something is slow, do not guess: `auxid profile --agent` lists the functions and lines that cost the most time, and with `--memory` the most memory.

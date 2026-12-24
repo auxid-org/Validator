@@ -11,6 +11,7 @@
 
 #include "database.hpp"
 #include "paint.hpp"
+#include "profile.hpp"
 #include "places.hpp"
 #include "system.hpp"
 
@@ -156,13 +157,18 @@ namespace cli
     {
       out << "usage: auxid build [targets] [options]\n"
              "       auxid test [name] [options]\n"
-             "       auxid run [program] [options] [-- arguments]\n\n"
-             "All three compile what has changed. The default is a debug build.\n\n"
+             "       auxid run [program] [options] [-- arguments]\n"
+             "       auxid profile [program] [options] [-- arguments]\n\n"
+             "All of them compile what has changed. The default is a debug build, and an optimized one for profile.\n\n"
              "Options:\n"
              "  --release           with optimization\n"
              "  --target=<system>   for another system, such as arm64-linux. It needs a preset that ends like that\n"
              "  --preset=<name>     this preset of CMake\n"
-             "  --agent             one line for each problem, and nothing else that is not needed\n";
+             "  --agent             one line for each problem, and nothing else that is not needed\n"
+             "Only for profile:\n"
+             "  --memory            where it allocates, and not where it spends its time\n"
+             "  --seconds=<number>  end the program after that. Ctrl+C does it too\n"
+             "  --top=<number>      show this many functions and lines. The default is 10\n";
       return &out == &errs() ? 2 : 0;
     }
 
@@ -173,6 +179,8 @@ namespace cli
       bool release = false;
       bool agent = false;
       Args names;
+      std::string profile; // "time" or "memory". It has a build directory of its own, because it needs other settings.
+      ProfileOptions how;
       Args rest; // After --
     };
 
@@ -484,7 +492,21 @@ namespace cli
           args.insert(args.end(), {"-B", "out/build/auxid"});
         add_defaults(args, p, "Ninja Multi-Config");
       }
-      const std::string name = preset.empty() ? "auxid" : preset;
+      const std::string name = (preset.empty() ? "auxid" : preset) + (w.profile.empty() ? "" : "-profile-" + w.profile);
+      if (!w.profile.empty())
+      {
+        const fs::path settings = fs::absolute("out/auxid-profile/" + w.profile + ".cmake");
+        // Lines need debug info. Auxid's own allocator does not call malloc, so its allocations could not be counted.
+        if (!write(settings,
+                   "# Written by auxid profile.\nadd_compile_options(-g)\n" +
+                       std::string(w.how.memory ? "set(AUXID_USE_SYSTEM_MALLOC ON CACHE BOOL \"\" FORCE)\n" : "")))
+        {
+          fail("cannot write to " + settings.string());
+          return std::nullopt;
+        }
+        args.insert(args.end(), {"-B", "out/build/" + name, "-DCMAKE_BUILD_TYPE=Release",
+                                 "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=" + settings.generic_string()});
+      }
       const std::string known =
           "out/auxid-build/" + name + ".txt"; // The arguments, and the directory on the last line.
       const std::string log = fs::absolute("out/auxid-build/" + name + ".log").string();
@@ -757,6 +779,7 @@ namespace cli
   auto build(const std::string &command, const Args &given) -> int
   {
     Wanted w;
+    w.release = command == "profile";
     for (size_t i = 0; i < given.size(); ++i)
     {
       StringRef a = given[i];
@@ -771,6 +794,18 @@ namespace cli
         w.release = a == "--release";
       else if (a == "--agent")
         w.agent = true;
+      else if (command == "profile" && a == "--memory")
+        w.how.memory = true;
+      else if (command == "profile" && a.consume_front("--seconds="))
+      {
+        if (a.getAsInteger(10, w.how.seconds) || w.how.seconds == 0)
+          return usage(errs());
+      }
+      else if (command == "profile" && a.consume_front("--top="))
+      {
+        if (a.getAsInteger(10, w.how.most) || w.how.most == 0)
+          return usage(errs());
+      }
       else if (a.consume_front("--target="))
         w.target = a.str();
       else if (a.consume_front("--preset="))
@@ -778,13 +813,20 @@ namespace cli
       else if (a.starts_with("-"))
       {
         errs() << "auxid: there is no option '" << a << "' here"
-               << (command == "run" ? ". The arguments of the program come after --" : "") << "\n\n";
+               << (command == "run" || command == "profile" ? ". The arguments of the program come after --" : "")
+               << "\n\n";
         return usage(errs());
       }
       else
         w.names.push_back(a.str());
     }
-    if ((command == "run" && w.names.size() > 1) || (command == "build" && !w.rest.empty()))
+    if (command == "profile")
+    {
+      w.profile = w.how.memory ? "memory" : "time";
+      w.how.agent = w.agent;
+    }
+    const bool runs = command == "run" || command == "profile";
+    if ((runs && w.names.size() > 1) || (command == "build" && !w.rest.empty()))
       return usage(errs());
 
     std::string why;
@@ -800,7 +842,7 @@ namespace cli
     if (!tree)
       return 2;
 
-    if (command == "run")
+    if (runs)
     {
       const std::vector<Program> all = programs(*p, *tree);
       std::string names;
@@ -820,11 +862,11 @@ namespace cli
         if (all.empty())
           return fail("this project has no program to run. 'auxid test' runs the tests of a library");
         const std::string one = w.names.empty() ? "which program?" : "there is no program '" + w.names[0] + "'.";
-        return fail(one + " There are " + names + ". 'auxid run <name>' starts one");
+        return fail(one + " There are " + names + ". 'auxid " + command + " <name>' starts one");
       }
       if (const int code = compile(*p, w, *tree, {fits[0].name}, from); code != 0)
         return code;
-      return run_program(w, fits[0], from);
+      return command == "run" ? run_program(w, fits[0], from) : profile(*p, fits[0].file, w.rest, w.how, from);
     }
     if (const int code = compile(*p, w, *tree, command == "build" ? w.names : Args(), from); code != 0)
       return code;

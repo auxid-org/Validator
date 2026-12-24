@@ -12,6 +12,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # Every suite is a script that gets the path of the validator and exits with 0 if all is well.
 set(suites
     cli/build
+    cli/profile
     cli/cli
     cli/debug
     cli/help

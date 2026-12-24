@@ -78,6 +78,11 @@ namespace av
     return place("debug.py", "src/cli/debug.py");
   }
 
+  auto sampler_source() -> std::string
+  {
+    return place("sampler.cpp", "src/cli/sampler.cpp");
+  }
+
   auto resource_dir() -> std::string
   {
     return installed().empty() ? AUXID_RESOURCE_DIR : installed() + "/clang";

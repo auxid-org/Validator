@@ -394,6 +394,7 @@ namespace
       "  build [targets]     compile the project\n"
       "  test [name]         compile it, and run its tests\n"
       "  run [program]       compile it, and start it. Its arguments come after --\n"
+      "  profile [program]   say where it spends its time, or with --memory, its memory\n"
       "  validate [files]    check the project, or some of its files, with the validator\n"
       "  prove [files]       also check the proofs\n"
       "  report [files]      also list trusted code and what needs a proof\n"
@@ -425,7 +426,7 @@ auto main(int argc, const char **argv) -> int
     return cli::add_files(given);
   if (command == "packages")
     return cli::list_packages(given);
-  if (command == "build" || command == "test" || command == "run")
+  if (command == "build" || command == "test" || command == "run" || command == "profile")
     return cli::build(command, given);
   if (command == "help" && !given.empty())
     return cli::help(given);
