@@ -137,6 +137,14 @@ CASES = {
         },
         set(),
     ),
+    "special functions that the compiler writes in another file": (
+        {
+            "s.hpp": "#pragma once\n" + STRICT + "struct T { T(); ~T(); int x = 1; };\n",
+            "a.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto main() -> int { const T t; return t.x; }\n',
+            "b.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nT::T() = default;\nT::~T() = default;\n',
+        },
+        set(),
+    ),
     "a definition that is nowhere": (
         {
             "a.cpp": STRICT + "auto f() -> int;\nauto main() -> int { return f(); }\n",

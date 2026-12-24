@@ -87,16 +87,19 @@ namespace av
 
       auto VisitFunctionDecl(FunctionDecl *f) -> bool
       {
-        if (f->isImplicit() || f->isDefaulted() || f->isDeleted() || f->isMain() || f->isDependentContext() ||
-            f->isConsteval() || isa<CXXDeductionGuideDecl>(f) || !f->isExternallyVisible() || f->getBuiltinID() != 0)
+        // As in `T::~T() = default;`, which defines what other files only see declared.
+        const bool defaulted = f->isDefaulted() && f->isOutOfLine();
+        if (f->isImplicit() || (f->isDefaulted() && !defaulted) || f->isDeleted() || f->isMain() ||
+            f->isDependentContext() || f->isConsteval() || isa<CXXDeductionGuideDecl>(f) || !f->isExternallyVisible() ||
+            f->getBuiltinID() != 0)
           return true;
         if (const auto *m = dyn_cast<CXXMethodDecl>(f); m && m->getParent()->isLambda())
           return true;
         Symbol s = symbol(f, Symbol::Function, f->getQualifiedNameAsString());
         const FunctionDecl *from = f->getTemplateInstantiationPattern();
         s.trusted = trusted_reason(f).has_value() || (from && trusted_reason(from));
-        s.defined = f->doesThisDeclarationHaveABody();
-        s.inside = s.defined && has_trusted_code(m_unit, f);
+        s.defined = defaulted || f->doesThisDeclarationHaveABody();
+        s.inside = f->doesThisDeclarationHaveABody() && has_trusted_code(m_unit, f);
         s.shared = f->isInlined() || f->isTemplateInstantiation();
         s.type = type_text(f->getType(), m_unit.ctx) + (f->isNoReturn() ? " that never returns" : "");
         s.type_id = name_of(m_unit.ctx.getFunctionTypeWithExceptionSpec(f->getType(), EST_None)) +
