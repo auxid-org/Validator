@@ -477,6 +477,10 @@ private:
 
   // Whether the text of a comparison shows that it puts things in an order, as std::sort needs.
   auto is_order(const clang::FunctionDecl *f) -> bool;
+  // Whether a class says AU_SORTABLE, and nobody else has written a comparison for it.
+  auto is_sortable(const clang::CXXRecordDecl *r) -> bool;
+  // The reason of an AU_SORTABLE on the class itself.
+  auto sortable_reason(const clang::CXXRecordDecl *r) -> std::optional<std::string>;
 
   // Whether a cast to an enum without a fixed type gives a value that the enum can hold.
   auto in_enum_range(const clang::CastExpr *e, const clang::ASTContext &ctx) -> bool;

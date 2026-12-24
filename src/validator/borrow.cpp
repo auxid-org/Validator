@@ -4253,6 +4253,8 @@ namespace av
       const auto inside = [&](QualType x) { return moves_plainly(x, seen); };
       if (in_std(r))
         return llvm::all_of(type_args(r), inside);
+      if (is_sortable(r))
+        return true;
       const auto copies = [](const CXXMethodDecl *m) {
         const auto *c = dyn_cast<CXXConstructorDecl>(m);
         return c ? c->isCopyOrMoveConstructor() : m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator();
@@ -8335,7 +8337,8 @@ namespace av
                                                          : ", and a lambda"));
 
       // The library compares and moves elements by code that nobody has looked at, unless it is its own.
-      const bool plain = key->isArithmeticType() || is_text(key);
+      const bool plain = key->isArithmeticType() || is_text(key) ||
+                         (third == Rule::Nothing && is_sortable(record_of(key.getNonReferenceType())));
       std::set<const Type *> seen;
       const bool moves = !writes || element->isArithmeticType() || is_text(element) || moves_plainly(element, seen);
       if (third != Rule::Callable && name != "distance")
@@ -8373,7 +8376,8 @@ namespace av
         if (compares && sorts && !is_order(op))
           return refuse("it may leave the container if the comparison contradicts itself. It is only known not to if "
                         "that compares the same part of both elements with < or >, as in a.id < b.id, and the part is "
-                        "a whole number, an enum or a string. After `if (a.id != b.id) return a.id < b.id;`, the next "
+                        "a whole number, an enum, a string or of an AU_SORTABLE class. After `if (a.id != b.id) return "
+                        "a.id < b.id;`, the next "
                         "part may follow");
         if (compares && sorts && !moves)
           return refuse("it would move elements by functions of their own");

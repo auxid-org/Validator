@@ -306,8 +306,9 @@ namespace av
       const auto &out = marks.removed[text];
       const StringRef name = StringRef(text).split('(').first;
       const bool grants = name == "AU_TRUSTED" || name == "AU_UNSAFE" || name == "AU_SEND" || name == "AU_SYNC" ||
-                          text == "AU_IN(static)" || (name == "AU_PROFILE" && !StringRef(text).contains("strict")) ||
-                          text == "--compliance=off" || StringRef(text).starts_with("-fsanitize-recover") ||
+                          name == "AU_SORTABLE" || text == "AU_IN(static)" ||
+                          (name == "AU_PROFILE" && !StringRef(text).contains("strict")) || text == "--compliance=off" ||
+                          StringRef(text).starts_with("-fsanitize-recover") ||
                           StringRef(text).starts_with("-fno-sanitize");
       for (size_t i = out.size(); grants && i < in.size(); ++i)
         say(in[i], "new since " + commit + ": " + text);

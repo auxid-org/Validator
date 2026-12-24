@@ -9,7 +9,7 @@
 
 // std::sort may leave the container if its comparison contradicts itself, as `a.id <= b.id` does. So Strict only takes
 // one whose text shows that it cannot: it compares the same part of both elements with < or >, and may go on to the
-// next part where those are equal.
+// next part where those are equal. What a class of the project does there has to be promised with AU_SORTABLE.
 
 #include "common.hpp"
 
@@ -48,7 +48,22 @@ namespace av
       static auto leaf(QualType t) -> bool
       {
         t = t.getNonReferenceType().getCanonicalType();
-        return !t.isVolatileQualified() && (t->isIntegralOrEnumerationType() || text(t));
+        return !t.isVolatileQualified() &&
+               (t->isIntegralOrEnumerationType() || text(t) || is_sortable(t->getAsCXXRecordDecl()));
+      }
+
+      // Whether an operator is the library's, or belongs to a class that says AU_SORTABLE.
+      static auto known(const FunctionDecl *f) -> bool
+      {
+        if (!f)
+          return false;
+        if (f->isInStdNamespace())
+          return true;
+        // is_sortable() has made sure that no other file has one for it.
+        const auto *m = dyn_cast<CXXMethodDecl>(f);
+        return (m && is_sortable(m->getParent())) || llvm::any_of(f->parameters(), [](const ParmVarDecl *p) {
+                 return is_sortable(p->getType().getNonReferenceType()->getAsCXXRecordDecl());
+               });
       }
 
       // The member that a function does nothing but return.
@@ -133,11 +148,14 @@ namespace av
         if (const auto *r = dyn_cast<CXXRewrittenBinaryOperator>(e))
         {
           const auto form = r->getDecomposedForm();
+          // `a < b` may be made of an operator<=> that somebody wrote.
+          const auto *made = dyn_cast<CXXOperatorCallExpr>(form.InnerBinOp->IgnoreImplicit());
+          if (made ? !known(made->getDirectCallee()) : !isa<BinaryOperator>(form.InnerBinOp->IgnoreImplicit()))
+            return std::nullopt;
           return Compared{form.Opcode, form.LHS, form.RHS};
         }
         const auto *o = dyn_cast<CXXOperatorCallExpr>(e);
-        if (!o || o->getNumArgs() != 2 || !o->getDirectCallee() || !o->getDirectCallee()->isInStdNamespace() ||
-            !o->isInfixBinaryOp())
+        if (!o || o->getNumArgs() != 2 || !known(o->getDirectCallee()) || !o->isInfixBinaryOp())
           return std::nullopt;
         return Compared{BinaryOperator::getOverloadedOpcode(o->getOperator()), o->getArg(0), o->getArg(1)};
       }
@@ -212,6 +230,47 @@ namespace av
       }
     };
   } // namespace
+
+  auto sortable_reason(const CXXRecordDecl *r) -> std::optional<std::string>
+  {
+    for (const auto *a : pattern_of(r)->specific_attrs<AnnotateAttr>())
+    {
+      if (a->getAnnotation() != "au::sortable")
+        continue;
+      const Expr *e = a->args_size() > 0 ? a->args_begin()[0] : nullptr;
+      if (const auto *c = dyn_cast_or_null<ConstantExpr>(e))
+        e = c->getSubExpr();
+      const auto *s = e ? dyn_cast<StringLiteral>(e->IgnoreParenImpCasts()) : nullptr;
+      return s ? s->getString().str() : std::string();
+    }
+    return std::nullopt;
+  }
+
+  auto is_sortable(const CXXRecordDecl *r) -> bool
+  {
+    if (!r || !sortable_reason(r))
+      return false;
+    r = pattern_of(r);
+    ASTContext &ctx = r->getASTContext();
+    const SourceManager &sm = ctx.getSourceManager();
+    const auto file_of = [&](const Decl *d) { return sm.getFilename(sm.getExpansionLoc(d->getLocation())); };
+    const auto takes_it = [&](const FunctionDecl *f) {
+      return llvm::any_of(f->parameters(), [&](const ParmVarDecl *p) {
+        const QualType t = p->getType().getNonReferenceType();
+        const CXXRecordDecl *of = t->getAsCXXRecordDecl();
+        if (const auto *s = t->getAs<TemplateSpecializationType>(); s && !of)
+          if (const auto *c = dyn_cast_or_null<ClassTemplateDecl>(s->getTemplateName().getAsTemplateDecl()))
+            of = c->getTemplatedDecl();
+        return of && pattern_of(of) == r;
+      });
+    };
+    // The one who wrote the class only spoke for the comparisons next to it.
+    for (const OverloadedOperatorKind op : {OO_Less, OO_Greater, OO_Spaceship, OO_EqualEqual, OO_ExclaimEqual})
+      for (const NamedDecl *d : r->getEnclosingNamespaceContext()->lookup(ctx.DeclarationNames.getCXXOperatorName(op)))
+        if (const FunctionDecl *f = d->getAsFunction(); f && takes_it(f) && file_of(f) != file_of(r))
+          return false;
+    return true;
+  }
 
   auto is_order(const FunctionDecl *f) -> bool
   {

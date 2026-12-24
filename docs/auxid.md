@@ -98,7 +98,7 @@ auxid edit rename String::try_reserve grow_to
 auxid edit replace "Square::scaled(int)" < new.txt
 ```
 
-These know the code like a compiler does, so they find a function by its name and not by its text. Both save an agent reading and writing: in our measurements, a rename took 31% fewer written tokens, and replacing a long function 48% fewer.
+These know the code like a compiler does, so they find a function by its name and not by its text. That saves an agent steps: in our measurements, a rename took 45% fewer written tokens and 29% fewer steps. Replacing a long function in a large file took half the steps, and a short one saved little.
 
 - `rename` changes a function, class, variable or constant everywhere: with its overloads and overrides, inside macros and templates, and in every module. All changed lines are printed. The same word in comments and strings stays, and so does code that is not compiled on this system or a template that is never used. These are listed, code first
 - `replace` puts new text in the place of a whole function or class. It comes as input or with `--file=new.txt`, and is moved to the right like the old one. A comment above it stays

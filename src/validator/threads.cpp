@@ -465,6 +465,13 @@ namespace av
           unit.results.trusted.push_back(
               {unit.position(r->getLocation()), name + " of " + r->getNameAsString(), m->reason});
         }
+    if (const auto reason = pattern_of(r) == r ? sortable_reason(r) : std::nullopt)
+    {
+      if (reason->empty())
+        unit.error(r->getLocation(), "trusted-reason", "AU_SORTABLE must say why: AU_SORTABLE(\"reason\")");
+      unit.results.trusted.push_back(
+          {unit.position(r->getLocation()), "AU_SORTABLE of " + r->getNameAsString(), *reason});
+    }
     if (r->isDependentContext())
       return;
     // What a base class says holds for every class derived from it, because a reference does not show which it is.
@@ -489,6 +496,8 @@ namespace av
     for (const bool sync : {false, true})
       if (const auto m = mark_of(r, sync))
         out += (sync ? "|sync " : "|send ") + m->args;
+    if (sortable_reason(r))
+      out += "|sortable";
     return out;
   }
 } // namespace av

@@ -49,9 +49,9 @@ namespace migrate
     // Those that stand before or after something, and those that are statements.
     auto is_mark(StringRef name) -> bool
     {
-      static const StringSet<> all = {"AU_LIFETIME",      "AU_IN",         "AU_TRUSTED",        "AU_SEND",
-                                      "AU_SYNC",          "AU_NEEDS_SEND", "AU_UNSAFE",         "AU_NEEDS_SYNC",
-                                      "AU_NEEDS_TRUSTED", "AU_IMPLICIT",   "AU_NULL_TERMINATED"};
+      static const StringSet<> all = {"AU_LIFETIME",      "AU_IN",         "AU_TRUSTED",         "AU_SEND",
+                                      "AU_SYNC",          "AU_NEEDS_SEND", "AU_UNSAFE",          "AU_NEEDS_SYNC",
+                                      "AU_NEEDS_TRUSTED", "AU_IMPLICIT",   "AU_NULL_TERMINATED", "AU_SORTABLE"};
       return all.contains(name);
     }
 

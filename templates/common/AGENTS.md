@@ -72,7 +72,7 @@ module @NAME@;
 
 ## Do not do this without asking a person
 
-- `AU_TRUSTED`, `AU_UNSAFE`, `AU_SEND` or `AU_SYNC`. They tell the validator to believe something that it cannot check.
+- `AU_TRUSTED`, `AU_UNSAFE`, `AU_SEND`, `AU_SYNC` or `AU_SORTABLE`. They tell the validator to believe something that it cannot check.
 - `AU_IN(static)` only to make an error go away.
 - Changing `AU_PROFILE`, `auxid.toml` or compiler flags so that less is checked.
 
