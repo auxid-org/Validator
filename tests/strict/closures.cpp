@@ -551,3 +551,18 @@ namespace objects
     return r.size(); // expect: dangling-borrow
   }
 } // namespace objects
+
+// A lambda with nothing but a trusted block may change whatever it captured.
+auto only_trusted() -> int
+{
+  int n = 1;
+  const auto f = [&n] {
+    AU_TRUSTED("sets n")
+    {
+      n = 3;
+    }
+  };
+  const int &old = n;
+  f(); // expect: invalidated-borrow
+  return old;
+}

@@ -19,6 +19,11 @@ struct AU_LIFETIME(a) Text
   std::string_view AU_IN(a) text;
 };
 
+struct AU_LIFETIME(a) Text2
+{
+  std::string_view AU_IN(a) text;
+};
+
 struct AU_LIFETIME(a) Named : Text
 {
   Named(std::string_view AU_IN(a) t, int k) : Text(t), n(k)
@@ -105,4 +110,17 @@ auto in_template() -> std::size_t
   const Wrap<std::string_view> w(s);
   s = "x";
   return w.get().size(); // expect: invalidated-borrow
+}
+
+struct AU_LIFETIME(a) Line : Text2
+{
+  int number = 0;
+};
+
+auto with_braces() -> std::size_t
+{
+  std::string s = "abc";
+  const Line n{{s}, 1};
+  s = "x";
+  return n.text.size(); // expect: invalidated-borrow
 }

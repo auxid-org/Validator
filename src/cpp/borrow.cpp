@@ -1391,7 +1391,7 @@ namespace av
     struct LambdaFacts
     {
       bool done = false;
-      std::set<const VarDecl *> written;
+      std::set<const ValueDecl *> written;
       bool self_written = false;
       std::set<unsigned> keeps_outer; // Parameters that something captured, or another parameter, may go on to borrow.
       std::set<unsigned> keeps_slots; // Parameters whose borrows are kept there.
@@ -1436,7 +1436,7 @@ namespace av
       State m_state;
       std::vector<Loan> m_loans;
       std::vector<std::unique_ptr<Root>> m_roots;
-      std::map<const VarDecl *, const Root *> m_vars;
+      std::map<const ValueDecl *, const Root *> m_vars; // A binding is only here if a lambda captured it.
       const Root *m_this = nullptr;
       std::vector<std::vector<const Root *>> m_scopes;
       std::vector<const Root *> m_temporaries;
@@ -2637,19 +2637,21 @@ namespace av
         if (const auto *f = dyn_cast<FunctionDecl>(c->getDecl()))
           return eval_function(f, e);
         const auto *binding = dyn_cast<BindingDecl>(c->getDecl());
-        const auto [bound, member] = binding ? bound_member(binding) : std::pair<const VarDecl *, const FieldDecl *>();
-        if (binding && (!member || bound->hasGlobalStorage()))
+        const bool captured = binding && m_vars.count(binding) != 0; // In a lambda it is a variable like any other.
+        const auto [bound, member] =
+            binding && !captured ? bound_member(binding) : std::pair<const VarDecl *, const FieldDecl *>();
+        if (binding && !captured && (!member || bound->hasGlobalStorage()))
         {
           unsupported(e, "'" + binding->getNameAsString() + "', a structured binding of this kind,");
           return {};
         }
         const auto *v = binding ? bound : dyn_cast<VarDecl>(c->getDecl());
-        if (!v)
+        if (!v && !captured)
         {
           unsupported(e, "this name");
           return {};
         }
-        if (v->hasGlobalStorage())
+        if (v && v->hasGlobalStorage())
         {
           use_lambda_type(v->getType());
           if (!v->getType().getNonReferenceType().isConstQualified() || v->getType()->isReferenceType())
@@ -2659,8 +2661,8 @@ namespace av
           m_unit.use_global(v, e->getExprLoc());
           return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false};
         }
-        const auto it = m_vars.find(v);
-        if (v == m_declaring)
+        const auto it = m_vars.find(captured ? static_cast<const ValueDecl *>(binding) : v);
+        if (v && v == m_declaring)
         {
           m_unit.error(e->getExprLoc(), "uninitialized",
                        "'" + cast<NamedDecl>(c->getDecl())->getNameAsString() + "' is used in its own initial value");
@@ -3268,12 +3270,33 @@ namespace av
       }
       if (r && in_std(r) && is_known(r) && e->getNumInits() == 0)
         return out;
-      if (!r || r->isUnion() || r->getNumBases() != 0)
+      if (!r || r->isUnion())
       {
         unsupported(e, "this initializer");
         return out;
       }
       unsigned i = 0;
+      const auto put = [&](const std::set<std::string> &names, const Ids &ids, const char *what, const Expr *init) {
+        for (const auto &n : names)
+          if (n == "static")
+            only_static(ids, what, init->getExprLoc());
+          else if (out.value.slots.count(n))
+            add(out.value.slots[n], ids);
+          else
+            for (auto &[_, slot] : out.value.slots)
+              add(slot, ids);
+      };
+      for (const CXXBaseSpecifier &b : r->bases())
+      {
+        if (i >= e->getNumInits())
+          break;
+        const Expr *init = e->getInit(i++);
+        const Value v = rvalue(init);
+        const Slots fitted = fit(v.slots, init->getType(), b.getType());
+        for (const auto &[s, names] : shape_of_base(r, b))
+          if (const auto it = fitted.find(s); it != fitted.end())
+            put(names, it->second, "this base class", init);
+      }
       for (const FieldDecl *f : r->fields())
       {
         if (i >= e->getNumInits())
@@ -3283,16 +3306,6 @@ namespace av
         const Expr *init = e->getInit(i++);
         const Shape shape =
             shape_of(pattern_of(f)->getType(), f->getType(), [](const char *) { return std::string(); });
-        const auto put = [&](const std::set<std::string> &names, const Ids &ids) {
-          for (const auto &n : names)
-            if (n == "static")
-              only_static(ids, "this field", init->getExprLoc());
-            else if (out.value.slots.count(n))
-              add(out.value.slots[n], ids);
-            else
-              for (auto &[_, slot] : out.value.slots)
-                add(slot, ids);
-        };
         if (isa<CXXDefaultInitExpr>(init))
           continue; // Checked with the class.
         Result v = eval(init);
@@ -3301,13 +3314,13 @@ namespace av
           const Ids ids = borrow(v, mutable_target(f->getType()), init->getExprLoc());
           if (is_mutable_member(f))
             mark_mutable(ids);
-          put({shape.outer}, ids);
+          put({shape.outer}, ids, "this field", init);
         }
         else
           v.value = load(v, init->getExprLoc());
         const Slots fitted = fit(v.value.slots, init->getType(), f->getType());
         for (const auto &[s, ids] : fitted)
-          put(shape.slots.at(s), ids);
+          put(shape.slots.at(s), ids, "this field", init);
       }
       return out;
     }
@@ -4800,7 +4813,7 @@ namespace av
     auto Checker::eval_lambda(const LambdaExpr *e) -> Result
     {
       const auto loc = e->getBeginLoc();
-      std::set<const VarDecl *> written;
+      std::set<const ValueDecl *> written;
       bool self_written = false;
       const auto check = [&](const CXXMethodDecl *op) {
         const LambdaFacts &f = facts(op);
@@ -4837,7 +4850,7 @@ namespace av
         {
           Result r = this_object();
           const Ids inside = all_of(r.value.slots);
-          const Ids ids = borrow(r, self_written, loc);
+          const Ids ids = borrow(r, self_written && !m_this->type.isConstQualified(), loc);
           mark(ids);
           add(held, ids);
           add(held, inside);
@@ -4848,13 +4861,13 @@ namespace av
           unsupported(e, "a lambda that captures *this or an array of unknown size");
           continue;
         }
-        const auto *v = dyn_cast<VarDecl>(c.getCapturedVar());
-        if (!v)
+        const ValueDecl *v = c.getCapturedVar();
+        if (const auto *b = dyn_cast<BindingDecl>(v); b && !m_vars.count(b) && !bound_member(b).second)
         {
-          unsupported(e, "a lambda that captures a structured binding");
+          unsupported(e, "a lambda that captures a structured binding of this kind");
           continue;
         }
-        if (v && !check_type(v->getType().getNonReferenceType(), loc))
+        if (!check_type(v->getType().getNonReferenceType(), loc))
           continue;
         if (c.getCaptureKind() == LCK_ByCopy)
         {
@@ -4863,7 +4876,7 @@ namespace av
         }
         Result r = eval(from);
         const Ids inside = all_of(r.value.slots);
-        const Ids ids = borrow(r, v && written.count(v), loc);
+        const Ids ids = borrow(r, written.count(v), loc);
         mark(ids);
         add(held, ids);
         add(held, inside);
@@ -4893,7 +4906,13 @@ namespace av
       const auto written = m_all_lambdas.written.find(op->getParent()->getCanonicalDecl());
       if (f.running || !op->getBody() || vouched(op, true) || written == m_all_lambdas.written.end())
       {
-        // It is being checked right now, or cannot be. It may keep anything.
+        // It is being checked right now, or cannot be. It may keep anything, and change anything it captured.
+        for (const LambdaCapture &c : op->getParent()->captures())
+          if (c.capturesThis())
+            f.self_written = c.getCaptureKind() == LCK_This;
+          else if (c.capturesVariable() && c.getCaptureKind() == LCK_ByRef &&
+                   !c.getCapturedVar()->getType().getNonReferenceType().isConstQualified())
+            f.written.insert(c.getCapturedVar());
         for (unsigned i = 0; i < op->getNumParams(); ++i)
         {
           f.keeps_outer.insert(i);
@@ -4914,6 +4933,7 @@ namespace av
       f.diagnostics = std::exchange(m_unit.results.diagnostics, std::move(diagnostics));
       m_unit.results.seen = std::move(seen);
 
+      f.written.clear();
       for (const auto &[v, root] : body.m_vars)
         if (body.m_written.count(root))
           f.written.insert(v);
@@ -5008,7 +5028,7 @@ namespace av
       }
       for (const LambdaCapture &c : e->captures())
       {
-        const auto *v = c.capturesVariable() ? dyn_cast<VarDecl>(c.getCapturedVar()) : nullptr;
+        const ValueDecl *v = c.capturesVariable() ? c.getCapturedVar() : nullptr;
         if (!v)
           continue;
         const bool copy = c.getCaptureKind() == LCK_ByCopy;
@@ -5447,7 +5467,8 @@ namespace av
       {
         const VarDecl *var;
         std::vector<const FieldDecl *> path;
-        bool number; // Only its value is used, and that is a number.
+        bool number;                          // Only its value is used, and that is a number.
+        const BindingDecl *binding = nullptr; // Then `var` is the hidden variable, and `path` starts at that.
       };
 
       std::vector<Name> names;
@@ -5499,7 +5520,7 @@ namespace av
           if (!member || member->getType()->isReferenceType())
             path.clear();
         }
-        names.push_back({v, path, m_read.count(e) != 0 && !path.empty()});
+        names.push_back({v, path, m_read.count(e) != 0 && !path.empty(), b});
         return true;
       }
 
@@ -5512,7 +5533,7 @@ namespace av
           {
             const bool plain = member && !member->getType()->isReferenceType();
             names.push_back(
-                {v, plain ? std::vector{member} : std::vector<const FieldDecl *>(), plain && m_read.count(e) != 0});
+                {v, plain ? std::vector{member} : std::vector<const FieldDecl *>(), plain && m_read.count(e) != 0, b});
           }
         return true;
       }
@@ -5559,6 +5580,15 @@ namespace av
       for (const auto &n : mentions.names)
       {
         const Root *root = nullptr;
+        if (const auto it = n.binding ? m_vars.find(n.binding) : m_vars.end(); it != m_vars.end())
+        {
+          // Captured by this lambda, where it is a variable of its own.
+          std::vector<const FieldDecl *> path = n.path;
+          if (!path.empty())
+            path.erase(path.begin());
+          places.emplace_back(Place{it->second, it->second->is_ref, path}, n.number);
+          continue;
+        }
         if (!n.var)
           root = m_this;
         else if (const auto it = m_vars.find(n.var); it != m_vars.end())

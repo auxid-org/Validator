@@ -27,9 +27,21 @@ struct Derived : Both
 {
 };
 
-auto make() -> Both { return {"abc", std::make_unique<int>(1), 2}; }
-auto make_pair() -> std::pair<std::string, int> { return {"abc", 1}; }
-auto use(std::string s) -> int { return static_cast<int>(s.size() % 100); }
+auto make() -> Both
+{
+  return {"abc", std::make_unique<int>(1), 2};
+}
+
+auto make_pair() -> std::pair<std::string, int>
+{
+  return {"abc", 1};
+}
+
+auto use(std::string s) -> int
+{
+  return static_cast<int>(s.size() % 100);
+}
+
 auto change(int &a, int &b) -> void
 {
   a = b;
@@ -74,7 +86,7 @@ auto one_moved() -> int
   return owner ? n + number : 0;
 }
 
-auto view_of(const View AU_IN(a) &v) -> std::string_view AU_IN(a)
+auto view_of(const View AU_IN(a) & v) -> std::string_view AU_IN(a)
 {
   const auto &[text, number] = v;
   return text;
@@ -192,19 +204,28 @@ auto trusted_block() -> int
   return static_cast<int>(v.size() % 100); // expect: invalidated-borrow
 }
 
-// Not supported yet.
+// A lambda can capture them.
 auto captured() -> int
 {
   const auto [text, number] = make_pair();
-  const auto f = [&] { return number; }; // expect: unsupported
+  const auto f = [&] { return number; };
   return f();
 }
 
 auto captured_by_name() -> int
 {
   auto [text, number] = make_pair();
-  const auto f = [text] { return text.size(); }; // expect: unsupported
+  const auto f = [text] { return text.size(); };
   return f() > 3 ? 1 : 0;
+}
+
+auto captured_and_changed() -> int
+{
+  auto [text, number] = make_pair();
+  const auto f = [&number] { number = 3; };
+  const int &old = number;
+  f(); // expect: invalidated-borrow
+  return old;
 }
 
 auto from_tuple() -> int
