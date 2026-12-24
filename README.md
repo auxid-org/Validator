@@ -154,6 +154,7 @@ A proof file can run code while Lean compiles it, so treat one from someone you 
 
 - **Lambdas** need no annotations. The body decides how each capture is borrowed. One that changes what it captured can be moved or passed by reference, but not copied, because two copies would be two ways to change the same thing.
 - **Initial values.** Every member needs a value before the body of a constructor starts, and may only use members that already have one.
+- **A member that is a mutable reference**, such as `std::string &AU_IN(a) out`, makes what it refers to a part of the object. It can be changed through the object, but not through a const one, and nobody else can use it until the object is done. Such an object can be moved, but not copied. What `out` refers to must not hold borrows itself.
 - **A base class that holds borrows** keeps its lifetimes under their names: a class with a base that has `AU_LIFETIME(a)` needs `AU_LIFETIME(a)` too, and both are the same. For a template, write it at the argument, as in `struct Name : Holder<std::string_view AU_IN(a)>`.
 - **Virtual functions.** An override must have the same lifetimes as the function it replaces, and must be Strict or Trusted if that one is. A class cannot be used through a base class with virtual functions if it has a lifetime that the base does not have, because that one would be forgotten.
 - **Raw pointers** can be held, compared and passed on, and are tracked like references. Following one is an error, and so is giving a non-const one to Trusted code outside a trusted block.
@@ -597,7 +598,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 
 ## What is missing
 
-**Strict, not supported yet, and reported as an error:** iterators other than [these](#iterators), initializing a class that has a base class with `{...}` and no constructor, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), lambdas that capture a structured binding, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
+**Strict, not supported yet, and reported as an error:** iterators other than [these](#iterators), initializing a class that has a base class with `{...}` and no constructor, virtual base classes, classes with a mutable reference to something that holds borrows itself, a `std::span<T>` of non-const `T` in a class or a lambda, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), lambdas that capture a structured binding, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
 
 **Not checked:** Standard and Legacy files. The tool says so for each one, and `--hints` finds [likely bugs](#likely-bugs) in them. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
 

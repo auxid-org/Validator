@@ -138,7 +138,7 @@ namespace rules
 
   struct AU_LIFETIME(a) HoldsMutable
   {
-    int &AU_IN(a) n; // expect: unsupported
+    std::string_view &AU_IN(a) n; // expect: unsupported
   };
 
   struct Base

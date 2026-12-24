@@ -651,6 +651,72 @@ namespace av
       return !lambdas_in(t).empty();
     }
 
+    // True for a member like `std::string &out`: a mutable borrow, that lasts as long as the object.
+    auto is_mutable_member(const FieldDecl *f) -> bool
+    {
+      const QualType t = f->getType();
+      return t->isLValueReferenceType() && !t->getPointeeType().isConstQualified() &&
+             !t->getPointeeType()->isFunctionType();
+    }
+
+    auto holds_mutable(QualType t, std::set<const Type *> &seen) -> bool
+    {
+      t = t.getNonReferenceType().getCanonicalType();
+      if (!seen.insert(t.getTypePtr()).second)
+        return false;
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return holds_mutable(a->getElementType(), seen);
+      const CXXRecordDecl *r = record_of(t);
+      if (!r)
+        return false;
+      const auto look = [&](QualType x) { return holds_mutable(x, seen); };
+      if (llvm::any_of(type_args(r), look))
+        return true;
+      if (in_std(r) || !r->hasDefinition() || r->isLambda())
+        return false;
+      return llvm::any_of(r->bases(), [&](const CXXBaseSpecifier &b) { return look(b.getType()); }) ||
+             llvm::any_of(r->fields(), [&](const FieldDecl *f) {
+               return is_mutable_member(f) || (!f->getType()->isReferenceType() && look(f->getType()));
+             });
+    }
+
+    // True when a value of type `t` has such a member somewhere inside. A copy would give two ways to make a change.
+    auto holds_mutable(QualType t) -> bool
+    {
+      std::set<const Type *> seen;
+      return holds_mutable(t, seen);
+    }
+
+    // True when `t` is, or has somewhere inside, a span that can change its elements.
+    auto holds_span(QualType t, std::set<const Type *> &seen) -> bool
+    {
+      t = t.getNonReferenceType().getCanonicalType();
+      if (!seen.insert(t.getTypePtr()).second)
+        return false;
+      if (is_mutable_span(t))
+        return true;
+      if (const auto *a = dyn_cast<ArrayType>(t.getTypePtr()))
+        return holds_span(a->getElementType(), seen);
+      const CXXRecordDecl *r = record_of(t);
+      if (!r)
+        return false;
+      const auto look = [&](QualType x) { return holds_span(x, seen); };
+      if (llvm::any_of(type_args(r), look))
+        return true;
+      if (in_std(r) || !r->hasDefinition())
+        return false;
+      return llvm::any_of(r->bases(), [&](const CXXBaseSpecifier &b) { return look(b.getType()); }) ||
+             llvm::any_of(r->fields(), [&](const FieldDecl *f) { return look(f->getType()); });
+    }
+
+    // True when a value of type `t` can change what it borrows, but not while it is const. For a lambda or a span,
+    // const does not say that.
+    auto respects_const(QualType t) -> bool
+    {
+      std::set<const Type *> seen;
+      return holds_mutable(t) && !holds_lambda(t) && !holds_span(t, seen);
+    }
+
     // True when `t` is, or has among its template arguments, a pointer that allows writing. Strict code may hold
     // one but not follow it, so it must not hand one to code that would.
     auto holds_raw(QualType t) -> bool
@@ -1674,10 +1740,18 @@ namespace av
           from = c->getSubExpr()->IgnoreParens();
         if (isa<MaterializeTemporaryExpr>(from)) // Nothing is left of the original.
           return;
-        if (e->isLValue() && can_change(all_of(slots)))
+        if (e->isLValue())
+          forbid_copies(e, slots);
+      }
+
+      // The same for a library function that makes any number of copies of `e`.
+      auto forbid_copies(const Expr *e, const Slots &slots) -> void
+      {
+        if (can_change(all_of(slots)) || holds_mutable(e->getType()))
           m_unit.error(
               e->getExprLoc(), "copied-lambda",
-              "this copies something that can change what it borrows, such as a lambda or a span. Move it, or pass "
+              "this copies something that can change what it borrows, such as a lambda, a span, or an object with a "
+              "reference that is not const. Move it, or pass "
               "a reference");
       }
 
@@ -1708,7 +1782,7 @@ namespace av
         if (mut)
           make_mutable(r, loc);
         else
-          mut = !exact && can_change(all_of(r.value.slots));
+          mut = !exact && can_change(all_of(r.value.slots)) && !(r.place && respects_const(type_at(*r.place)));
         if (!r.place)
         {
           alive(r.value.outer, loc);
@@ -1730,7 +1804,10 @@ namespace av
       auto load(Result r, SourceLocation loc) -> Value
       {
         if (r.place)
+        {
           access(*r.place, false, EndedBy::Read, loc);
+          alive(r.value.outer, loc);
+        }
         else if (r.glvalue)
         {
           alive(r.value.outer, loc);
@@ -1757,6 +1834,7 @@ namespace av
           store_through(r.value.outer, v.slots, type, nullptr);
           return;
         }
+        alive(r.value.outer, loc);
         const Root *root = r.place->root;
         const bool whole = !root->is_ref && r.place->path.empty() && !r.part;
         if (!r.part) // A new value makes what was moved from whole again.
@@ -1793,6 +1871,12 @@ namespace av
         return llvm::any_of(outer, [&](int id) { return id >= 0 && overlaps(m_loans[id].place, p); });
       }
 
+      // True when what `p` names belongs to someone else, and the variable only has a reference to it.
+      static auto is_elsewhere(const Place &p) -> bool
+      {
+        return llvm::any_of(p.path, [](const FieldDecl *f) { return f->getType()->isReferenceType(); });
+      }
+
       static auto type_at(const Place &p) -> QualType
       {
         return p.path.empty() ? p.root->type : p.path.back()->getType();
@@ -1821,7 +1905,8 @@ namespace av
           if (llvm::any_of(m_ranges, [&](const auto &r) { return r.second.root == p.root; }))
             continue; // The hidden variable of a range-based for. The range itself is in the list too.
           const CXXRecordDecl *r = record_of(type_at(p));
-          if (m_loans[id].captured || !slots_of(type_at(p)).empty() || (r && (is_view(r) || r->isLambda())))
+          if (m_loans[id].captured || is_elsewhere(p) || !slots_of(type_at(p)).empty() ||
+              (r && (is_view(r) || r->isLambda())))
             return false; // It may only lead to the hole.
           owners.push_back(p);
         }
@@ -1890,7 +1975,7 @@ namespace av
       // A lambda made by a call holds borrows like one made here.
       auto returns_lambda(QualType t, const Result &r) -> void
       {
-        if (!holds_lambda(t))
+        if (!holds_lambda(t) && !holds_mutable(t))
           return;
         const bool keeping = keeps(t);
         Ids ids = r.value.outer;
@@ -1925,7 +2010,7 @@ namespace av
       auto eval_unary(const UnaryOperator *e) -> Result;
       auto eval_binary(const BinaryOperator *e) -> Result;
       auto eval_member(const MemberExpr *e) -> Result;
-      auto eval_field(Result base, const FieldDecl *field, const Expr *at) -> Result;
+      auto eval_field(Result r, const FieldDecl *field, const Expr *at, bool constant) -> Result;
       auto eval_construct(const CXXConstructExpr *e) -> Result;
       auto taken_by(const CXXRecordDecl *r, ArrayRef<const Expr *> args, std::vector<Result> &values) -> Ids;
       auto eval_init_list(const InitListExpr *e) -> Result;
@@ -2554,7 +2639,7 @@ namespace av
         r.value.slots = contents(root);
         if (root->is_ref)
           r.value.outer = m_state.values[root].outer;
-        return member ? eval_field(std::move(r), member, e) : r;
+        return member ? eval_field(std::move(r), member, e, root->type.isConstQualified()) : r;
       }
 
       if (const auto *c = dyn_cast<MaterializeTemporaryExpr>(e))
@@ -3033,10 +3118,11 @@ namespace av
         unsupported(e, "this member");
         return {};
       }
-      return eval_field(eval_object(e->getBase(), e->isArrow()), field, e);
+      const QualType object = e->isArrow() ? e->getBase()->getType()->getPointeeType() : e->getBase()->getType();
+      return eval_field(eval_object(e->getBase(), e->isArrow()), field, e, object.isConstQualified());
     }
 
-    auto Checker::eval_field(Result r, const FieldDecl *field, const Expr *at) -> Result
+    auto Checker::eval_field(Result r, const FieldDecl *field, const Expr *at, bool constant) -> Result
     {
       r.value.full = false;
       if (field->getParent()->isUnion())
@@ -3064,6 +3150,26 @@ namespace av
       for (const auto &[_, names] : shape.slots)
         r.must_be_static |= names.count("static") != 0;
 
+      if (is_mutable_member(field))
+      {
+        // What it refers to counts as a part of the object: whoever can use the object can use it, and nobody else.
+        // So it can only be changed through an object that can be changed too.
+        Ids ids = look({shape.outer});
+        alive(ids, at->getExprLoc());
+        if (r.place)
+        {
+          r.place->path.push_back(field);
+          if (r.place->deref) // The reference to the object ends before anything that the object borrows.
+            std::erase_if(ids, [](int id) { return id < 0; });
+        }
+        add(r.value.outer, ids);
+        r.value.slots.clear();
+        r.field_slots.clear();
+        r.part = false;
+        r.must_be_static = false;
+        r.read_only |= constant;
+        return r;
+      }
       if (field->getType()->isReferenceType())
       {
         // Following a shared reference. What it refers to outlives the object it was found in.
@@ -3137,7 +3243,12 @@ namespace av
           continue; // Checked with the class.
         Result v = eval(init);
         if (f->getType()->isReferenceType())
-          put({shape.outer}, borrow(v, mutable_target(f->getType()), init->getExprLoc()));
+        {
+          const Ids ids = borrow(v, mutable_target(f->getType()), init->getExprLoc());
+          if (is_mutable_member(f))
+            mark_mutable(ids);
+          put({shape.outer}, ids);
+        }
         else
           v.value = load(v, init->getExprLoc());
         const Slots fitted = fit(v.value.slots, init->getType(), f->getType());
@@ -3377,6 +3488,8 @@ namespace av
             unsupported(e, "a conversion that forgets the borrows its argument holds");
         std::vector<Result> values;
         const Ids all = taken_by(r, args, values);
+        if (std_name(r) == "vector" && args.size() > 1 && args[0]->getType()->isIntegralOrEnumerationType())
+          forbid_copies(args[1], values[1].value.slots);
         out.value.full = is_unique(e->getType()) && args.size() == 1 && known_full(values[0]);
         for (auto &[_, ids] : out.value.slots)
           ids = all;
@@ -3390,6 +3503,16 @@ namespace av
     auto Checker::eval_move(const Expr *arg, SourceLocation loc) -> Result
     {
       Result r = eval(arg);
+      if ((r.place && is_elsewhere(*r.place)) || (r.upgrade && is_elsewhere(*r.upgrade)) ||
+          llvm::any_of(r.value.outer, [&](int id) {
+            return id >= 0 ? m_loans[id].captured || is_elsewhere(m_loans[id].place) : m_lambda_regions.count(id) != 0;
+          }))
+      {
+        m_unit.error(loc, "move-from-borrow",
+                     "this would leave a hole in something that is owned elsewhere. Use std::exchange to leave a new "
+                     "value there");
+        return r;
+      }
       if (!r.place && r.upgrade && !r.read_only && !r.must_be_static && !m_lambda &&
           !arg->getType().isConstQualified() && holds_itself(type_at(*r.upgrade)))
       {
@@ -3792,6 +3915,10 @@ namespace av
           values.push_back(std::move(v));
       });
 
+      if (cls == "vector" && args.size() > 1 && (name == "resize" || name == "assign"))
+        forbid_copies(args[1], values[1].value.slots);
+      if (cls == "optional" && name == "value_or" && !arrow)
+        forbid_copy(object, self.value.slots);
       if (has_precondition(cls, name))
         m_unit.need_hardening(f, loc);
       if (cls == "unique_ptr" && (name == "operator*" || name == "operator->") && !known_full(self))
@@ -4403,6 +4530,9 @@ namespace av
         {
           v.outer = borrow(r, mut, where);
           add(env[shape.outer], v.outer);
+          // What it can change counts as a part of it. So a borrow of it may be one of that.
+          if (holds_mutable(type))
+            add(env[shape.outer], all_of(r.value.slots));
         }
         v.slots = fit(r.value.slots, from, type);
         for (const auto &[s, names] : shape.slots)
@@ -4765,7 +4895,7 @@ namespace av
 
     auto Checker::note_lambdas(QualType t, const Ids &ids) -> void
     {
-      if (!holds_lambda(t))
+      if (!holds_lambda(t) && !holds_mutable(t))
         return;
       add(m_lambda_regions, ids);
       if (keeps(t))
@@ -6934,7 +7064,12 @@ namespace av
           Result r = eval(e);
           const bool full = may_be_empty(field->getType()) && known_full(r);
           if (field->getType()->isReferenceType())
-            put(shape.outer, borrow(r, mutable_target(field->getType()), e->getExprLoc()));
+          {
+            const Ids ids = borrow(r, mutable_target(field->getType()), e->getExprLoc());
+            if (is_mutable_member(field))
+              mark_mutable(ids);
+            put(shape.outer, ids);
+          }
           else
             r.value = load(r, e->getExprLoc());
           for (const auto &[s, ids] : fit(r.value.slots, e->getType(), field->getType()))
@@ -7194,9 +7329,15 @@ namespace av
           const QualType t = f->getType();
           if (f->isMutable() && !trusted_reason(f))
             m_unit.error(f->getLocation(), "banned", "a mutable field can change behind a shared borrow");
-          if (mutable_target(t) || t->isRValueReferenceType() || holds_raw(t) || is_mutable_span(t))
+          const bool lends =
+              is_mutable_member(f) && slots_of(t->getPointeeType()).empty() &&
+              shape_of(pattern_of(f)->getType(), t, [](const char *) { return std::string(); }).outer != "static";
+          if ((mutable_target(t) && !lends) || t->isRValueReferenceType() || holds_raw(t) || is_mutable_span(t))
           {
-            m_unit.error(f->getLocation(), "unsupported", "a class that holds a mutable borrow is not supported yet");
+            m_unit.error(
+                f->getLocation(), "unsupported",
+                "this kind of mutable borrow is not supported yet in a class. Only a reference to something that "
+                "holds no borrows itself is");
             continue;
           }
           Checker types(m_unit, nullptr, m_lambdas);
