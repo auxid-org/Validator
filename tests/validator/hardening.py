@@ -55,6 +55,7 @@ def run(case):
 
 
 one = ALL[0]
+LINUX = not MAC and not WINDOWS
 if MAC:
     MODE = "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_"
     WHAT = "-D_LIBCPP_ASSERTION_SEMANTIC=_LIBCPP_ASSERTION_SEMANTIC_"
@@ -73,18 +74,18 @@ elif WINDOWS:
     expect("a failed check does something else", one, [*HARDENED, "-D_MSVC_STL_DOOM_FUNCTION(x)="], True)
     expect("defined in the file", "#define _MSVC_STL_HARDENING 1\n" + one, [], True)
 else:
-    OFF = []
+    OFF = ["-O1"]  # Since GCC 15, the library checks by itself in programs that are not optimized.
     expect("defined in the file, too late", one + "#define _GLIBCXX_ASSERTIONS 1\n", OFF, True)
 for source in ALL:
     call = source.splitlines()[-2].strip()
     head = source.splitlines()[-4]
     expect(f"{head} {call} with checks", source, HARDENED, False)
     expect(f"{head} {call} without checks", source, OFF, True)
-expect("no flag at all", one, [], True)
+expect("no flag at all", one, OFF if LINUX else [], True)
 expect("nothing needs the checks", SAFE, OFF, False)
-expect("two calls, one report", one + "auto g(const std::vector<int> &v) -> int\n{\n  return v[1] + v[2];\n}\n", [], True)
+expect("two calls, one report", one + "auto g(const std::vector<int> &v) -> int\n{\n  return v[1] + v[2];\n}\n", OFF, True)
 expect("a loop", START + "#include <vector>\nauto f(const std::vector<int> &v) -> int\n{\n  int n = 0;\n"
-       "  for (int i = 0; i < 3; ++i)\n    n += v[0];\n  return n;\n}\n", [], True)
+       "  for (int i = 0; i < 3; ++i)\n    n += v[0];\n  return n;\n}\n", OFF, True)
 
 
 # The checker believes that the library stops at these. Here the programs run, with an object that has room for a
