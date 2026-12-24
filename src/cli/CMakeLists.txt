@@ -10,6 +10,7 @@
 auxid_add_tool(auxid
     ask.cpp
     build.cpp
+    cases.cpp
     create.cpp
     edit.cpp
     help.cpp

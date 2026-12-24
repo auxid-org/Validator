@@ -2,6 +2,25 @@
 
 This is C++20 with [Auxid](libauxid/README.md). Every file is Strict: `auxid validate` proves nothing about what the program should do, but it refuses code that could use memory wrongly. The compiler accepts much more than that, so a build that works is not enough.
 
+## Before you write code
+
+Write down what the program should do as cases, in `tests/cases/`. `auxid test` runs the program on each and compares:
+
+```
+=== refuses a word
+--- in
+1
+two
+--- out
+line 2: not a number
+--- exit 1
+```
+
+- Write them from the task, at least one for each sentence of it, and work out by hand what is expected. Do that before the code, and never copy what the program prints.
+- Add what the task does not show: no input, an empty line, a tab, `\r`, `-0`, the largest number and one more, a mistake in the first, a middle and the last place, a very long line.
+- Do not judge output by reading it. If you try something, make it a case.
+- `--- in escaped` knows `\t`, `\r`, `\\`, `\xHH` and `\{+1*50000}` for a text many times, and a `\` at the end of a line means no line break. There are also `--- args`, `--- file <name>` and `--- err`. `auxid help cases` says more.
+
 ## After each change
 
 ```bash
@@ -60,11 +79,12 @@ namespace @NAME@
     u64 count = 0;
   };
 
-  // String and StringView: split, trim, find, contains, starts_with, substr, ==, <. A StringView borrows its text.
-  // HashMap: insert_or_assign, get, get_mut, contains, erase, size, and a loop, in no order. insert() keeps an old value.
+  // String and StringView: split_whitespace, lines, split, trim, find, contains, starts_with, substr, ==, <.
+  // A StringView borrows its text.
+  // HashMap: insert_or_assign, insert_if_absent, get, get_mut, contains, erase, size, and a loop, in no order.
   auto count_words(StringView line, HashMap<String, u64> &counts) -> void
   {
-    for (const StringView word : line.split(" \t"))
+    for (const StringView word : line.split_whitespace())
       if (auto count = counts.get_mut(word)) // Not const, or it cannot be changed.
         count->get() += 1;
       else
@@ -100,7 +120,7 @@ namespace @NAME@
   {
     const String text = AU_TRY(filesystem::read_file(path)); // Also write_file and append_file.
     i64 sum = 0;
-    for (const StringView line : text.split("\n"))
+    for (const StringView line : text.lines())
       sum = AU_TRY(checked_add(sum, AU_TRY(parse_int<i64>(line.trim()))));
     if (sum < 0)
       return fail("the sum is negative"); // `if (result.is_err()) result.unwrap_err().describe()` is its text.
@@ -183,9 +203,10 @@ What is not obvious from the code above:
 
 - `read_line()`, `read_all()` and `read_file(path)` take up to 1 GiB. More is an error, or give a limit as the last argument. The text can have any bytes.
 - `io::print` collects the output, so printing many short lines is fast. `io::flush` writes it out, and says if that failed.
-- `split(" \t")` splits at each of these characters and leaves out empty parts. `split(",", SplitMode::KeepEmpty)` keeps them. To split only once, use `find`, which gives `StringView::npos` if there is nothing, and `substr(pos, count)`, which is empty if `pos` is at the end.
+- `split(", ")` splits at the whole text and keeps empty parts, as in Python and Rust. `split_at_any_of(",;")` splits at each of these characters. `split_whitespace()` splits at spaces, tabs and line breaks, and gives no empty part. To split only once, use `find`, which gives `StringView::npos` if there is nothing, and `substr(pos, count)`, which is empty if `pos` is at the end.
+- `read_line()` and `lines()` also take away a `\r` right before the line break. If that has to be an error, use `read_all()` and `split("\n")`.
 - `trim()` takes away spaces, tabs and line breaks, and `trim(" ")` only spaces.
-- `parse_int<i64>` takes `-7` and also `-0`, but no `+`, no spaces and no empty text. If only digits are allowed, check that first.
+- `parse_int<i64>` takes `-7` and also `-0`, but no `+`, no spaces and no empty text. `parse_digits<i64>` takes digits only.
 - A `HashMap<String, T>` finds a `StringView` without making a `String`. `get` and `get_mut` give an `Option` of a reference: `if (const auto x = map.get(key)) use(x->get());`.
 - `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_rem` and `checked_cast` return a `Result`. Ask it with `is_err()`, and get the value with `*result`.
 - `env::arguments()` gives a `Result<Vec<String>>`, and the first one is the program itself. `main` returns the exit code.

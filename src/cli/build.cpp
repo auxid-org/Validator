@@ -9,6 +9,7 @@
 
 #include "build.hpp"
 
+#include "cases.hpp"
 #include "database.hpp"
 #include "paint.hpp"
 #include "profile.hpp"
@@ -184,12 +185,6 @@ namespace cli
       std::string profile; // "time" or "memory". It has a build directory of its own, because it needs other settings.
       ProfileOptions how;
       Args rest; // After --
-    };
-
-    struct Program
-    {
-      std::string name;
-      fs::path file;
     };
 
     struct Tree
@@ -670,8 +665,30 @@ namespace cli
       return in;
     }
 
-    auto run_tests(const Wanted &w, const Tree &tree) -> int
+    // The programs that `auxid run` can mean: the one that is named, or the one like the project, or all that are not
+    // for tests.
+    auto fitting(const Project &p, const Wanted &w, const std::vector<Program> &all) -> std::vector<Program>
     {
+      std::vector<Program> fits;
+      for (const Program &x : all)
+        if (w.names.empty() ? x.name == p.name : x.name == w.names[0])
+          fits.push_back(x);
+      if (fits.empty() && w.names.empty())
+        for (const Program &x : all)
+          if (x.name != "TestSuite")
+            fits.push_back(x);
+      return fits;
+    }
+
+    auto run_tests(const Project &p, const Wanted &w, const Tree &tree) -> int
+    {
+      const std::vector<Program> all = programs(p, tree);
+      const std::vector<Program> fits = fitting(p, Wanted(), all);
+      Cases cases;
+      if (w.target.empty())
+        cases = run_cases(all, fits.size() == 1 ? fits.data() : nullptr, w.names);
+      if (cases.broken)
+        return 2;
       const std::string log = (tree.dir / "auxid-test.log").string();
       Args args = {"--test-dir", tree.dir.string(), "--verbose", "--no-tests=error"};
       if (!tree.config.empty())
@@ -721,8 +738,8 @@ namespace cli
                  !m[1].starts_with("Working Directory: ") && !m[1].starts_with("Test timeout computed to be: "))
           now.lines.push_back(m[1].str());
       }
-      size_t ran = 0;
-      size_t failed = 0;
+      size_t ran = cases.ran;
+      size_t failed = cases.failed;
       for (const Test &t : tests)
       {
         const Inside in = look_inside(t);
@@ -758,6 +775,10 @@ namespace cli
       }
       if (!skipped.empty()) // Nobody should think that they passed.
         outs() << "not run: " << join(skipped, ", ") << "\n";
+      // Unit tests alone say little about what a program prints.
+      if (w.agent && !fits.empty() && cases.written == 0 && w.target.empty() && w.names.empty())
+        outs() << paint(Color::Yellow, "warning") << ": nothing in " << CASES << " says what " << fits[0].name
+               << " should print. 'auxid help cases' shows how\n";
       const bool ok = failed == 0;
       outs() << (w.agent ? std::string("tests: ") + (ok ? "PASSED, " : "FAILED, ")
                          : paint(ok ? Color::Green : Color::Red, ok ? "PASSED" : "FAILED") + ": ")
@@ -867,15 +888,7 @@ namespace cli
       std::string names;
       for (const Program &x : all)
         names += (names.empty() ? "" : ", ") + x.name;
-      // The one that is named, or the one like the project, or the only one that is not for tests.
-      std::vector<Program> fits;
-      for (const Program &x : all)
-        if (w.names.empty() ? x.name == p->name : x.name == w.names[0])
-          fits.push_back(x);
-      if (fits.empty() && w.names.empty())
-        for (const Program &x : all)
-          if (x.name != "TestSuite")
-            fits.push_back(x);
+      std::vector<Program> fits = fitting(*p, w, all);
       // The tests of a library are slow for the same reasons as what uses it.
       if (command == "profile" && w.names.empty() && all.size() == 1)
         fits = all;
@@ -893,7 +906,7 @@ namespace cli
     if (const int code = compile(*p, w, *tree, command == "build" ? w.names : Args(), from); code != 0)
       return code;
     if (command == "test")
-      return run_tests(w, *tree);
+      return run_tests(*p, w, *tree);
     outs() << (w.agent ? "build: PASSED" : paint(Color::Green, "built")) << "\n";
     for (const Program &x : programs(*p, *tree))
       if (fs::exists(x.file) && (w.names.empty() || is_contained(w.names, x.name)))

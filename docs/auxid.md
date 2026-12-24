@@ -53,11 +53,52 @@ auxid build
 - They make a debug build, and `--release` one with optimization. Checks such as those of indexes are in both
 - If the project has a `CMakePresets.json`, the preset whose name ends like this computer is used, such as `Hello-arm64-darwin` or `Hello-x64-linux`. `--target=arm64-linux` takes the one for another system, and `--preset=<name>` any. Without presets, everything goes to `out/build/auxid`, and is compiled with the Clang of the validator
 - `auxid test parser` only runs tests with `parser` in their name, also inside a program that uses `auxid.test`. What comes after `--` goes to CTest
+- `auxid test` also runs the program on the [cases](#cases), and compares what it prints
 - `auxid run` starts the program that is called like the project, or the one that is named. What comes after `--` goes to it. The exit code is the one of the program, and if it crashes, the last line says how to find out where
 - The exit code of `build` and `test` is 1 if something is wrong with the code, and 2 if nothing could be compiled or tested at all
 - `--agent` prints one line for each problem
 
 `auxid validate` has a build directory of its own, because it compiles the modules in another way.
+
+## Cases
+
+A case is one run of the program: what it gets, and what it should print. `auxid test` runs all cases in the files `tests/cases/*.txt`, next to the unit tests, and shows the first line that differs. For a program that adds up numbers:
+
+```
+Text before the first case is a comment.
+
+=== adds
+--- in
+1
+2
+--- out
+3
+
+=== refuses a word
+--- in
+1
+two
+--- out
+line 2: not a number
+--- exit 1
+
+=== reads a file, with a long line and no line break at its end
+--- args --file "my numbers.txt"
+--- file my numbers.txt escaped
+1
+\{0*1000}7\
+--- out
+8
+```
+
+- Write them **from the task and before the code**, at least one for each sentence of the task. Work out what is expected by hand. An expected output that was copied from the program only says that the program does what it does
+- Think of what the task does not show: no input, an empty line, a missing line break at the end, `\r`, a tab, `-0`, the largest number and one more, a mistake in the first, a middle and the last place, and a line that is very long
+- `out`, `err` and `exit` are compared exactly. An exit code other than 0 has to be expected. Without `out` or `err`, what the program prints there is not compared
+- `in`, `file`, `out` and `err` can be `escaped`. Then `\n`, `\r`, `\t`, `\0`, `\\` and `\xHH` stand for one character, `\{ab*3}` is `ababab`, and a `\` at the end of a line takes away its line break. A line that starts with `=== ` or `--- ` needs that too: `\x2d-- `
+- Empty lines before the next `===` do not count. If the output ends with one, write it as `\n\` in an escaped text
+- Each case runs in an empty folder of its own, with its files, for 10 seconds at most
+- `--- program <name>` chooses the program, if the project has several
+- `auxid test adds` only runs what has `adds` in its name, or in the name of its file
 
 ## Why is it slow?
 
@@ -77,7 +118,7 @@ functions: own time, and with what they call
 
 lines
  75.8%  src/cpp/main.cpp:28  x = (x >> 1) ^ ((x & 1) != 0 ? 0xEDB88320U : i);
- 12.3%  src/cpp/main.cpp:17  seen.insert(key, n);
+ 12.3%  src/cpp/main.cpp:17  seen.insert_or_assign(key, n);
           in au::containers::HashMap<...>::insert
 ```
 

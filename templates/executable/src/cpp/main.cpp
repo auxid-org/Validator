@@ -5,7 +5,5 @@ using namespace au;
 auto main() -> int
 {
   auxid::MainThreadGuard guard;
-  Logger &log = auxid::get_thread_logger();
-  log.info("Hello from {}! Twice 21 is {}.", "@NAME@", @NAME@::twice(21));
-  return 0;
+  return io::print(String::format("Hello from {}! Twice 21 is {}.\n", "@NAME@", @NAME@::twice(21))).is_ok() ? 0 : 1;
 }

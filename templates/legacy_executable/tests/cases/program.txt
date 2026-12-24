@@ -1,0 +1,7 @@
+What the program should print. `auxid test` runs it once for each case and compares.
+Write the cases from what was asked for, before the code. `auxid help cases` says what else a case can have.
+
+=== says hello
+--- in
+--- out
+Hello from @NAME@! Twice 21 is 42.

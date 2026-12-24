@@ -92,7 +92,8 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("tests", out == "not run: beta\nPASSED: 1 passed, 0 failed\n", out)
     (d / "auxid.toml").write_text(FILES["auxid.toml"].replace("ON", "OFF"))
     out = run(d, "test", "--agent", code=1)
-    expect("other settings, and a failed test", out == "failed beta: Failed\n  it says this\ntests: FAILED, 1 passed, 1 failed\n", out)
+    expect("other settings, and a failed test", out == "failed beta: Failed\n  it says this\nwarning: nothing in tests/cases says "
+           "what Small should print. 'auxid help cases' shows how\ntests: FAILED, 1 passed, 1 failed\n", out)
     expect("one test", run(d, "test", "alpha", "--agent") == "tests: PASSED, 1 passed, 0 failed\n")
     expect("no such test", "there is no test with 'gamma'" in run(d, "test", "gamma", code=2))
     expect("options of CTest", "1 passed, 0 failed" in run(d, "test", "--", "-E", "beta"))

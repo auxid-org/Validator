@@ -189,24 +189,25 @@ def adding(d):
 
 # What AGENTS.md says about the library.
 FACTS = """HashMap<String, i32> map;
-      static_cast<void>(map.insert(String("a"), 1));
-      const bool kept = !map.insert(String("a"), 2) && map.get(StringView("a"))->get() == 1;
+      map.insert_if_absent(String("a"), 1);
+      const bool kept = !map.insert_if_absent(String("a"), 2) && map.get(StringView("a"))->get() == 1;
       map.insert_or_assign(String("a"), 3);
       usize parts = 0;
-      for (const StringView part : StringView(" a \\t b ").split(" \\t"))
+      for (const StringView part : StringView(" a \\t b ").split_whitespace())
         parts += part.size();
       usize all = 0;
-      for (const StringView part : StringView("a,,b,").split(",", SplitMode::KeepEmpty))
+      for (const StringView part : StringView("a,,b,").split(","))
         all += part.empty() ? 1 : 10;
       const StringView view("abc");
       const auto args = env::arguments();
-      return check(kept, "insert keeps the value") && check(map.get(StringView("a"))->get() == 3, "insert_or_assign") &&
-             check(parts == 2, "split leaves out empty parts") && check(all == 22, "KeepEmpty") &&
+      return check(kept, "insert_if_absent keeps the value") && check(map.get(StringView("a"))->get() == 3, "insert_or_assign") &&
+             check(parts == 2, "split_whitespace leaves out empty parts") && check(all == 22, "split keeps them") &&
              check(view.find("x") == StringView::npos && view.substr(3).empty() && view.substr(1, 1) == "b", "find") &&
              check(StringView(" \\ta \\n").trim() == "a" && StringView("\\ta ").trim(" ") == "\\ta", "trim") &&
              check(*parse_int<i64>("-7") == -7 && *parse_int<i64>("-0") == 0, "parse_int with a sign") &&
              check(parse_int<i64>("+7").is_err() && parse_int<i64>(" 7").is_err() && parse_int<i64>("").is_err(),
                    "parse_int refuses") &&
+             check(parse_digits<i64>("-0").is_err() && *parse_digits<i64>("07") == 7, "parse_digits") &&
              check(checked_div(i64{1}, i64{0}).is_err() && *checked_rem(i64{7}, i64{-2}) == 1, "checked") &&
              check(checked_cast<u8>(256).is_err() && *checked_sub(i64{1}, i64{2}) == -1, "checked_cast") &&
              check(args.is_ok() && !args->empty(), "arguments");"""
@@ -229,7 +230,7 @@ def real_project(d, kind):
         code, out = run(p, "test", "parser")
         expect("auxid test with a name", code == 0 and "PASSED: 1 passed" in out, out)
         code, out = run(p, "test", "--agent")
-        expect("auxid test", code == 0 and out == "tests: PASSED, 3 passed, 0 failed\n", out)
+        expect("auxid test", code == 0 and out == "tests: PASSED, 4 passed, 0 failed\n", out)
         # Through modules: the name is declared, defined, used and tested in four files.
         code, out = run(p, "edit", "rename", "Real::twice", "doubled")
         expect("auxid edit rename", code == 0 and "in 4 files" in out and "validator: PASSED" in out
@@ -240,7 +241,7 @@ def real_project(d, kind):
         test.write_text(test.read_text().replace(", 42,", ", 43,"))
         code, out = run(p, "test", "--agent")
         expect("a failed test", code == 1 and out.startswith("failed Real::sample::twice\n") and "Expected: 43" in out
-               and out.endswith("tests: FAILED, 2 passed, 1 failed\n") and "\x1b" not in out and "parser" not in out, out)
+               and out.endswith("tests: FAILED, 3 passed, 1 failed\n") and "\x1b" not in out and "parser" not in out, out)
         test.write_text(test.read_text().replace(", 43,", ", 42,"))
         # Auxid's allocator replaces malloc, and the sanitizers need their own.
         for kinds in ("address,undefined", "thread"):
@@ -397,9 +398,85 @@ def settings(d):
            and "Processing file" not in out, out)
 
 
+ADDER = r"""#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+int main(int argc, char **argv)
+{
+  if (argc > 1 && !strcmp(argv[1], "crash"))
+    abort();
+  while (argc > 1 && !strcmp(argv[1], "hang"))
+    ;
+  FILE *in = argc > 2 && !strcmp(argv[1], "--file") ? fopen(argv[2], "rb") : stdin;
+  if (!in)
+    return fputs("no file\n", stderr), 2;
+  long sum = 0, now = 0, line = 1;
+  bool any = false;
+  for (int c; (c = fgetc(in)) != EOF;)
+    if (c >= '0' && c <= '9')
+      now = now * 10 + (c - '0'), any = true;
+    else if (c == '\n')
+      sum += now, now = 0, any = false, ++line;
+    else
+      return printf("line %ld: not a number\n", line), 1;
+  printf("%ld\n", any ? sum + now : sum);
+}
+"""
+
+
+def cases(d):
+    """Runs of a program with what it should print, in a project that has no other tests."""
+    (d / "tests/cases").mkdir(parents=True)
+    (d / "main.cpp").write_text(ADDER)
+    (d / "auxid.toml").write_text('[project]\nname = "adder"\n')
+    (d / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.28)\nproject(adder CXX)\nadd_executable(adder main.cpp)\n"
+                                      "add_executable(other main.cpp)\n")
+    file = d / "tests/cases/adder.txt"
+
+    def case(name, text, code, *parts, only=(), exact=None):
+        file.write_text(text, newline="")
+        got, out = run(d, "test", "--agent", *only)
+        expect(f"cases: {name}", got == code and all(p in out for p in parts) and exact in (None, out), f"{got}\n{out}")
+
+    # What the guide shows has to be right.
+    guide = (ROOT / "docs/auxid.md").read_text().split("## Cases")[1].split("```")[1].lstrip("\n")
+    page = (ROOT / "templates/common/AGENTS.md").read_text().split("## Before you write code")[1].split("```")[1].lstrip("\n")
+    case("the guide", guide, 0, exact="tests: PASSED, 3 passed, 0 failed\n")
+    case("the page for agents", page, 0, exact="tests: PASSED, 1 passed, 0 failed\n")
+    case("a name", guide, 0, only=["refuses"], exact="tests: PASSED, 1 passed, 0 failed\n")
+    case("a name of a file", guide, 0, "3 passed", only=["adder.txt"])
+    case("an unknown name", guide, 2, "there is no test with", only=["nonsense"])
+    case("escapes", "=== a\n--- in escaped\n1\\n\\x32\\\n\\{1*2}\n--- out escaped\n212\\\n\\n\\\n", 0)
+    case("a carriage return", "=== a\n--- in escaped\n1\\r\n--- out\nline 1: not a number\n--- exit 1\n", 0)
+    case("another program", "=== a\n--- program other\n--- in\n--- out\n0\n", 0)
+    case("no such program", "=== a\n--- program third\n--- in\n--- out\n0\n", 1, "there is no program 'third'")
+    case("error output", "=== a\n--- args --file none\n--- err\nno file\n--- exit 2\n", 0)
+    case("only the exit code", "=== a\n--- args --file none\n--- exit 2\n", 0)
+    case("wrong", "\n=== a\n--- in\n1\n\n\n=== b\n--- in\n1\n--- out\n2\n--- err\nx\n--- exit 7\n", 2,
+         "adder.txt:2: this case expects nothing")
+    case("everything wrong", "=== b\n--- in\n1\n--- out\n2\n--- err\nx\n--- exit 7\n", 1, exact=
+         "failed tests/cases/adder.txt:1 b\n  exit code 0, expected 7\n  line 1 of the output is \"1\", expected \"2\"\n"
+         "  line 1 of the error output is missing, expected \"x\"\ntests: FAILED, 0 passed, 1 failed\n")
+    case("more output", "=== b\n--- in\n1\n--- out\n", 1, 'line 1 of the output is "1", expected nothing more')
+    case("no line break", "=== b\n--- in\n1\n--- out escaped\n1\\\n", 1, "has a line break at its end, expected none")
+    case("what it said", "=== b\n--- args --file none\n--- out\n", 1, "exit code 2, expected 0", 'starts with "no file"')
+    case("a crash", "=== b\n--- args crash\n--- exit 0\n", 1, "it crashed")
+    case("no end", "=== b\n--- args hang\n--- exit 0\n", 1, "did not end within 10 seconds")
+    case("many", "".join(f"=== {i}\n--- in\n--- out\n1\n" for i in range(15)), 1, "5 more cases failed", "0 passed, 15 failed")
+    for name, text, says in (("no case", "--- in\n", ":1: a case starts with"), ("a word", "=== a\n--- input\n", ":2: '--- input' is unknown"),
+                             ("a stray line", "=== a\n1\n", ":2: what is this?"), ("an escape", "=== a\n--- in escaped\n\\q\n", ":3: an unknown escape"),
+                             ("a number", "=== a\n--- exit x\n", ":2: '--- exit' needs a number"),
+                             ("a path", "=== a\n--- file ../x\n", ":2: '--- file' needs a path"),
+                             ("too much", "=== a\n--- in\n--- out twice\n", ":3: 'twice' is unknown")):
+        case(f"refused, {name}", text, 2, "error tests/cases/adder.txt" + says)
+    file.unlink()
+    code, out = run(d, "test", "--agent")
+    expect("cases: none at all", code == 2 and "there are no tests" in out, out)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     top = pathlib.Path(tmp).resolve()
-    jobs = [(new_projects, "new"), (project_options, "options"), (adding, "adding"), (settings, "settings"),
+    jobs = [(new_projects, "new"), (project_options, "options"), (adding, "adding"), (settings, "settings"), (cases, "cases"),
             (lambda d: [real_project(d / k, k) for k in ("static_lib", "legacy_executable", "executable") if not (d / k).mkdir()], "real")]
     with ThreadPoolExecutor(3) as pool:
         for done in [pool.submit(f, top / n) for f, n in jobs if not (top / n).mkdir()]:
