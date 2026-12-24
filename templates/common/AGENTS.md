@@ -1,0 +1,51 @@
+# For AI agents
+
+This is C++20 with [Auxid](libauxid/README.md). Every file is Strict: `auxid validate` proves nothing about what the program should do, but it refuses code that could use memory wrongly. The compiler accepts much more than that, so a build that works is not enough.
+
+## After each change
+
+```bash
+auxid validate --agent
+```
+
+It prints one line for each problem, then what each rule wants. Exit code 0 means passed, 1 means problems, and 2 means that something could not be checked, which is not a pass. `auxid validate --agent src/cpp/main.cpp` checks one file and is faster. `auxid explain <rule>` says more about a rule.
+
+Before you say that you are done:
+
+```bash
+auxid validate --agent --since=HEAD
+```
+
+`--since=HEAD` also warns if a change since the last commit silences checks instead of fixing the code. Then build and test:
+
+```bash
+cmake --list-presets
+cmake --preset <preset> && cmake --build --preset <preset> --config Release
+```
+
+## How to write code here
+
+- `auto name(int x) -> int`, with the return type at the end. No exceptions, no RTTI, no `new` or `delete`, no `<iostream>`. Print with `auxid::get_thread_logger()`.
+- A member that starts with `m_` is private.
+- Own things by value, in a container or in a smart pointer. Check a pointer right before you use it: `if (p)`.
+- If a class or a result keeps a reference or a view, say what it comes from: `AU_LIFETIME(a)` on the class, `AU_IN(a)` on the member, parameter or result.
+- `AU_REQUIRES(x > 0);` at the start of a function says what callers must ensure. `auxid validate --sanitize` tests it.
+- `import auxid;` brings no macros. A file that uses `AU_LIFETIME`, `AU_IN`, `AU_REQUIRES` or `AU_TRY` needs `#include <auxid/macros.hpp>` before its imports. In a module, that goes between `module;` and the line that names the module:
+
+```cpp
+module;
+#include <auxid/macros.hpp>
+module @NAME@;
+```
+
+## Do not do this without asking a person
+
+- `AU_TRUSTED`, `AU_UNSAFE`, `AU_SEND` or `AU_SYNC`. They tell auvld to believe something that it cannot check.
+- `AU_IN(static)` only to make an error go away.
+- Changing `AU_PROFILE`, `auxid.toml` or compiler flags so that less is checked.
+
+If the rules refuse code that you think is right, look for a simpler way to write it first: an index instead of a pointer, a copy instead of a reference, two statements instead of one. If there is none, say so and explain why.
+
+## If the program goes wrong
+
+`auxid debug why <program>` says where it crashes, `auxid debug hang <program>` where it is stuck, and `auxid debug who <value> <file>:<line> <program>` what changes a value. Each runs the program once and then ends by itself. The program has to be built with `-g`.

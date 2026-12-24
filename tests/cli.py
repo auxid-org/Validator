@@ -50,7 +50,10 @@ def new_projects(d):
         left = [str(f) for f in files if re.search(r"@[A-Z]+@", str(f) + text[f]) or "/dot." in f.as_posix()]
         expect(f"new {t}", code == 0 and not left and (d / f"New_{t}/.gitignore").exists()
                and tomllib.loads((d / f"New_{t}/auxid.toml").read_text())["validate"]["profile"] == "strict", out + str(left))
-        expect(f"{t}: no iostream", not any("<iostream>" in x for x in text.values()))
+        expect(f"{t}: for agents", "auxid validate --agent" in (d / f"New_{t}/AGENTS.md").read_text()
+               and f"module New_{t};" in (d / f"New_{t}/AGENTS.md").read_text()
+               and (d / f"New_{t}/CLAUDE.md").read_text() == "@AGENTS.md\n")
+        expect(f"{t}: no iostream", not any("<iostream>" in x for f, x in text.items() if f.suffix != ".md"))
         expect(f"{t}: tests", (d / f"New_{t}/tests").exists() == ("executable" not in t))
         expect(f"{t}: wasm", (d / f"New_{t}/wasm").exists() == ("wasm" in t))
     code, out = run(d, "new", "executable", "New_executable", "--no-git")
@@ -192,9 +195,18 @@ def settings(d):
     code, out = run(p, "validate")
     expect("an escape", code == 0 and "1 file of other projects believed" in out, out)
     file()
+    one = (p / "src/one.cpp").read_text()
     (p / "src/one.cpp").write_text("broken\n")
     code, out = run(p, "validate", "--agent")
     expect("does not build", code == 2 and "auvld: INCOMPLETE" in out and "one.cpp:1:1: error" in out, out)
+    log = next(p.rglob("auxid.log"))
+    log.write_text(log.read_text() + "stale\n" * 5000)
+    out = run(p, "validate", "--agent")[1]
+    expect("nothing of an older log", "stale" not in log.read_text() and "one.cpp:1:1: error" in out, out)
+    (p / "src/one.cpp").write_text(one)
+    code, out = run(p, "validate", "--agent")
+    expect("short paths and no progress", code == 0 and "\nsrc/one.cpp:1:1 warning not-checked" in out
+           and "Processing file" not in out, out)
 
 
 with tempfile.TemporaryDirectory() as tmp:

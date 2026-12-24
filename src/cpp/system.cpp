@@ -9,6 +9,7 @@
 
 #include "system.hpp"
 
+#include <llvm/Support/raw_ostream.h>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
@@ -118,6 +119,12 @@ namespace av
   auto file_name(llvm::StringRef path) -> std::string
   {
     return llvm::sys::path::filename(path).str();
+  }
+
+  auto start_log(const std::string &path) -> void
+  {
+    if (std::error_code failed; !path.empty())
+      const llvm::raw_fd_ostream empty(path, failed);
   }
 
   auto find_program(const std::string &program) -> std::optional<std::string>

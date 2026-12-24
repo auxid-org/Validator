@@ -77,6 +77,7 @@ namespace
     outs().flush();
     if (log.empty())
       return sys::ExecuteAndWait(*found, refs);
+    av::start_log(log);
     return sys::ExecuteAndWait(*found, refs, std::nullopt, {StringRef(), StringRef(log), StringRef(log)});
   }
 
@@ -93,8 +94,11 @@ namespace
         from = i;
         break;
       }
+    // Without what CMake and Ninja say about steps that went well.
+    static const Regex step("^\\[ *[0-9]+[/%]");
     for (size_t i = from; i < lines.size() && i < from + 40; ++i)
-      errs() << lines[i] << "\n";
+      if (!step.match(lines[i]))
+        errs() << lines[i] << "\n";
   }
 
   // The other programs are next to this one.
@@ -518,6 +522,7 @@ namespace
         errs() << "auxid: LLDB crashed, so the program is run a second time\n";
       // The script ends by itself. The limit is for an LLDB that is stuck.
       problem.clear();
+      av::start_log(log);
       const int code = sys::ExecuteAndWait(lldb, refs, std::nullopt, {StringRef(""), StringRef(log), StringRef(log)},
                                            seconds + 60, 0, &problem);
       answer = read((temp / "answer.txt").string()).value_or("");

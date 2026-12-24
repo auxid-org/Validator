@@ -12,6 +12,7 @@
 // that end up in one program are compared.
 
 #include "link.hpp"
+#include "system.hpp"
 
 #include <clang/AST/Mangle.h>
 #include <clang/AST/RecordLayout.h>
@@ -243,6 +244,7 @@ namespace av
       const auto ask = [&](std::vector<std::string> args) -> std::string {
         args.insert(args.begin(), {"ninja", "-C", dir, "-t"});
         const std::vector<StringRef> refs(args.begin(), args.end());
+        av::start_log(log);
         if (llvm::sys::ExecuteAndWait(*ninja, refs, std::nullopt, {StringRef(), StringRef(log), StringRef()}) != 0)
           return "";
         const auto text = llvm::MemoryBuffer::getFile(log);

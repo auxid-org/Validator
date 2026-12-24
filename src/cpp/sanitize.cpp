@@ -63,6 +63,7 @@ namespace av
       args.insert(args.begin(), program);
       const std::vector<StringRef> refs(args.begin(), args.end());
       std::string why;
+      av::start_log(log);
       const int code = sys::ExecuteAndWait(*found, refs, std::nullopt, {StringRef(), StringRef(log), StringRef(log)},
                                            seconds, 0, &why);
       if (code < 0)

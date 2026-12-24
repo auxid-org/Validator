@@ -365,6 +365,22 @@ namespace
     return args;
   }
 
+  // One of the ways in which a file is compiled.
+  class OneCommand final : public CompilationDatabase
+  {
+    CompileCommand m_command;
+
+public:
+    explicit OneCommand(CompileCommand command) : m_command(std::move(command))
+    {
+    }
+
+    auto getCompileCommands(StringRef) const -> std::vector<CompileCommand> override
+    {
+      return {m_command};
+    }
+  };
+
   struct Factory : FrontendActionFactory
   {
     Factory(av::Results &results, const av::Options &options) : results(results), options(options)
@@ -721,6 +737,7 @@ namespace
 auto main(int argc, const char **argv) -> int
 {
   const llvm::InitLLVM init(argc, argv); // On Windows, it also makes the arguments UTF-8.
+  (void) av::shorten(".");               // It remembers where it is, and Clang goes to other directories later.
   const std::string command = argc > 1 ? argv[1] : "";
   if (command == "explain")
     return explain({argv + 2, argv + argc});
@@ -782,8 +799,6 @@ auto main(int argc, const char **argv) -> int
       return 2;
     }
   }
-  ClangTool tool(parsed->getCompilations(), parsed->getSourcePathList(), std::make_shared<PCHContainerOperations>(),
-                 disk);
   std::vector<std::string> extra = {"-D__auxid_validator__", "-resource-dir", AUXID_RESOURCE_DIR};
 #if defined(__APPLE__)
   extra.push_back("-isysroot");
@@ -792,8 +807,8 @@ auto main(int argc, const char **argv) -> int
 #endif
   const av::Modules modules(parsed->getCompilations(), parsed->getSourcePathList(), extra, disk);
   // One source file can be compiled into several programs, so files are told apart by what they are compiled into.
-  tool.clearArgumentsAdjusters();
-  tool.appendArgumentsAdjuster([&results](const CommandLineArguments &args, StringRef file) {
+  ArgumentsAdjuster adjust = [](const CommandLineArguments &args, StringRef) { return args; };
+  adjust = combineAdjusters(adjust, [&results](const CommandLineArguments &args, StringRef file) {
     results.object = file.str();
     for (size_t i = 0; i + 1 < args.size(); ++i)
       if (args[i] == "-o")
@@ -802,27 +817,29 @@ auto main(int argc, const char **argv) -> int
                                 av::Object{static_cast<unsigned>(results.objects.size()), "", false, {}});
     return args;
   });
-  tool.appendArgumentsAdjuster(getClangStripOutputAdjuster());
-  tool.appendArgumentsAdjuster(getClangSyntaxOnlyAdjuster());
-  tool.appendArgumentsAdjuster(getClangStripDependencyFileAdjuster());
-  tool.appendArgumentsAdjuster([disk, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
-    const auto here = disk->getCurrentWorkingDirectory(); // Clang goes to the directory of the command first.
-    return complete_paths(args, file, here ? *here : "", start);
-  });
-  tool.appendArgumentsAdjuster([&, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
+  adjust = combineAdjusters(adjust, getClangStripOutputAdjuster());
+  adjust = combineAdjusters(adjust, getClangSyntaxOnlyAdjuster());
+  adjust = combineAdjusters(adjust, getClangStripDependencyFileAdjuster());
+  adjust =
+      combineAdjusters(adjust, [disk, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
+        const auto here = disk->getCurrentWorkingDirectory(); // Clang goes to the directory of the command first.
+        return complete_paths(args, file, here ? *here : "", start);
+      });
+  adjust = combineAdjusters(adjust, [&, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
     const auto here = disk->getCurrentWorkingDirectory();
     return modules.adjust(args, file, here ? *here : start.string(), results.object);
   });
   std::vector<av::HintCommand> hint_commands;
   if (g_hints)
-    tool.appendArgumentsAdjuster([&, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
-      const auto here = disk->getCurrentWorkingDirectory();
-      hint_commands.push_back({file.str(), here ? *here : start.string(), args});
-      return args;
-    });
-  tool.appendArgumentsAdjuster(getInsertArgumentAdjuster(extra, ArgumentInsertPosition::BEGIN));
+    adjust =
+        combineAdjusters(adjust, [&, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
+          const auto here = disk->getCurrentWorkingDirectory();
+          hint_commands.push_back({file.str(), here ? *here : start.string(), args});
+          return args;
+        });
+  adjust = combineAdjusters(adjust, getInsertArgumentAdjuster(extra, ArgumentInsertPosition::BEGIN));
   // After the project's own flags, because -Wall -Werror would make an error of any warning.
-  tool.appendArgumentsAdjuster(getInsertArgumentAdjuster("-Wno-everything", ArgumentInsertPosition::END));
+  adjust = combineAdjusters(adjust, getInsertArgumentAdjuster("-Wno-everything", ArgumentInsertPosition::END));
 
   if (g_failures != 0 && g_sanitize == "off")
     g_sanitize = "";
@@ -838,7 +855,27 @@ auto main(int argc, const char **argv) -> int
   options.find_promises = g_sanitize != "off";
   options.inputs = g_inputs.getNumOccurrences() != 0 ? g_inputs.getValue() : options.find_promises ? 200 : 0;
   Factory factory(results, options);
-  const int status = tool.run(&factory);
+  // One file at a time, because Clang prints a line for each of them otherwise. An error counts more than a file that
+  // was skipped.
+  int status = 0;
+  const auto containers = std::make_shared<PCHContainerOperations>();
+  const auto read = [&](const CompilationDatabase &commands, const std::string &file) {
+    ClangTool tool(commands, {file}, containers, disk);
+    tool.clearArgumentsAdjusters();
+    tool.appendArgumentsAdjuster(adjust);
+    const int code = tool.run(&factory);
+    status = status == 1 || code == 1 ? 1 : std::max(status, code);
+  };
+  for (const std::string &file : parsed->getSourcePathList())
+  {
+    // It can be compiled into several programs.
+    const auto commands = parsed->getCompilations().getCompileCommands(getAbsolutePath(file));
+    if (commands.size() < 2)
+      read(parsed->getCompilations(), file);
+    else
+      for (const CompileCommand &c : commands)
+        read(OneCommand(c), file);
+  }
   if (status != 0)
     llvm::errs() << modules.failures();
   av::SanitizeResult sanitized{true, ""};

@@ -51,7 +51,7 @@ cd Hello && auxid validate
 
 | Command | Does |
 |---------|------|
-| `new <type> <name>` | Makes a project with Auxid that builds, and passes as Strict. `auxid new` lists the types |
+| `new <type> <name>` | Makes a project with Auxid that builds, and passes as Strict. `auxid new` lists the types. Its `AGENTS.md` tells AI agents how to work in it |
 | `validate [files]` | Runs `auvld check` on the project, or on some files or folders of it |
 | `prove`, `report`, `explain` | The same commands of auvld |
 | `migrate report`, `baseline`, `check`, `fix`, `remove` | Runs [auxid-migrate](#moving-an-existing-project-to-strict) |

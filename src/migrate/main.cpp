@@ -372,6 +372,8 @@ namespace
                                          "-p",  g_build};
           args.insert(args.end(), others.begin(), others.end());
           args.push_back(files[i]);
+          av::start_log(out);
+          av::start_log(err);
           const int code =
               sys::ExecuteAndWait(auvld, args, std::nullopt, {StringRef(), StringRef(out), StringRef(err)});
           const auto printed = MemoryBuffer::getFile(out);

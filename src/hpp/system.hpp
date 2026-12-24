@@ -40,6 +40,9 @@ namespace av
   // Whether a path from shorten() has one of these in it, as whole names: "third_party/" or "src/old.cpp".
   auto is_in(llvm::StringRef file, const std::vector<std::string> &places) -> bool;
 
+  // Empties a file that a program will write to next. LLVM writes over what is there, and leaves the rest of it.
+  auto start_log(const std::string &path) -> void;
+
   // The program itself if it is given with a directory, or else where PATH has it. Nothing if it is not there.
   auto find_program(const std::string &program) -> std::optional<std::string>;
 } // namespace av

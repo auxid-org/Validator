@@ -137,6 +137,7 @@ namespace migrate
       std::vector<StringRef> args = {*shell, "-c", "cd \"$0\" && exec \"$@\"", c.directory};
       args.insert(args.end(), c.args.begin(), c.args.end());
       args.insert(args.end(), more.begin(), more.end());
+      av::start_log(log);
       return sys::ExecuteAndWait(*shell, args, std::nullopt, {StringRef(""), StringRef(log), StringRef(log)}) == 0;
     }
 
