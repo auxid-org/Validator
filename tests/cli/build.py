@@ -126,6 +126,9 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("CMake, first", 'Unknown CMake command "nonsense"' in out and "could not be configured" in out, out)
     make(d)
     run(d, "build")
+    (d / "CMakeLists.txt").write_text(CMAKE + "add_executable(third src/second.cpp)\n")
+    expect("a new program", run(d, "run", "third") == "it says this\n")
+    make(d)
 
     # Presets: the one for this computer, the one of the project before that of a library, and others by name.
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"

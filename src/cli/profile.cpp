@@ -284,7 +284,9 @@ namespace cli
               {
                 std::string file = fs::path(info.FileName).lexically_normal().generic_string();
                 std::string inside = fs::path(file).lexically_relative(m_project.root).generic_string();
+                // What CMake has downloaded is in the build directory.
                 p.own = !inside.empty() && !StringRef(inside).starts_with("..") &&
+                        !StringRef(inside).starts_with("out/") && !av::is_in(inside, {"_deps/"}) &&
                         !av::is_in(inside, m_project.exclude) && !av::is_in(inside, m_project.believe);
                 p.file = inside.empty() || StringRef(inside).starts_with("..") ? file : inside;
                 p.line = info.Line;

@@ -844,6 +844,13 @@ namespace cli
 
     if (runs)
     {
+      // A changed CMakeLists.txt can have other programs. What is wrong with it, compile() says.
+      Args refresh = {"--build", tree->dir.string(), "--target", "build.ninja"};
+      if (!tree->config.empty())
+        refresh.insert(refresh.end(), {"--config", tree->config});
+      const std::string cache = read((tree->dir / "CMakeCache.txt").string()).value_or("");
+      if (StringRef(cache).contains("CMAKE_GENERATOR:INTERNAL=Ninja"))
+        run("cmake", refresh, (tree->dir / "auxid.log").string());
       const std::vector<Program> all = programs(*p, *tree);
       std::string names;
       for (const Program &x : all)
