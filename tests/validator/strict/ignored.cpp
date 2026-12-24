@@ -1,6 +1,7 @@
 // Results that must not be dropped in silence.
 #include <auxid/validator.hpp>
 
+#include <algorithm>
 #include <vector>
 
 AU_PROFILE(strict);
@@ -79,4 +80,12 @@ auto main() -> int
 {
   test(1);
   return 0;
+}
+
+// Both standard libraries, also where one of them does not say [[nodiscard]].
+auto only_moved(std::vector<int> &v) -> void
+{
+  std::remove(v.begin(), v.end(), 1);                               // expect: ignored-result
+  std::remove_if(v.begin(), v.end(), [](int x) { return x == 2; }); // expect: ignored-result
+  v.erase(std::unique(v.begin(), v.end()), v.end());
 }

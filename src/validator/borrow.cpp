@@ -9036,6 +9036,23 @@ namespace av
     }
 
     // Nothing uses the value of `e`. That must not be something that somebody has to look at, such as an error.
+    // Moves what stays to the front, and says where that ends. libstdc++ does not mark these, unlike libc++.
+    auto only_says_the_end(const FunctionDecl *f) -> bool
+    {
+      if (!f || !in_std(f))
+        return false;
+      StringRef name = f->getIdentifier() ? f->getName() : StringRef();
+      if (const auto *m = dyn_cast<CXXMethodDecl>(f))
+      {
+        if (m->getOverloadedOperator() != OO_Call) // Such as list::remove, which does it all.
+          return false;
+        name = m->getParent()->getIdentifier() ? m->getParent()->getName() : StringRef(); // std::ranges::__remove_fn
+        name.consume_front("__");
+        name.consume_back("_fn");
+      }
+      return name == "remove" || name == "remove_if" || name == "unique";
+    }
+
     auto Checker::check_ignored(const Expr *e) -> void
     {
       e = e->IgnoreImplicit()->IgnoreParens()->IgnoreImplicit();
@@ -9055,9 +9072,9 @@ namespace av
       if (const auto *c = dyn_cast<CallExpr>(e))
       {
         const auto *mark = c->getUnusedResultAttr(m_ctx).second;
-        if (!mark)
+        if (!mark && !only_says_the_end(c->getDirectCallee()))
           return;
-        why = mark->getMessage().str();
+        why = mark ? mark->getMessage().str() : "what is behind it still has to be erased";
       }
       else if (const auto *c = dyn_cast<CXXConstructExpr>(e);
                c && (c->getConstructor()->hasAttr<WarnUnusedResultAttr>() ||
