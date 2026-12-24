@@ -16,10 +16,12 @@ FLAGS = ["-std=c++20", "-fno-exceptions", *HARDENED, *CHECKED, INCLUDE, *SDK]
 bad = False
 
 
-def reports(define, late=0):
+# `reduced`: as a build compiles them, without the bodies of functions that are not inline.
+def reports(define, late=0, reduced=False):
     with tempfile.TemporaryDirectory() as tmp:
         module = pathlib.Path(tmp) / "shapes.pcm"
-        subprocess.run([CLANG, *FLAGS, *define, "--precompile", "-o", module, "-x", "c++-module", ROOT / "tests/validator/modules/shapes.ixx"], check=True)
+        how = ["-c", f"-fmodule-output={module}", "-o", pathlib.Path(tmp) / "shapes.o"] if reduced else ["--precompile", "-o", module]
+        subprocess.run([CLANG, *FLAGS, *define, *how, "-x", "c++-module", ROOT / "tests/validator/modules/shapes.ixx"], check=True)
         os.utime(module, (module.stat().st_atime, (ROOT / "tests/validator/modules/shapes.ixx").stat().st_mtime + 10 - late))
         done = subprocess.run([TOOL, "check", "--compliance=off", "--json", ROOT / "tests/validator/modules/use.cpp", "--", *FLAGS,
                                f"-fmodule-file=shapes={module}"], capture_output=True, text=True)
@@ -31,6 +33,7 @@ def reports(define, late=0):
 line = next(n for n, text in enumerate((ROOT / "tests/validator/modules/use.cpp").read_text().splitlines(), 1) if "expect:" in text)
 for name, found, ok in [
     ("lifetimes come from the module", with_macro := reports(["-D__auxid_validator__"]), with_macro == [("dangling-borrow", line)]),
+    ("the module files of a build are enough", built := reports(["-D__auxid_validator__"], reduced=True), built == [("dangling-borrow", line)]),
     ("a module without them is an error", without := reports([]), any(r[0] == "module" for r in without)),
     ("a module that is older than its source is an error", old := reports(["-D__auxid_validator__"], 20),
      any(r[0] == "module" for r in old)),

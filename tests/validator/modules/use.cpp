@@ -8,6 +8,12 @@ auto good(const int &x) -> const int &
   return shapes::first(x, y);
 }
 
+// The promise of a class in a module.
+auto size_of(const shapes::Open &open) -> int
+{
+  return *open.size;
+}
+
 auto bad(const int &x) -> const int &
 {
   const int y = 2;
