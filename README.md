@@ -226,6 +226,15 @@ A class is only in the second group if nothing inside it is a pointer or a refer
 - **`insert`, `emplace`, `try_emplace` and `insert_or_assign`** take exactly what the container holds, as in `m.insert({key, value})`. The iterator that they return cannot be used, but `.second` can.
 - **Refused:** `extract`, ranges of iterators, and hints.
 
+### Streams
+
+String streams, file streams, `std::ostream &` and `std::istream &` can be used with `<<`, `>>`, `std::getline` and the functions that open, close and read them one character at a time.
+
+- **`std::cout`, `std::cerr` and `std::clog`** can be written to from anywhere, also by several threads. The library only makes that safe for the output itself. So `good()`, `fail()` or `if (out)` on a plain `std::ostream` are refused, because it may be `std::cout`. On a `std::ofstream`, a `std::ostringstream` or a `std::istream` they are fine. `std::cin` has to come in as a `std::istream &`, from trusted code.
+- **Formatting** such as `std::hex`, `std::setw` and `width()` is refused for the same reason. Use `std::format`.
+- **A result such as `out << 1`** borrows the stream, so give a stream a name before you use `<<` on it.
+- **Refused:** `rdbuf`, `tie`, `exceptions`, `read` and `write` with a pointer, `view`, `tellg`, and `sync_with_stdio`.
+
 ### Iterators
 
 A range-based for needs none, so prefer it. Where you do need one, Strict accepts iterators of a `std::vector`, a `std::string`, a map or a set:

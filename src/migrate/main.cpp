@@ -160,6 +160,9 @@ namespace
       return "wrap what is used of " + owner;
     }
     case Std:
+      if (!text.starts_with("'")) // It says what is wrong instead of what is missing.
+        return text.contains("iterator") || text.contains("end()") ? "write loops whose iterators auvld can follow"
+                                                                   : "auvld cannot check: " + text.str();
       return "auvld does not know " + name;
     case Auvld:
       return "auvld cannot check: " + text.str();

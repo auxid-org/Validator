@@ -132,6 +132,27 @@ namespace av
              !cast<ClassTemplateSpecializationDecl>(r)->getTemplateArgs()[0].getAsType().isConstQualified();
     }
 
+    // The library's streams that own their text or file, and so can be made by Strict code.
+    auto owns_stream(const CXXRecordDecl *r) -> bool
+    {
+      static const std::set<std::string> names = {"basic_ostringstream", "basic_istringstream", "basic_stringstream",
+                                                  "basic_ofstream",      "basic_ifstream",      "basic_fstream"};
+      return names.count(std_name(r)) != 0;
+    }
+
+    auto is_stream(const CXXRecordDecl *r) -> bool
+    {
+      const std::string n = std_name(r);
+      return owns_stream(r) || n == "basic_ostream" || n == "basic_istream" || n == "basic_iostream";
+    }
+
+    // The library makes sure that several threads can write to these at once.
+    auto is_standard_output(const VarDecl *v) -> bool
+    {
+      static const std::set<std::string> names = {"cout", "cerr", "clog", "wcout", "wcerr", "wclog"};
+      return in_std(v) && names.count(v->getNameAsString()) != 0;
+    }
+
     // The standard library classes the model covers.
     auto is_modelled(const CXXRecordDecl *r) -> bool
     {
@@ -159,7 +180,7 @@ namespace av
                                                   "strong_ordering",
                                                   "weak_ordering",
                                                   "partial_ordering"};
-      return names.count(std_name(r)) != 0;
+      return names.count(std_name(r)) != 0 || is_stream(r);
     }
 
     // The library's maps and sets.
@@ -2350,6 +2371,8 @@ namespace av
           -> std::string;
       auto eval_library(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
                         const Expr *at) -> Result;
+      auto eval_stream(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                       const Expr *at, Result out) -> Result;
       auto eval_std(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args, const Expr *at)
           -> Result;
       auto eval_call(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args, const Expr *at)
@@ -2978,6 +3001,8 @@ namespace av
         if (v && v->hasGlobalStorage())
         {
           use_lambda_type(v->getType());
+          if (is_standard_output(v))
+            return {{{}, fit({}, v->getType(), v->getType())}, {}, true, {}, {}, -1, false};
           if (!v->getType().getNonReferenceType().isConstQualified() || v->getType()->isReferenceType())
             m_unit.error(e->getExprLoc(), "mutable-global",
                          "'" + v->getNameAsString() +
@@ -3751,6 +3776,11 @@ namespace av
       }
       else if (name == "basic_string" || name == "basic_string_view" || name == "filesystem::path")
         forbid_strings(args, loc);
+      else if (owns_stream(r))
+        forbid_strings(args.take_front(1), loc); // How to open it comes second, and is no length.
+      else if (is_stream(r))
+        m_unit.error(loc, "unknown-library",
+                     "nothing says who owns the buffer of this stream. Use a string stream or a file stream");
       else if (!is_modelled(r))
       {
         for (const Expr *a : args)
@@ -4348,6 +4378,121 @@ namespace av
       return m == c->second.end() ? std::nullopt : std::optional(m->second);
     }
 
+    // Streams copy what goes in and out, so they hold no borrows. What this does not list is refused: formatting such
+    // as std::hex and width() changes std::cout for every thread, and rdbuf() and tie() hand out pointers.
+    auto Checker::eval_stream(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
+                              const Expr *at, Result out) -> Result
+    {
+      const auto loc = at->getExprLoc();
+      const auto refuse = [&](const std::string &why) {
+        m_unit.error(loc, "unknown-library", "'" + f->getQualifiedNameAsString() + "' cannot be used here. " + why);
+        return out;
+      };
+      args = args.take_while([](const Expr *a) { return !isa<CXXDefaultArgExpr>(a); });
+      std::string name = f->getNameAsString();
+      if (isa<CXXConversionDecl>(f))
+        name = f->getReturnType()->isBooleanType() ? "operator bool" : "";
+      const auto *method = dyn_cast<CXXMethodDecl>(f);
+      const auto text = [](const Expr *a) {
+        const std::string n = std_name(record_of(a->getType()));
+        return n == "basic_string" || n == "basic_string_view";
+      };
+      const auto letters = [](const Expr *a) {
+        const QualType t = a->getType();
+        return (t->isPointerType() || t->isArrayType()) &&
+               (t->isPointerType() ? t->getPointeeType() : t->getAsArrayTypeUnsafe()->getElementType())
+                   ->isAnyCharacterType();
+      };
+      const auto number = [](const Expr *a) { return a->getType().getCanonicalType()->isArithmeticType(); };
+
+      if (!method)
+      {
+        if (args.empty() || !is_stream(record_of(args[0]->getType())) ||
+            !f->getParamDecl(0)->getType()->isLValueReferenceType())
+          return refuse("Give the stream a name first, and use << or >> on that");
+        const std::string given = args.size() > 1 ? std_name(record_of(args[1]->getType())) : "";
+        const bool writes = name == "operator<<" && args.size() == 2 &&
+                            (number(args[1]) || text(args[1]) || letters(args[1]) || given == "filesystem::path" ||
+                             given == "error_code");
+        const bool reads = name == "operator>>" && args.size() == 2 && (number(args[1]) || given == "basic_string");
+        const bool line = name == "getline" && args.size() >= 2 && given == "basic_string";
+        if (!writes && !reads && !line)
+          return refuse("auvld only knows <<, >> and getline with numbers and text");
+        if (writes && letters(args[1]))
+          forbid_strings(args.drop_front(), loc);
+      }
+      else
+      {
+        QualType type = object->IgnoreParenImpCasts()->getType();
+        if (type->isPointerType())
+          type = type->getPointeeType();
+        const CXXRecordDecl *r = record_of(type);
+        if (!is_stream(r))
+          r = record_of(object->getType()->isPointerType() ? object->getType()->getPointeeType() : object->getType());
+        // std::cout is one of these.
+        const bool anyone = !is_stream(r) || std_name(r) == "basic_ostream";
+        static const std::set<std::string> output = {"flush", "put"};
+        static const std::set<std::string> input = {"get", "peek", "ignore", "unget", "putback", "gcount"};
+        static const std::set<std::string> state = {"good",          "bad",       "eof",   "fail",
+                                                    "operator bool", "operator!", "clear", "setstate"};
+        static const std::set<std::string> own = {"str", "is_open", "close", "open"};
+        if (name == "operator<<" || name == "operator>>")
+        {
+          if (args.size() != 1)
+            return refuse("");
+          const auto *named = dyn_cast<DeclRefExpr>(args[0]->IgnoreParenImpCasts());
+          const auto *what = named ? dyn_cast<FunctionDecl>(named->getDecl()) : nullptr;
+          static const std::set<std::string> simple = {"endl", "flush", "ends", "ws"};
+          if (what && in_std(what) && simple.count(what->getNameAsString()))
+            args = {};
+          else if (!number(args[0]))
+            return refuse("auvld only knows << and >> with numbers and text, std::endl, std::flush, std::ends and "
+                          "std::ws. Use std::format for other formats");
+        }
+        else if (state.count(name))
+        {
+          if (anyone)
+            return refuse("The stream may be std::cout, and another thread could be writing to it");
+        }
+        else if (name == "seekg" || name == "seekp")
+        {
+          // A number becomes a position. Any position is fine, and a wrong one makes the stream fail.
+          if (anyone || !llvm::all_of(args, [](const Expr *a) {
+                return a->IgnoreUnlessSpelledInSource()->getType()->isIntegralOrEnumerationType();
+              }))
+            return refuse("auvld does not know this way to call it");
+          for (const Expr *a : args)
+            rvalue(a->IgnoreUnlessSpelledInSource());
+          args = {};
+        }
+        else if (own.count(name))
+        {
+          if (!owns_stream(r) || llvm::any_of(args, [&](const Expr *a) {
+                return !text(a) && !letters(a) && !a->getType()->isIntegralOrEnumerationType() &&
+                       std_name(record_of(a->getType())) != "filesystem::path";
+              }))
+            return refuse("auvld does not know this way to call it");
+          if (llvm::any_of(args, letters))
+            forbid_strings(args.take_front(1), loc);
+        }
+        else if ((!output.count(name) && !input.count(name)) ||
+                 !llvm::all_of(args, [](const Expr *a) { return a->getType()->isIntegralOrEnumerationType(); }))
+          return refuse("auvld does not know what it does");
+      }
+
+      Signature sig = signature_of(f, f);
+      if (!method)
+      {
+        // Always the stream itself.
+        sig.problem.clear();
+        sig.result.outer = sig.params[0].outer;
+      }
+      std::vector<QualType> types;
+      for (const ParmVarDecl *p : f->parameters())
+        types.push_back(p->getType());
+      return pass(sig, types, f->getReturnType(), method, object, arrow, args, at, std::move(out));
+    }
+
     auto Checker::eval_std(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
                            const Expr *at) -> Result
     {
@@ -4358,6 +4503,13 @@ namespace av
         out.value.slots[s];
 
       const auto unknown = [&] { return eval_library(f, object, arrow, args, at); };
+      if ((object && is_stream(record_of(object->IgnoreParenImpCasts()->getType()->isPointerType()
+                                             ? object->IgnoreParenImpCasts()->getType()->getPointeeType()
+                                             : object->IgnoreParenImpCasts()->getType()))) ||
+          (object && in_std(cast<CXXMethodDecl>(f)->getParent()) &&
+           StringRef(std_name(cast<CXXMethodDecl>(f)->getParent())).starts_with("basic_ios")) ||
+          llvm::any_of(args, [](const Expr *a) { return is_stream(record_of(a->getType())); }))
+        return eval_stream(f, object, arrow, args, at, std::move(out));
 
       if (const auto *m = dyn_cast<CXXMethodDecl>(f);
           m && m->isStatic() && std_name(m->getParent()) == "source_location")
@@ -4638,22 +4790,39 @@ namespace av
       if (object && (!self || !in_std(self)))
         self = record_of(object->getType());
 
-      static const std::set<std::string> rules = {"unreachable",   "assume_aligned",
-                                                  "clamp",         "bit_ceil",
-                                                  "gcd",           "lcm",
-                                                  "saturate_div",  "div_sat",
-                                                  "div",           "ldiv",
-                                                  "lldiv",         "imaxdiv",
-                                                  "abs",           "launder",
-                                                  "apply",         "invoke",
-                                                  "invoke_r",      "visit",
-                                                  "get_if",        "lock",
-                                                  "try_lock",      "call_once",
-                                                  "is_sorted",     "accumulate",
-                                                  "advance",       "construct_at",
-                                                  "set_terminate", "set_new_handler",
-                                                  "setlocale",     "global",
-                                                  "release",       "swap_ranges"};
+      static const std::set<std::string> rules = {"unreachable",
+                                                  "assume_aligned",
+                                                  "clamp",
+                                                  "bit_ceil",
+                                                  "gcd",
+                                                  "lcm",
+                                                  "saturate_div",
+                                                  "div_sat",
+                                                  "div",
+                                                  "ldiv",
+                                                  "lldiv",
+                                                  "imaxdiv",
+                                                  "abs",
+                                                  "launder",
+                                                  "apply",
+                                                  "invoke",
+                                                  "invoke_r",
+                                                  "visit",
+                                                  "get_if",
+                                                  "lock",
+                                                  "try_lock",
+                                                  "call_once",
+                                                  "is_sorted",
+                                                  "accumulate",
+                                                  "advance",
+                                                  "construct_at",
+                                                  "set_terminate",
+                                                  "set_new_handler",
+                                                  "setlocale",
+                                                  "global",
+                                                  "release",
+                                                  "swap_ranges",
+                                                  "sync_with_stdio"};
       // Only an array is known to check these in a hardened library.
       static const std::set<std::string> elements = {"operator[]", "front",     "back",      "pop_front",
                                                      "pop_back",   "operator*", "operator->"};
@@ -8151,7 +8320,7 @@ namespace av
 
   auto is_known_library(const CXXRecordDecl *r) -> bool
   {
-    return is_known(r);
+    return is_known(r) && !is_stream(r);
   }
 
   auto find_unmarked(Unit &unit) -> void
