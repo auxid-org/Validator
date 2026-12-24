@@ -109,4 +109,4 @@ template<class... T> struct Fn : T... { using T::operator()...; };
 auto k3() -> int { S s = "a"; auto l = [&s] { s.clear(); return 1; }; Fn<decltype(l)> f{l}; return f(); } // expect
 auto z1(int n) -> int { auto g = [n] { struct Lc { const int &r() const { const int q = 1; return q; } }; return Lc{}.r() + n; }; return g(); } // expect
 auto z2() -> char * { return nullptr; }
-auto z3() -> const char * { return z2(); } // expect
+auto z3() -> const char * { return z2(); }

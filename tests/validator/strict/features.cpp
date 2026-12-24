@@ -198,7 +198,8 @@ namespace raw_results
     return silent(4) != nullptr; // expect: missing-lifetime
   }
 
-  auto name() -> const char * // expect: missing-lifetime
+  // The body shows that it is never gone.
+  auto name() -> const char *
   {
     return "x";
   }

@@ -32,7 +32,7 @@ AU_PROFILE(strict);
 const std::string &«AU_IN(a) »pick(const std::string &«AU_IN(a) »a, const std::string &b);
 std::string_view «AU_IN(a) »longer(std::string_view «AU_IN(a) »a, std::string_view «AU_IN(a) »b);
 const std::string &«AU_IN(a) »twice(const std::string &a, const std::string &«AU_IN(a)»);
-inline auto title(int n) -> const char *«AU_IN(static)»
+inline auto title(int n) -> const char *
 {
   return n == 0 ? "none" : "some";
 }
@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory() as tmp:
         files = {n: change(t) for n, t in ALL.items()}
         project(d, {n: clean(t) for n, t in files.items()}, relative=relative)
         code, out = run(d, "fix")
-        expect(f"{name}: shown first", code == 0 and "Add --write" in out and "6 lifetimes follow" in out
+        expect(f"{name}: shown first", code == 0 and "Add --write" in out and "5 lifetimes follow" in out
                and "4 files can be Strict" in out and "2 compiled files have exactly the same machine code" in out
                and all((d / n).read_bytes().decode() == clean(t) for n, t in files.items()), out)
         code, out = run(d, "fix", "--write")

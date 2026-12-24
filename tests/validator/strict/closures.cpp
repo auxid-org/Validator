@@ -503,9 +503,9 @@ namespace objects
     return v[0];
   }
 
-  auto b7(std::string s) // expect: missing-lifetime
+  auto b7(std::string s)
   {
-    return [&s] { return s.size(); };
+    return [&s] { return s.size(); }; // expect: dangling-borrow
   }
 
   auto b8() -> std::size_t

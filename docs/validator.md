@@ -191,7 +191,9 @@ for (auto it = items.begin(); it != items.end();)
 - **Moving out of something borrowed**, such as a member of `*this`, is allowed if it gets a new value before the function returns. A function marked `&&` can keep what it takes.
 - **Moving an element out of a container**, as in `std::move(items.back())`, leaves a hole in it. The container may not be used until the hole is gone, and that has to happen before the function returns, unless the container is a local variable. `pop_back()` removes the hole of `back()`. `clear()`, `reset()` and a new value for the container remove every hole. `std::exchange(items[0], {})` leaves none.
 - **A `unique_ptr` with its own deleter** works if the deleter's `operator()` is Trusted, or says in a trusted block why it is right.
-- **A function that returns a raw pointer** and gets nothing to borrow from is held to `AU_IN(static)`. A trusted function has to write that itself.
+- **A function that returns a borrow** and gets nothing to borrow from is held to `AU_IN(static)`, as in `auto text_of(Code c) -> std::string_view`. A trusted function has to write that itself, and so does one that returns it from a trusted block.
+- **A class of a library in `believe`** that has a pointer, a reference or a view, and no destructor, must say that it borrows (`hidden-borrow`): `AU_LIFETIME(a)` on the class, or `AU_IN(static)` on the member. Otherwise nobody would notice when what it leads to is gone.
+- **A class that can be changed through a const reference**, such as Auxid's `Mutex`, may not hold views. Nothing shows what goes in there, so let it own its values: `Mutex<Vec<String>>`, not `Mutex<Vec<StringView>>`.
 
 - **`x->m` on a class with its own `operator->`** works if the pointer cannot be null: every `return` in the operator gives the address of something (`return &m_value;`), or is trusted. It then counts as a reference.
 

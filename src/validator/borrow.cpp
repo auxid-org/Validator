@@ -1185,6 +1185,26 @@ namespace av
       return holds_mutable(t) && !holds_lambda(t);
     }
 
+    // True for a view, or a class with nothing but views and numbers, through which nothing can be changed.
+    auto only_reads(QualType t) -> bool
+    {
+      t = t.getNonReferenceType().getCanonicalType();
+      if (t->isArithmeticType() || t->isEnumeralType())
+        return true;
+      if (t->isPointerType())
+        return t->getPointeeType().isConstQualified() && t->getPointeeType()->isArithmeticType();
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || !r->hasDefinition() || r->isLambda())
+        return false;
+      if (is_view(r))
+        return !is_mutable_span(t) &&
+               slots_of(cast<ClassTemplateSpecializationDecl>(r)->getTemplateArgs()[0].getAsType()).empty();
+      return !in_std(r) && !r->isUnion() && r->getNumBases() == 0 &&
+             llvm::all_of(r->getDefinition()->fields(), [](const FieldDecl *f) {
+               return !f->getType()->isReferenceType() && !f->isMutable() && only_reads(f->getType());
+             });
+    }
+
     // True when `t` is, or has among its template arguments, a pointer that allows writing. Strict code may hold
     // one but not follow it, so it must not hand one to code that would.
     auto holds_raw(QualType t) -> bool
@@ -1375,6 +1395,12 @@ namespace av
       }
     };
 
+    // Whether there is a return statement in this one, not counting those of lambdas.
+    auto returns_inside(const Stmt *s) -> bool
+    {
+      return s && (isa<ReturnStmt>(s) || (!isa<LambdaExpr>(s) && llvm::any_of(s->children(), returns_inside)));
+    }
+
     // Where a result without an annotation borrows from.
     // `outer`: it is about what the result refers to, not about what that holds.
     auto result_from(Signature &sig, QualType result, const std::set<std::string> &borrowed, unsigned params,
@@ -1397,15 +1423,30 @@ namespace av
         if (changeable == 1)
           return only->outer;
       }
-      // Strict code cannot use what a raw pointer leads to. The body is held to this like to an annotation.
-      if (borrowed.empty() && result->isPointerType() && holds_raw(result))
+      // It can only be valid for the whole program. The body is held to this like to an annotation.
+      if (borrowed.empty())
       {
         sig.implied_static = true;
         return "static";
       }
-      sig.problem = borrowed.empty() ? "the result is a borrow, but nothing is passed in to borrow from. "
-                                       "Write AU_IN(static) if it is valid for the whole program"
-                                     : "the result could borrow from more than one place. Say which with AU_IN";
+      // A view does not come from a number, as in `next_word(StringView line, usize &pos) -> StringView`.
+      if (!result->isReferenceType() && !result->isPointerType())
+      {
+        std::set<std::string> likely;
+        for (size_t i = 0; i < types.size() && i < sig.params.size(); ++i)
+        {
+          const QualType t = types[i].getNonReferenceType();
+          if (types[i]->isReferenceType() && (t->isArithmeticType() || t->isEnumeralType()))
+            continue;
+          if (!sig.params[i].outer.empty())
+            likely.insert(sig.params[i].outer);
+          for (const auto &[_, names] : sig.params[i].slots)
+            likely.insert(names.begin(), names.end());
+        }
+        if (likely.size() == 1)
+          return *likely.begin();
+      }
+      sig.problem = "the result could borrow from more than one place. Say which with AU_IN";
       return "?";
     }
 
@@ -1734,14 +1775,22 @@ namespace av
     // What a type has inside that matters for `never_self`.
     struct Insides
     {
-      bool leads = false;  // Something that can be made to lead elsewhere. A reference cannot.
+      // Something that can be made to lead elsewhere. A reference cannot, but what it refers to can.
+      bool leads = false;
       bool stores = false; // Something that this could lead to.
     };
 
     auto look_inside(QualType t, Insides &in) -> void
     {
       t = t.getCanonicalType();
-      if (t->isReferenceType() || t->isArithmeticType() || t->isEnumeralType() || t->isNullPtrType())
+      if (t->isReferenceType())
+      {
+        // What the lock of a guard protects is reached through a reference, and counts as a part of the guard.
+        if (!slots_of(t).empty())
+          in.leads = in.stores = true;
+        return;
+      }
+      if (t->isArithmeticType() || t->isEnumeralType() || t->isNullPtrType())
         return;
       const CXXRecordDecl *r = record_of(t);
       if (is_mutable_span(t) || (r && is_view(r)))
@@ -2167,10 +2216,26 @@ namespace av
         return slots;
       }
 
+      // Whether this is a borrow of `root` and nothing else, also through a reference to it.
+      auto only_of(int id, const Root *root, int steps = 8) -> bool
+      {
+        if (id < 0 || steps == 0 || m_loans[id].elements)
+          return false;
+        const Root *from = m_loans[id].place.root;
+        if (from == root)
+          return true;
+        const Ids &outer = m_state.values[from].outer;
+        return from->is_ref && !outer.empty() &&
+               llvm::all_of(outer, [&](int next) { return only_of(next, root, steps - 1); });
+      }
+
       auto store(const Root *root, const Slots &slots, QualType type) -> void
       {
+        // A guard of a map of numbers, say, cannot go on to hold a borrow of that map.
         for (const auto &[s, ids] : fit(slots, type, root->type))
-          add(m_state.values[root].slots[s], ids);
+          for (const int id : ids)
+            if (!only_of(id, root) || !never_self(root->type))
+              m_state.values[root].slots[s].insert(id);
         if (root->is_ref)
           store_through(m_state.values[root].outer, slots, type, root);
       }
@@ -2290,6 +2355,8 @@ namespace av
       // The same for a library function that makes any number of copies of `e`.
       auto forbid_copies(const Expr *e, const Slots &slots) -> void
       {
+        if (only_reads(e->getType()))
+          return;
         if (can_change(all_of(slots)) || holds_mutable(e->getType()))
           m_unit.error(
               e->getExprLoc(), "copied-lambda",
@@ -2988,6 +3055,33 @@ namespace av
 
     // ---- Types ------------------------------------------------------------------------------------
 
+    // The member that makes this class borrow without saying so: it leads to something, and the class has no destructor
+    // that could free it. Trusted code is not checked, so without this nobody would notice.
+    auto borrows_in_silence(const CXXRecordDecl *r) -> const FieldDecl *
+    {
+      if (!r || in_std(r) || r->isLambda() || !r->hasDefinition() || !r->hasTrivialDestructor() ||
+          !lifetimes_of(r).empty() || trusted_reason(r))
+        return nullptr;
+      for (const CXXBaseSpecifier &b : r->getDefinition()->bases())
+        if (const FieldDecl *f = borrows_in_silence(record_of(b.getType())))
+          return f;
+      for (const FieldDecl *f : r->getDefinition()->fields())
+      {
+        const QualType t = f->getType();
+        const Shape shape = shape_of(pattern_of(f)->getType(), t, [](const char *) { return std::string(); });
+        const bool says_static = shape.outer == "static" || llvm::any_of(shape.slots, [](const auto &slot) {
+                                   return slot.second.count("static") != 0;
+                                 });
+        if (says_static || is_function_pointer(t))
+          continue;
+        if (t->isReferenceType() || !slots_of(t).empty())
+          return f;
+        if (const FieldDecl *inner = borrows_in_silence(record_of(t)))
+          return inner;
+      }
+      return nullptr;
+    }
+
     auto Checker::check_type(QualType t, SourceLocation loc, bool top) -> bool
     {
       const auto bad = [&](const std::string &rule, const std::string &text) {
@@ -3050,6 +3144,26 @@ namespace av
                                             "' has more than one lifetime and its own way of "
                                             "copying them");
           }
+        }
+      // What goes in behind a const reference shows nowhere, so nobody would notice when it is gone.
+      if (p != Profile::System && !r->isLambda() && r->hasDefinition())
+        for (const FieldDecl *f : r->getDefinition()->fields())
+          if (f->isMutable() && !slots_of(f->getType()).empty())
+            return bad("unsupported",
+                       "'" + r->getNameAsString() +
+                           "' can be changed through a const reference, so Strict cannot follow borrows into it. Let "
+                           "it own what it holds, for example a String or a std::string instead of a view");
+      // In the project itself, what the class says is checked where it is defined.
+      if (p != Profile::System && slots_of(t).empty() && m_unit.origin_of(r->getLocation()) == Origin::Believed)
+        if (const FieldDecl *f = borrows_in_silence(r))
+        {
+          m_unit.error(loc, "hidden-borrow",
+                       "'" + r->getQualifiedNameAsString() + "' is believed, but it has the member '" +
+                           f->getNameAsString() +
+                           "', and nothing says that it borrows. So it would not be noticed if what that leads to is "
+                           "gone. The library must mark the class AU_LIFETIME, or the member AU_IN(static)",
+                       {m_unit.note(f->getLocation(), "it is declared here")});
+          return false;
         }
       if (p == Profile::System)
       {
@@ -7221,6 +7335,12 @@ namespace av
 
     auto Checker::visit_trusted(const Stmt *s, SourceLocation loc, const std::string &reason) -> void
     {
+      // What a return in here gives back is not checked, so nothing would hold it to what was assumed.
+      if (m_sig.implied_static && !holds_raw(m_f->getReturnType()) && returns_inside(s))
+        m_unit.error(loc, "missing-lifetime",
+                     "'" + m_f->getNameAsString() +
+                         "' returns a borrow from a trusted block, and does not say where it comes from. Write "
+                         "AU_IN(static) if it is valid for the whole program");
       if (jumps_out(s))
         m_unit.error(loc, "unsupported", "a trusted block may not use break, continue or goto to leave itself");
       if (reason.empty())
@@ -9731,9 +9851,9 @@ namespace av
       {
         if (f->isImplicit() || !f->doesThisDeclarationHaveABody() || f->isDependentContext() || !skipped(f))
           return true;
+        Source &file = unit->source(f->getLocation()); // Known from here on, also if it needs no marks.
         if (const Signature sig = signature_of(f->getCanonicalDecl(), f); !sig.problem.empty())
-          unit->source(f->getLocation())
-              .unmarked.insert(unit->spot(f->getLocation(), "'" + f->getNameAsString() + "': " + sig.problem));
+          file.unmarked.insert(unit->spot(f->getLocation(), "'" + f->getNameAsString() + "': " + sig.problem));
         return true;
       }
 

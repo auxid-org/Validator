@@ -93,7 +93,7 @@ auto k03(std::vector<int> &v) -> void { std::ranges::fill(v, v[0]); } // expect:
 auto k04(std::deque<int> &d) -> void { for (const int x : d) d.push_back(x); } // expect: invalidated-borrow
 auto k05(std::map<int, std::string> &m) -> void { for (auto &s : m | std::views::values) { m.clear(); s = "a"; } } // expect: invalidated-borrow
 auto k06(std::map<int, std::string> &m) -> const std::string * { const std::string *p = nullptr; for (const auto &s : m | std::views::values) p = &s; m.clear(); return p; } // expect: invalidated-borrow
-auto k07(std::vector<int> v) -> const int & { for (const int &x : v | std::views::reverse) return x; std::abort(); } // expect: missing-lifetime
+auto k07(std::vector<int> v) -> const int & { for (const int &x : v | std::views::reverse) return x; std::abort(); } // expect: dangling-borrow
 auto k08(const std::vector<int> &v) -> std::vector<const int *> { std::vector<int> t = v; std::vector<const int *> o; std::ranges::transform(t, std::back_inserter(o), [](const int &x) { return &x; }); return o; } // expect: unknown-library
 auto k10(std::vector<int> &v) -> int { auto it = v.insert(v.begin(), 1); v.clear(); return it != v.end() ? *it : 0; } // expect: invalidated-borrow
 auto k11(std::vector<int> &v) -> int { auto it = v.insert(v.end(), 1); return *it; } // expect: maybe-empty

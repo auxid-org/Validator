@@ -198,10 +198,10 @@ namespace wrong
     return r; // expect: invalidated-borrow
   }
 
-  auto d() -> const fs::path::string_type & // expect: missing-lifetime
+  auto d() -> const fs::path::string_type &
   {
     const fs::path p = "a";
-    return p.native();
+    return p.native(); // expect: dangling-borrow
   }
 
   auto e() -> char
@@ -394,10 +394,10 @@ namespace wrong
     return p.get(); // expect: unknown-library
   }
 
-  auto ae() -> std::string_view // expect: missing-lifetime
+  auto ae() -> std::string_view
   {
     std::pair<int, std::string> t(1, lng());
-    return std::get<1>(t);
+    return std::get<1>(t); // expect: dangling-borrow
   }
 
   auto af() -> int
@@ -752,10 +752,10 @@ namespace kept
     return 0;
   }
 
-  auto ae() -> std::string_view // expect: missing-lifetime
+  auto ae() -> std::string_view
   {
     std::array<std::string, 1> t{lng()};
-    return t[0];
+    return t[0]; // expect: dangling-borrow
   }
 
   auto af() -> int

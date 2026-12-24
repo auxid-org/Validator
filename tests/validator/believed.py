@@ -69,4 +69,35 @@ check("wrapping is defined too", [*HARDENED, "-fwrapv", *CHECKED, "-fno-sanitize
 check("more than the project is fine", ALL, {}, project=HARDENED)
 # Strict code cannot call it then, which is another report.
 check("one that is excluded is not believed", [], {}, ("--exclude=lib/pkg.cppm", "--exclude=lib/more.cpp", "--believe=lib/"), code=1)
+
+
+# A class of the library that borrows, but does not say so.
+with tempfile.TemporaryDirectory() as tmp:
+    here = pathlib.Path(tmp).resolve()
+    (here / "lib").mkdir()
+    (here / "lib/text.hpp").write_text("""#pragma once
+#include <auxid/validator.hpp>
+#include <string>
+struct Silent { const char *p = nullptr; };
+struct Inside { int n = 0; Silent silent; };
+struct AU_LIFETIME(a) Says { const char *AU_IN(a) p = nullptr; };
+struct Handle { void *AU_IN(static) p = nullptr; };
+struct AU_TRUSTED("owns it, and never frees it") Leaks { char *p = nullptr; };
+struct Owns { char *p = nullptr; Owns() = default; Owns(const Owns &) = delete; ~Owns() { delete p; } };
+""")
+    (here / "main.cpp").write_text("""#include "lib/text.hpp"
+AU_PROFILE(strict);
+auto a(const Silent &) -> void {}
+auto b(const Inside &) -> void {}
+auto c(const Says &) -> void {}
+auto d(const Handle &) -> void {}
+auto e(const Leaks &) -> void {}
+auto f(const Owns &) -> void {}
+""")
+    done = subprocess.run([TOOL, "check", "--compliance=off", "--json", "--believe=lib/", "main.cpp", "--", *BASE[1:], *ALL],
+                          cwd=here, capture_output=True, text=True)
+    lines = [(d["line"], d["rule"]) for d in json.loads(done.stdout)["diagnostics"] if d["severity"] == "error"] if done.stdout else done.stderr
+    ok = lines == [(3, "hidden-borrow"), (4, "hidden-borrow")]
+    bad += not ok
+    print(("ok: " if ok else "FAIL: ") + "a hidden borrow" + ("" if ok else f"\n{lines}\n{done.stdout}"))
 sys.exit(bad != 0)

@@ -213,6 +213,96 @@ FACTS = """HashMap<String, i32> map;
              check(args.is_ok() && !args->empty(), "arguments");"""
 
 
+# Views of a String, and what a lock lends.
+VIEWS = """
+namespace Real::views
+{
+  auto cleared() -> usize
+  {
+    String text("abc");
+    const StringView view = text;
+    text.clear();
+    return view.size(); // refused: invalidated-borrow
+  }
+
+  auto gone() -> StringView
+  {
+    const String text("abc");
+    return text; // refused: dangling-borrow
+  }
+
+  auto part_of_gone(Vec<StringView> &all) -> void
+  {
+    const String text(" abc ");
+    all.push_back(text.trim());
+  } // refused: dangling-borrow
+
+  auto split(Vec<StringView> &all) -> void
+  {
+    const String text("a b");
+    for (const StringView word : text.split_whitespace())
+      all.push_back(word);
+  } // refused: dangling-borrow
+
+  // Only the text is borrowed, not the view that it was split from.
+  auto words(StringView AU_IN(a) text) -> Vec<StringView AU_IN(a)>
+  {
+    const StringView trimmed = text.trim();
+    Vec<StringView> all;
+    for (const StringView word : trimmed.split(","))
+      all.push_back(word.substr(1));
+    return all;
+  }
+
+  struct State
+  {
+    HashMap<String, u64> counts;
+    Vec<String> failures;
+  };
+
+  auto count(const Mutex<State> &shared, StringView word) -> void
+  {
+    auto guard = shared.lock();
+    if (auto count = guard->counts.get_mut(word))
+      count->get() += 1;
+    else
+      guard->counts.insert_or_assign(String(word), 1);
+  }
+
+  auto count_twice(Mutex<HashMap<String, u64>> &shared, StringView word) -> void
+  {
+    auto guard = shared.lock();
+    HashMap<String, u64> &map = *guard;
+    if (auto count = map.get_mut(word))
+      count->get() += 1;
+    map.insert_or_assign(String(word), 1);
+  }
+
+  auto still_borrowed(Mutex<HashMap<String, u64>> &shared, StringView word) -> void
+  {
+    auto guard = shared.lock();
+    if (auto count = guard->get_mut(word))
+    {
+      guard->clear();
+      count->get() += 1; // refused: invalidated-borrow
+    }
+  }
+
+  auto into_the_lock(const Mutex<Vec<StringView>> &shared) -> usize // refused: unsupported
+  {
+    return shared.lock()->size();
+  }
+
+  auto threads(const Arc<Mutex<State>> &state) -> void
+  {
+    const auto thread = JThread::create([state]() -> void { count(*state, "a"); });
+    if (thread.is_err())
+      state->lock()->failures.push_back(String("no thread"));
+  }
+}
+"""
+
+
 def real_project(d, kind):
     """One that is built with the real Auxid. It has to pass without a change."""
     run(d, "new", kind, "Real", "--no-git")
@@ -282,6 +372,15 @@ auto main()""").replace("  return io::print", """  if (const auto args = env::ar
         source.write_text("module;\n#include <auxid/macros.hpp>\n#include <algorithm>\n#include <memory>\n" + before[before.index("module Real;"):] + "\n" + page)
         code, out = run(p, "validate", "--agent")
         expect(f"{kind}: the library on one page", code == 0 and "0 errors, 0 warnings" in out, out)
+        source.write_text(before)
+        # Auxid's own classes are believed, so what they say about their borrows has to be right.
+        source.write_text("module;\n#include <auxid/macros.hpp>\n" + before[before.index("module Real;"):] + VIEWS)
+        code, out = run(p, "validate")
+        first = source.read_text().index(VIEWS)
+        lines = source.read_text().splitlines()
+        wanted = {(n, r) for n, line in enumerate(lines, 1) for r in re.findall(r"// refused: ([a-z-]+)", line)}
+        found = {(int(n), r) for n, r in re.findall(r"Real\.cpp:(\d+):\d+: error: .* \[([a-z-]+)\]", out)}
+        expect(f"{kind}: views of Auxid", first > 0 and wanted == found, f"missed {wanted - found}, unexpected {found - wanted}\n{out}")
         source.write_text(before)
         # And so has what it says about the library in words.
         listed = (p / "tests/CMakeLists.txt").read_text()

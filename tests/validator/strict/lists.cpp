@@ -24,9 +24,9 @@ struct Store { std::vector<int> items; int count = 0;
   auto run4() -> int { auto &v = items; count = 3; v.push_back(count); return v[0]; } };
 auto n01() -> int { const int *p = nullptr; for (const int &x : {1, 2, 3}) p = &x; return p == nullptr ? 0 : 1; } // expect: dangling-borrow
 auto n02() -> std::size_t { std::string_view s; for (const std::string &x : {std::string("a"), std::string("b")}) s = x; return s.size(); } // expect: dangling-borrow
-auto n03(std::initializer_list<int> l) -> const int * { const int *p = nullptr; for (const int &x : l) p = &x; return p; } // expect: missing-lifetime
-auto n04(std::initializer_list<int> l) -> const int & { for (const int &x : l) return x; std::abort(); } // expect: missing-lifetime
-auto n05() -> std::string_view { for (const std::string_view s : {std::string_view("a")}) return s; return ""; } // expect: missing-lifetime
+auto n03(std::initializer_list<int> l) -> const int * { const int *p = nullptr; for (const int &x : l) p = &x; return p; } // expect: dangling-borrow
+auto n04(std::initializer_list<int> l) -> const int & { for (const int &x : l) return x; std::abort(); } // expect: dangling-borrow
+auto n05() -> std::string_view { for (const std::string_view s : {std::string_view("a")}) return s; return ""; }
 auto n06() -> std::size_t { std::string a = "x"; std::size_t n = 0; for (const std::string_view s : {std::string_view(a)}) { a += "y"; n += s.size(); } return n; } // expect: invalidated-borrow
 auto n07() -> std::size_t { std::size_t n = 0; std::string_view k; for (const std::string_view s : {std::string_view("a")}) k = s; { std::string t = "a"; for (const std::string_view s : {std::string_view(t)}) k = s; } n += k.size(); return n; } // expect: dangling-borrow
 auto n08(const std::string &q) -> std::size_t { std::size_t n = 0; for (const std::string_view s : {std::string_view(q + "a"), std::string_view(q)}) n += s.size(); return n; } // expect: dangling-borrow
