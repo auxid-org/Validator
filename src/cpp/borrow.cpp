@@ -1085,11 +1085,27 @@ namespace av
     };
 
     // Where a result without an annotation borrows from.
-    auto result_from(Signature &sig, QualType result, const std::set<std::string> &borrowed, unsigned params)
-        -> std::string
+    // `outer`: it is about what the result refers to, not about what that holds.
+    auto result_from(Signature &sig, QualType result, const std::set<std::string> &borrowed, unsigned params,
+                     const std::vector<QualType> &types, bool outer) -> std::string
     {
       if (params == 1 && borrowed.size() == 1)
         return *borrowed.begin();
+      // What can be changed only comes from what can be changed, as in `ostream &operator<<(ostream &, const T &)`.
+      if (outer && result->isLValueReferenceType() && mutable_target(result) &&
+          llvm::all_of(sig.params, [](const Shape &p) { return p.slots.empty(); }))
+      {
+        const Shape *only = nullptr;
+        unsigned changeable = 0;
+        for (size_t i = 0; i < types.size(); ++i)
+          if (types[i]->isReferenceType() && mutable_target(types[i]))
+          {
+            only = &sig.params[i];
+            ++changeable;
+          }
+        if (changeable == 1)
+          return only->outer;
+      }
       // Strict code cannot use what a raw pointer leads to. The body is held to this like to an annotation.
       if (borrowed.empty() && result->isPointerType() && holds_raw(result))
       {
@@ -1121,7 +1137,11 @@ namespace av
         borrowed_params += !p.outer.empty() || !p.slots.empty();
       }
       const QualType r = f->getReturnType().getCanonicalType();
-      sig.result = shape_of(r, r, [&](const char *) { return result_from(sig, r, borrowed, borrowed_params); });
+      std::vector<QualType> types;
+      for (const QualType t : f->getParamTypes())
+        types.push_back(t.getCanonicalType());
+      sig.result = shape_of(
+          r, r, [&](const char *part) { return result_from(sig, r, borrowed, borrowed_params, types, *part == 'o'); });
       return sig;
     }
 
@@ -1161,10 +1181,13 @@ namespace av
           sig.self.slots[s] = {s};
       }
 
-      sig.result = shape_of(written->getReturnType(), actual->getReturnType(), [&](const char *) -> std::string {
+      std::vector<QualType> types;
+      for (const ParmVarDecl *p : actual->parameters())
+        types.push_back(p->getType());
+      sig.result = shape_of(written->getReturnType(), actual->getReturnType(), [&](const char *part) -> std::string {
         if (has_self)
           return "self";
-        return result_from(sig, actual->getReturnType(), borrowed, borrowed_params);
+        return result_from(sig, actual->getReturnType(), borrowed, borrowed_params, types, *part == 'o');
       });
 
       // A result can only borrow from something that came in. Otherwise a misspelled name would mean "nothing".
@@ -1936,6 +1959,7 @@ namespace av
                        "this changes something reached through a const object or a shared borrow");
         if (!r.upgrade)
           return;
+        alive(r.value.outer, loc); // The arguments of a call may have ended it since it was looked up.
         const bool full = m_state.full.count(*r.upgrade) != 0;
         const Ids spared = std::exchange(m_spared, positions_in(*r.upgrade)); // Only an element changes.
         access(*r.upgrade, true, EndedBy::MutableBorrow, loc, false, r.upgrade_loan);
@@ -2458,8 +2482,17 @@ namespace av
         return load(eval(e), e->getExprLoc());
       }
 
-      // Evaluates operands whose order C++ leaves open.
-      template<typename F> auto unordered(size_t n, const Stmt *at, F &&each) -> void
+      // In `a.f(b)`, `a->f(b)`, `a(b)`, `a[b]`, `a << b` and `a >> b`, C++ evaluates `a` before `b`.
+      static auto first_is_first(const Expr *call) -> bool
+      {
+        const auto *o = dyn_cast<CXXOperatorCallExpr>(call);
+        return isa<CXXMemberCallExpr>(call) ||
+               (o && (o->getOperator() == OO_Call || o->getOperator() == OO_Subscript ||
+                      o->getOperator() == OO_LessLess || o->getOperator() == OO_GreaterGreater));
+      }
+
+      // Evaluates operands whose order C++ leaves open. `after_first`: only that of the others.
+      template<typename F> auto unordered(size_t n, const Stmt *at, F &&each, bool after_first = false) -> void
       {
         std::vector<size_t> starts;
         for (size_t i = 0; i < n; ++i)
@@ -2468,7 +2501,7 @@ namespace av
           each(i);
         }
         starts.push_back(m_log.size());
-        for (size_t i = 0; i < n; ++i)
+        for (size_t i = after_first ? 1 : 0; i < n; ++i)
           for (size_t a = starts[i]; a < starts[i + 1]; ++a)
             for (size_t b = starts[i + 1]; b < m_log.size(); ++b)
               if ((m_log[a].write || m_log[b].write) && overlaps(m_log[a].place, m_log[b].place))
@@ -4438,15 +4471,18 @@ namespace av
       Result self;
       std::vector<const Expr *> all = {object};
       all.insert(all.end(), args.begin(), args.end());
-      unordered(all.size(), at, [&](size_t i) {
-        Result v = i == 0 ? eval_object(object, arrow) : eval(all[i]);
-        if (!v.glvalue)
-          v.value = load(v, all[i]->getExprLoc());
-        if (i == 0)
-          self = std::move(v);
-        else
-          values.push_back(std::move(v));
-      });
+      unordered(
+          all.size(), at,
+          [&](size_t i) {
+            Result v = i == 0 ? eval_object(object, arrow) : eval(all[i]);
+            if (!v.glvalue)
+              v.value = load(v, all[i]->getExprLoc());
+            if (i == 0)
+              self = std::move(v);
+            else
+              values.push_back(std::move(v));
+          },
+          first_is_first(at));
 
       if (cls == "vector" && args.size() > 1 && (name == "resize" || name == "assign"))
         forbid_copies(args[1], values[1].value.slots);
@@ -4784,14 +4820,17 @@ namespace av
           return out;
       std::vector<Result> values;
       if (!all.empty())
-        unordered(all.size(), at, [&](size_t i) {
-          Result v;
-          if (!isa<CXXDefaultArgExpr>(all[i]))
-            v = object && i == 0 ? eval_object(object, arrow) : eval(all[i]);
-          if (!v.glvalue)
-            v.value = load(v, all[i]->getExprLoc());
-          values.push_back(std::move(v));
-        });
+        unordered(
+            all.size(), at,
+            [&](size_t i) {
+              Result v;
+              if (!isa<CXXDefaultArgExpr>(all[i]))
+                v = object && i == 0 ? eval_object(object, arrow) : eval(all[i]);
+              if (!v.glvalue)
+                v.value = load(v, all[i]->getExprLoc());
+              values.push_back(std::move(v));
+            },
+            first_is_first(at));
 
       const size_t shift = object ? 1 : 0;
       const auto *method = dyn_cast<CXXMethodDecl>(f);
@@ -5055,12 +5094,15 @@ namespace av
       all.insert(all.end(), args.begin(), args.end());
       std::vector<Result> values;
       if (!all.empty())
-        unordered(all.size(), at, [&](size_t i) {
-          Result v = has_self && i == 0 ? eval_object(object, arrow) : eval(all[i]);
-          if (!v.glvalue)
-            v.value = load(v, all[i]->getExprLoc());
-          values.push_back(std::move(v));
-        });
+        unordered(
+            all.size(), at,
+            [&](size_t i) {
+              Result v = has_self && i == 0 ? eval_object(object, arrow) : eval(all[i]);
+              if (!v.glvalue)
+                v.value = load(v, all[i]->getExprLoc());
+              values.push_back(std::move(v));
+            },
+            first_is_first(at));
 
       // The arguments are ready. Now make the borrows, all at once, and see that they can coexist.
       const int outer_call = m_call;
@@ -5578,12 +5620,15 @@ namespace av
       std::vector<const Expr *> all = {object};
       all.insert(all.end(), args.begin(), args.end());
       std::vector<Result> values;
-      unordered(all.size(), at, [&](size_t i) {
-        Result v = i == 0 ? eval_object(object, arrow) : eval(all[i]);
-        if (!v.glvalue)
-          v.value = load(v, all[i]->getExprLoc());
-        values.push_back(std::move(v));
-      });
+      unordered(
+          all.size(), at,
+          [&](size_t i) {
+            Result v = i == 0 ? eval_object(object, arrow) : eval(all[i]);
+            if (!v.glvalue)
+              v.value = load(v, all[i]->getExprLoc());
+            values.push_back(std::move(v));
+          },
+          first_is_first(at));
 
       const int outer_call = m_call;
       m_call = m_calls++;

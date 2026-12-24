@@ -6,7 +6,7 @@ Checks C++20 against the [Rigid C++](https://github.com/I-A-S/Rigid-Cpp) contrac
 
 ## Try it
 
-You need CMake 3.28 or newer, Ninja, Python 3, and the compiler that [Auxid](https://github.com/auxid-org/Auxid) needs for your platform. On macOS that is `brew install llvm`. Proofs also need [Lean](https://lean-lang.org), through `elan`.
+You need CMake 3.28 or newer, Ninja, Python 3, and the compiler that [Auxid](https://github.com/auxid-org/libauxid) needs for your platform. On macOS that is `brew install llvm`. Proofs also need [Lean](https://lean-lang.org), through `elan`.
 
 ```bash
 git submodule update --init
@@ -155,6 +155,7 @@ A proof file can run code while Lean compiles it, so treat one from someone you 
 - **Lambdas** need no annotations. The body decides how each capture is borrowed. One that changes what it captured can be moved or passed by reference, but not copied, because two copies would be two ways to change the same thing.
 - **Initial values.** Every member needs a value before the body of a constructor starts, and may only use members that already have one.
 - **A member that is a mutable reference**, such as `std::string &AU_IN(a) out`, makes what it refers to a part of the object. It can be changed through the object, but not through a const one, and nobody else can use it until the object is done. Such an object can be moved, but not copied. What `out` refers to must not hold borrows itself.
+- **Without `AU_IN`**, a function of a class returns a borrow of the object. Any other function returns one of its only parameter that can be borrowed from. If there are several, but only one is a reference to something that can be changed, then a result that can be changed refers to that one, as in `Out &operator<<(Out &out, const T &value)`. That needs parameters that hold no borrows themselves. In all other cases, auvld asks for `AU_IN`. The body is checked against these rules like against an annotation, but in trusted code that is up to you.
 - **A base class that holds borrows** keeps its lifetimes under their names: a class with a base that has `AU_LIFETIME(a)` needs `AU_LIFETIME(a)` too, and both are the same. For a template, write it at the argument, as in `struct Name : Holder<std::string_view AU_IN(a)>`.
 - **Virtual functions.** An override must have the same lifetimes as the function it replaces, and must be Strict or Trusted if that one is. A class cannot be used through a base class with virtual functions if it has a lifetime that the base does not have, because that one would be forgotten.
 - **Raw pointers** can be held, compared and passed on, and are tracked like references. Following one is an error, and so is giving a non-const one to Trusted code outside a trusted block.
@@ -575,7 +576,7 @@ auxid-migrate check -p=build
 - **Use the same platform and the same auvld** for `baseline` and `check`. Another standard library or a newer auvld finds other things.
 - **Every file is read by itself**, so files are not compared with each other. `auvld check` with all files does that.
 
-On [Auxid](https://github.com/auxid-org/Auxid), all 1579 functions of the library pass, without the vendored code. That leaves out functions that are trusted as a whole, and 35 reports about classes and other declarations, such as unions and raw pointers in fields, which are not in that number. It also counts what `AU_UNSAFE` marks as trusted, so it shows how much of the language is covered, not how much of Auxid is proven safe. The number is for a build with the library's own checks turned on.
+On [Auxid](https://github.com/auxid-org/libauxid), all 1579 functions of the library pass, without the vendored code. That leaves out functions that are trusted as a whole, and 35 reports about classes and other declarations, such as unions and raw pointers in fields, which are not in that number. It also counts what `AU_UNSAFE` marks as trusted, so it shows how much of the language is covered, not how much of Auxid is proven safe. The number is for a build with the library's own checks turned on.
 
 ### What it can write for you
 

@@ -65,7 +65,7 @@ namespace rules
 
   auto c_cast(const int &x) -> void
   {
-    ((int &)x) = 1; // expect: banned
+    ((int &) x) = 1; // expect: banned
   }
 
   auto trusted_jump() -> void
@@ -159,13 +159,13 @@ namespace rules
 
   auto shared_to_mutable(const std::vector<int> &v) -> int &; // Never defined, so never checked.
 
-  auto from_shared(const int &x, int &y) -> int &; // Ambiguous, and an error where it is called.
+  auto from_either(int &x, int &y) -> int &; // Ambiguous, and an error where it is called.
 
   auto call_ambiguous() -> void
   {
-    const int a = 1;
+    int a = 1;
     int b = 2;
-    from_shared(a, b); // expect: missing-lifetime
+    from_either(a, b); // expect: missing-lifetime
   }
 
   auto spec_late(int x) -> int
