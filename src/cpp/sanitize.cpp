@@ -646,7 +646,7 @@ __attribute__((no_sanitize("address", "undefined", "thread"))) int au_validator_
 
 static unsigned g_threads = 0;
 static __thread unsigned t_random = 0; // 0 before the first call of a thread.
-static __thread unsigned t_pauses = 0;
+static __thread unsigned char t_pauses[256]; // At each place, by the hash of it.
 static __thread unsigned t_left = 0;   // Microseconds that this thread may still pause.
 
 static void pause_for(unsigned microseconds)
@@ -684,10 +684,13 @@ static void maybe_pause(void *place)
   t_random ^= t_random << 13;
   t_random ^= t_random >> 17;
   t_random ^= t_random << 5;
-  // Less and less often, so that a loop does not use up all of the time.
-  if ((t_random >> 4) % (1 + t_pauses / 4) != 0)
+  // Less and less often at the same place, so that a loop does not use up all of the time. Counting all places together
+  // would leave nothing for the program's own code, because the library's code that starts a thread comes first.
+  unsigned char &pauses = t_pauses[hash % 256];
+  if ((t_random >> 4) % (1 + pauses / 4) != 0)
     return;
-  ++t_pauses;
+  if (pauses < 255)
+    ++pauses;
   pause_for((t_random >> 16) % (order % 3 == 0 ? 100 : 2000));
 }
 
@@ -878,6 +881,13 @@ extern "C"
 
     SanitizeResult out{true, ""};
     const std::string base = o.keep_dir.empty() ? scratch : fs::absolute(o.keep_dir).string();
+    std::error_code failed;
+    fs::create_directories(base, failed);
+    if (failed)
+    {
+      errs() << "cannot make " << base << ": " << failed.message() << "\n";
+      return {false, ""};
+    }
     std::string overlay = check_promises(results, base + "/checked");
     std::string unchecked;
     std::string object; // What decides which call fails, and where threads pause.

@@ -407,6 +407,7 @@ CASES = [
     (*P, "extra argument", CLEAN + "#ifndef EXTRA\n#error EXTRA is off\n#endif\n".replace("error", "warning") + "\nAU_TRUSTED(\"x\") auto main() -> int\n{\n#ifdef EXTRA\n  return 0;\n#else\n  return 1;\n#endif\n}\n",
      TEST, [*ON, "--sanitize-cmake=-DEXTRA=ON"], 0, "1 tests ran, 0 problems"),
     (*P, "kept directory", FREED + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 1, "heap-use-after-free", "a.cpp:13", True, "with spaces"),
+    (*P, "directory that is not there yet", FAILS + MAIN % "f(1)", TEST, [*ON, "--failures=1", "--sanitize-dir=KEEP"], 0, "1 of 5 runs", None, True),
     (*P, "does not build", CLEAN + "#ifndef __auxid_validator__\n#error no\n#endif\n" + MAIN % "f()", TEST, ON, 2, "could not be built with sanitizers"),
     (json_case,),
 ]
