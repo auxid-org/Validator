@@ -43,7 +43,7 @@ auto b17(Vec &v) -> void { for (int &x : Sp(v)) { v.clear(); x = 1; } } // expec
 auto b18(Vec &v) -> void { Sp s(v); auto f = [s] { s[0] = 1; }; v.clear(); f(); } // expect
 auto b19(Vec &v) -> void { Sp s(v); auto f = [&s] { s[0] = 1; }; v.clear(); f(); } // expect
 struct F1 { Sp s; }; // expect
-struct AU_LIFETIME(a) F2 { Sp AU_IN(a) s; }; // expect
+struct AU_LIFETIME(a) F2 { Sp AU_IN(a) s; };
 auto b20(std::optional<Sp> o) -> void { static_cast<void>(o); } // expect
 auto b21(const Sp &o) -> void { o[0] = 1; } // expect
 auto b22(const Vec &v) -> Sp { const auto *p = &v; static_cast<void>(p); return const_cast<Vec &>(v); } // expect
@@ -61,7 +61,7 @@ auto b32(Vec &v) -> int { int &r = Sp(v).subspan(1).front(); v.clear(); return r
 auto b33(Vec &v, bool q) -> int { Sp s(v); Sp t(v); Sp u = q ? s : t; return u[0]; } // expect
 auto b34(Vec &v) -> int * { Sp s(v); return s.data(); } // expect
 auto b35(std::vector<std::unique_ptr<int>> &v) -> int { std::span<std::unique_ptr<int>> s(v); if (!s[0]) return 0; const auto &p = s[0]; if (!p) return 0; const int &r = *p; s[0].reset(); return r; } // expect
-auto b36(Vec &v) -> void { Sp s(v); const auto f = [](Sp x) { x[0] = 1; }; f(s); } // expect
+auto b36(Vec &v) -> void { Sp s(v); const auto f = [](Sp x) { x[0] = 1; }; f(s); }
 template<class T> auto dup(T x) -> int { T y = x; return y[0] + x[0]; }
 auto b37(Vec &v) -> int { return dup(Sp(v)); }
 template<class T> auto dup2(T x) -> int { T y = x; const int &r = y[0]; x[0] = 2; return r; } // expect
