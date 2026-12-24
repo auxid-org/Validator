@@ -105,13 +105,14 @@ namespace @NAME@
         counts.insert_or_assign(String(word), 1);
   }
 
-  // Vec is std::vector, and works with the algorithms of std (#include <algorithm>).
+  // Vec is std::vector. With std's algorithms, give the whole container: std::ranges::count(task.needs, 3).
   auto most_frequent(const HashMap<String, u64> &counts) -> Vec<Word>
   {
     Vec<Word> words;
     for (const auto &[text, count] : counts)
       words.push_back(Word{text, count});
-    std::sort(words.begin(), words.end(), [](const Word &a, const Word &b) -> bool {
+    // sort(v), sort_by(v, comparison) and sort_unique(v) take any container, also a member such as task.needs.
+    sort_by(words, [](const Word &a, const Word &b) -> bool {
       return a.count != b.count ? a.count > b.count : a.text < b.text;
     });
     return words;

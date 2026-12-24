@@ -7944,7 +7944,8 @@ namespace av
         return r;
       if (m_state.reachable)
         refuse_iterator(e, "only iterators of a container that has a name can be checked. Give it one first, as in "
-                           "auto &items = ...");
+                           "auto &items = ..., or use a function that takes the whole container, such as "
+                           "std::ranges::any_of, or sort_unique of Auxid");
       return std::nullopt;
     }
 
@@ -8429,7 +8430,7 @@ namespace av
                         "that compares the same part of both elements with < or >, as in a.id < b.id, and the part is "
                         "a whole number, an enum, a string or of an AU_SORTABLE class. After `if (a.id != b.id) return "
                         "a.id < b.id;`, the next "
-                        "part may follow");
+                        "part may follow. Auxid's sort_by(items, comparison) takes any comparison");
         if (compares && sorts && !moves)
           return refuse("it would move elements by functions of their own");
       }
@@ -8473,13 +8474,30 @@ namespace av
       return make_position(*place, through, Position::Some, c->getType(), loc);
     }
 
+    // Whether this is an element or a member of one, or what a guard gives, as in `tasks[i].needs`. Such a container
+    // has no name that iterators could belong to.
+    auto is_part(const Expr *e) -> bool
+    {
+      for (int steps = 0; steps < 16; ++steps)
+      {
+        e = e->IgnoreParenImpCasts();
+        if (const auto *m = dyn_cast<MemberExpr>(e))
+          e = m->getBase();
+        else
+          return isa<CXXOperatorCallExpr, ArraySubscriptExpr>(e);
+      }
+      return false;
+    }
+
     // An algorithm of std::ranges that only looks at the numbers or characters of a view, or of a class with a begin()
-    // and end() that a range-based for could use, and gives a number or yes or no. So no iterator of it gets out.
+    // and end() that a range-based for could use, or at a vector that is a part of something, and gives a number or yes
+    // or no. So no iterator of it gets out.
     // False if this is something else.
     auto Checker::eval_over_view(const CallExpr *c) -> bool
     {
-      static const std::map<std::string, bool> names = {{"all_of", true},   {"any_of", true}, {"none_of", true},
-                                                        {"count_if", true}, {"count", false}, {"contains", false}};
+      static const std::map<std::string, bool> names = {{"all_of", true},        {"any_of", true}, {"none_of", true},
+                                                        {"count_if", true},      {"count", false}, {"contains", false},
+                                                        {"binary_search", false}};
       const auto *o = dyn_cast<CXXOperatorCallExpr>(c);
       if (!o || o->getOperator() != OO_Call)
         return false;
@@ -8490,7 +8508,8 @@ namespace av
       const auto loc = c->getExprLoc();
       const CXXRecordDecl *r = record_of(args[0]->getType());
       QualType element;
-      if (is_view(r))
+      const bool part = std_name(r) == "vector" && is_part(args[0]);
+      if (is_view(r) || part)
         element = type_in(r, "value_type");
       else if (r && r->hasDefinition() && m_unit.profile_of(r) != Profile::System)
       {
@@ -8508,7 +8527,9 @@ namespace av
         if (found < 2)
           return false;
       }
-      if (element.isNull() || !element->isArithmeticType() || !check_type(args[0]->getType(), loc))
+      const bool text = part && !element.isNull() && is_text(element);
+      if (element.isNull() || (!element->isArithmeticType() && !text && !(part && name->second)) ||
+          !check_type(args[0]->getType(), loc))
         return false;
       element = element.getUnqualifiedType();
       if (name->second)
@@ -8519,8 +8540,11 @@ namespace av
         if (lambda->isGenericLambda() || mutable_target(lambda->getLambdaCallOperator()->getParamDecl(0)->getType()))
           return false;
       }
-      else if (!args[1]->getType().getNonReferenceType()->isArithmeticType())
+      else if (const QualType t = args[1]->getType().getNonReferenceType();
+               text ? !is_text(t) && !t->isArrayType() : !t->isArithmeticType())
         return false;
+      if (text && !name->second)
+        forbid_strings({args[1]}, loc);
       std::vector<Value> held;
       unordered(2, c, [&](size_t i) { held.push_back(eval_given(args[i])); });
       if (!m_state.reachable)
@@ -8669,6 +8693,8 @@ namespace av
       const auto loc = e->getExprLoc();
       Result out;
       const auto *o = dyn_cast<CXXOperatorCallExpr>(c);
+      if (const auto a = algorithm_in(c); a && a->whole && is_part(a->whole) && eval_over_view(c))
+        return out;
       if (algorithm_in(c))
         return eval_algorithm(c, m_alone == e) ? std::optional(out) : std::nullopt;
       if (eval_over_view(c))
@@ -9625,6 +9651,7 @@ namespace av
     unit.function.clear();
     check_depth(unit, finder.functions);
     check_digits(unit, finder.functions);
+    check_ranges(unit, finder.functions);
     unit.report_arithmetic();
     if (unit.unhardened.isValid())
       unit.error(unit.unhardened, "unhardened",

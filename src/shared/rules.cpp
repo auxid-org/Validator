@@ -91,6 +91,10 @@ namespace av
          "AU_NEEDS_TRUSTED(\"what the caller promises\") before the function."},
         {"missing-return", "Every path must return a value, and a [[noreturn]] function must never return.",
          "Add the missing return, or remove [[noreturn]]."},
+        {"mixed-range", "A list that nested calls share does not have what one call adds in one piece.",
+         "Collect what belongs together in a list of its own, and add it to the shared one after the loop. Or keep a "
+         "list "
+         "in each object."},
         {"module", "The validator reads compiled modules. They must be up to date, and keep their lifetimes.",
          "Give the validator the build directory with -p. If compile_commands.json has the module's source, the "
          "validator compiles it "

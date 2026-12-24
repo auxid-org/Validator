@@ -500,6 +500,8 @@ private:
   auto check_depth(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
   // Warns about a parse_int() whose result is only checked for being below 0, because "-0" gets through.
   auto check_digits(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
+  // Warns about a block of a shared list that nested calls put something into.
+  auto check_ranges(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
   auto emit_unit(Unit &unit) -> void;
   auto check_compliance(Unit &unit) -> void;
   // Calls the functions that have AU_REQUIRES or AU_ENSURES with generated inputs, without running them.
