@@ -214,7 +214,7 @@ namespace
 
   auto line_at(StringRef text, size_t offset) -> StringRef
   {
-    const size_t before = offset == 0 ? StringRef::npos : text.rfind('\n', offset - 1);
+    const size_t before = text.rfind('\n', offset); // Looks in front of it, unlike std::string.
     const size_t from = before == StringRef::npos ? 0 : before + 1;
     return text.slice(from, text.find('\n', offset)).trim();
   }
@@ -532,7 +532,7 @@ public:
         const std::string &full = m_names.symbols.at(id).name;
         new_names.insert(full.substr(0, full.size() - old.size()) + fresh);
       }
-      const std::vector<std::string> left = same_word(old);
+      const std::vector<Place> left = same_word(old);
       if (!write_all(changes))
         return 2;
       outs() << "changed " << count(uses, "place") << " in " << count(files.size(), "file") << ":\n";
@@ -540,7 +540,14 @@ public:
       if (!left.empty())
         outs() << "not changed, the same word in comments, text, or code that is not compiled or used here:\n";
       for (size_t i = 0; i < std::min<size_t>(left.size(), 10); ++i)
-        outs() << "  " << left[i] << "\n";
+      {
+        const std::string text = read(left[i].file).value_or("");
+        size_t at = 0; // Lines keep their numbers, but not their places.
+        for (size_t line = 1; line < left[i].line && at != std::string::npos; ++line)
+          at = text.find('\n', at) == std::string::npos ? std::string::npos : text.find('\n', at) + 1;
+        outs() << "  " << left[i].file << ":" << left[i].line << ": "
+               << (at == std::string::npos ? "" : shortened(line_at(text, at))) << "\n";
+      }
       if (left.size() > 10)
         outs() << "  and " << count(left.size() - 10, "more line") << "\n";
       Args names;
@@ -836,13 +843,13 @@ private:
 
     // The lines with this word where it does not mean anything that the compiler saw: comments, strings, documentation,
     // and code that is not compiled here. That comes first, because it breaks elsewhere.
-    auto same_word(const std::string &word) const -> std::vector<std::string>
+    auto same_word(const std::string &word) const -> std::vector<Place>
     {
       std::set<std::pair<std::string, size_t>> known;
       for (const auto &[place, _] : m_names.places)
         known.emplace(place.file, place.offset);
-      std::vector<std::string> code;
-      std::vector<std::string> texts;
+      std::vector<Place> code;
+      std::vector<Place> texts;
       for (const std::string &file : project_files())
       {
         std::error_code failed;
@@ -862,7 +869,7 @@ private:
           const StringRef before = StringRef(text).slice(start == std::string::npos ? 0 : start + 1, at);
           const bool is_code = is_contained(CODE, fs::path(file).extension().string()) && !before.contains("//") &&
                                !before.ltrim().starts_with("*") && before.count('"') % 2 == 0;
-          (is_code ? code : texts).push_back(file + ":" + std::to_string(line) + ": " + shortened(line_at(text, at)));
+          (is_code ? code : texts).push_back({file, at, line});
         }
       }
       code.insert(code.end(), texts.begin(), texts.end());

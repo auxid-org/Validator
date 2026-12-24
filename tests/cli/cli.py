@@ -208,7 +208,8 @@ def real_project(d, kind):
         # Through modules: the name is declared, defined, used and tested in four files.
         code, out = run(p, "edit", "rename", "Real::twice", "doubled")
         expect("auxid edit rename", code == 0 and "in 4 files" in out and "validator: PASSED" in out
-               and "every changed place means the same as before" in out, out)
+               and "every changed place means the same as before" in out
+               and 'Real::doubled(21), 42, "twice(21)"' in out.split("not changed")[1], out)
         expect("auxid edit undo", run(p, "edit", "undo")[0] == 0)
         test = p / "tests/cpp/sample_test.cpp"
         test.write_text(test.read_text().replace(", 42,", ", 43,"))

@@ -123,6 +123,7 @@ auto larger(int a, int b) -> int
 #include <string>
 
 int test_shapes();
+#define HERE
 int pick(long) { return 1; }
 
 int main()
@@ -169,6 +170,7 @@ with tempfile.TemporaryDirectory() as tmp:
     out = run("show", "Holder<Square>::twice")
     expect("show a template", "  template <typename T>\n  auto Holder<T>::twice() const -> int\n  {\n" in out, out)
     expect("show with an alias", "Holder<T>::twice" in run("show", "Box::twice"))
+    expect("show without the line above", run("show", "pick").endswith("src/main.cpp:6\nint pick(long) { return 1; }\n"))
     expect("show an attribute", "    [[nodiscard]] virtual int size() const = 0;\n" in run("show", "Shape::size"))
     expect("show a class", "  struct Text\n  {\n" in (out := run("show", "Text")) and out.endswith("  };\n"), out)
     expect("show a constructor", "explicit Square(int side) : side(side) {}" in run("show", "Square::Square"))
@@ -177,7 +179,7 @@ with tempfile.TemporaryDirectory() as tmp:
     out = run("show", "Square::sizes", code=2)
     expect("show without such a name", "there is no 'Square::sizes'" in out, out)
     out = run("uses", "Text::size")
-    expect("uses", "src/main.cpp:12: " in out and out.endswith("2 places in 2 files\n"), out)
+    expect("uses", "src/main.cpp:13: " in out and out.endswith("2 places in 2 files\n"), out)
     unchanged("only looking")
 
     # ---- rename

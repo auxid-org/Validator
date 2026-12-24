@@ -232,8 +232,8 @@ namespace
           begin = l;
       const StringRef text = sm.getBufferData(file);
       unsigned from = sm.getFileOffset(begin);
-      const size_t line = text.rfind('\n', from == 0 ? 0 : from - 1);
-      const unsigned first = line == StringRef::npos || from == 0 ? 0 : static_cast<unsigned>(line + 1);
+      const size_t line = text.rfind('\n', from);
+      const unsigned first = line == StringRef::npos ? 0 : static_cast<unsigned>(line + 1);
       // The part before it on the line belongs to it, unless something else ends there.
       const StringRef before = text.slice(first, from);
       const size_t stop = before.find_last_of(";{}/");
@@ -324,7 +324,9 @@ namespace
         return true;
       const SourceManager &sm = ctx->getSourceManager();
       SourceLocation at = sm.getSpellingLoc(loc);
-      StringRef word = word_at(at);
+      // Text that a macro made is in no file. A compiled module can hold it in a form that this Clang cannot read.
+      const bool in_file = !file_of(at).empty();
+      StringRef word = in_file ? word_at(at) : StringRef();
       if (word == "~")
       {
         const auto next = Lexer::findNextToken(at, sm, ctx->getLangOpts());
@@ -334,7 +336,7 @@ namespace
           word = word_at(at);
         }
       }
-      if (word == found.last && !file_of(at).empty())
+      if (word == found.last)
         found.places.insert(place(at, usr));
       else if (!isa<CXXConstructorDecl, CXXDestructorDecl>(d) && !has(index::SymbolRole::Implicit) && loc.isMacroID())
         found.hidden.insert(place(sm.getExpansionLoc(loc), usr));

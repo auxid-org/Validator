@@ -21,6 +21,7 @@
 #include <clang/Serialization/ASTReader.h>
 #include <clang/Serialization/ModuleCache.h>
 #include <clang/Tooling/Tooling.h>
+#include <llvm/Support/Compression.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -176,6 +177,11 @@ namespace av
         return "those of the build are older than " + fs::path(listener.newer).filename().string();
       if (bad)
         return "those of the build could not be read";
+      // Clang only notices when it needs the text inside, and then gives up on the file.
+      if (!llvm::compression::zstd::isAvailable())
+        if (const auto text = llvm::MemoryBuffer::getFile(path, false, false);
+            text && (*text)->getBuffer().contains("\x28\xb5\x2f\xfd"))
+          return "those of the build are compressed with zstd, which this validator was built without";
       return listener.marked ? "" : "those of the build were compiled without __auxid_validator__";
     }
   } // namespace
