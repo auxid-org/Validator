@@ -258,6 +258,6 @@ namespace rules
 
   auto allocate() -> void
   {
-    delete new int(1); // expect: unsupported
+    delete new int(1); // expect: raw-pointer
   }
 } // namespace rules

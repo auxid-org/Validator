@@ -9,7 +9,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from common import CHECKED, HARDENED, INCLUDE, ROOT
+from common import CHECKED, HARDENED, INCLUDE, ROOT, exceptions
 
 HERE = ROOT / "tests/attacks"
 EXPECTED = HERE / "expected.txt"
@@ -17,7 +17,7 @@ TOOL = next((a for a in sys.argv[1:] if not a.startswith("--")))
 
 
 def check(path):
-    done = subprocess.run([TOOL, "check", path, "--", "-std=c++20", "-fno-exceptions",
+    done = subprocess.run([TOOL, "check", path, "--", "-std=c++20", exceptions(path),
                            *HARDENED, *CHECKED,
                            INCLUDE], capture_output=True, text=True, timeout=60)
     name = path.relative_to(HERE).as_posix()

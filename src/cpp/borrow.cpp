@@ -599,7 +599,24 @@ namespace av
       return any && isa<Expr>(s);
     }
 
-    // True for a call to a function that never returns.
+    // True for std::exception and every class of the library that is derived from it.
+    auto is_exception(const CXXRecordDecl *r) -> bool
+    {
+      if (!r || !r->hasDefinition() || !in_std(r))
+        return false;
+      if (std_name(r) == "exception")
+        return true;
+      return llvm::any_of(r->getDefinition()->bases(),
+                          [](const CXXBaseSpecifier &b) { return is_exception(record_of(b.getType())); });
+    }
+
+    // `nullptr` or NULL.
+    auto is_null(const Expr *e) -> bool
+    {
+      return isa<CXXNullPtrLiteralExpr, GNUNullExpr>(e->IgnoreParenImpCasts());
+    }
+
+    // True for a call to a function that never returns, and for a throw.
     auto never_returns(const Stmt *s) -> bool
     {
       if (const auto *a = dyn_cast_or_null<AttributedStmt>(s))
@@ -608,7 +625,8 @@ namespace av
         return !c->body_empty() && never_returns(c->body_back());
       const auto *e = dyn_cast_or_null<Expr>(s);
       const auto *call = e ? dyn_cast<CallExpr>(e->IgnoreParenImpCasts()->IgnoreImplicit()) : nullptr;
-      return call && call->getDirectCallee() && call->getDirectCallee()->isNoReturn();
+      return (call && call->getDirectCallee() && call->getDirectCallee()->isNoReturn()) ||
+             (e && isa<CXXThrowExpr>(e->IgnoreParenImpCasts()->IgnoreImplicit()));
     }
 
     // Every lambda type inside a type, also behind a reference or a pointer.
@@ -2435,6 +2453,9 @@ namespace av
         }
       if (p == Profile::System)
       {
+        if (is_exception(r))
+          return bad("exception",
+                     "'" + r->getQualifiedNameAsString() + "' is made to be thrown, and Strict code may not throw");
         if (!is_known(r))
           return bad("unknown-library", "'" + r->getQualifiedNameAsString() +
                                             "' is not in the validator's model of the standard library" +
@@ -2563,7 +2584,7 @@ namespace av
       if (isa<IntegerLiteral, CXXBoolLiteralExpr, CharacterLiteral, FloatingLiteral, UnaryExprOrTypeTraitExpr,
               TypeTraitExpr, SizeOfPackExpr, CXXScalarValueInitExpr, ImplicitValueInitExpr>(e))
         return {{{}, fit({}, e->getType(), e->getType())}, {}, false, {}, {}, -1, false};
-      if (isa<CXXNullPtrLiteralExpr>(e))
+      if (isa<CXXNullPtrLiteralExpr, GNUNullExpr>(e))
         return {{{}, {{"", {}}}}, {}, false, {}, {}, -1, false};
       if (isa<StringLiteral>(e))
         return {{}, {}, true, {}, {}, -1, false};
@@ -2616,6 +2637,34 @@ namespace av
         return eval_init_list(c);
       if (const auto *c = dyn_cast<CXXStdInitializerListExpr>(e))
         return eval(c->getSubExpr());
+
+      // Not allowed, but what is inside may have more to report.
+      if (const auto *c = dyn_cast<CXXThrowExpr>(e))
+      {
+        m_unit.error(e->getExprLoc(), "exception", "Strict code may not throw");
+        if (c->getSubExpr())
+          rvalue(c->getSubExpr());
+        return {};
+      }
+      if (const auto *c = dyn_cast<CXXNewExpr>(e))
+      {
+        m_unit.error(e->getExprLoc(), "raw-pointer",
+                     "nothing says who owns what this makes. Use std::make_unique, or a container");
+        for (const Expr *a : c->placement_arguments())
+          rvalue(a);
+        if (const auto size = c->getArraySize(); size && *size)
+          rvalue(*size);
+        if (c->getInitializer())
+          rvalue(c->getInitializer());
+        return {{{}, {{"", {}}}}, {}, false, {}, {}, -1, false};
+      }
+      if (const auto *c = dyn_cast<CXXDeleteExpr>(e))
+      {
+        m_unit.error(e->getExprLoc(), "raw-pointer",
+                     "nothing checks that this is deleted only once. Let a unique_ptr own it");
+        rvalue(c->getArgument());
+        return {};
+      }
 
       if (isa<SourceLocExpr>(e))
         return {{{}, fit({}, e->getType(), e->getType())}, {}, false, {}, {}, -1, false};
@@ -2834,9 +2883,7 @@ namespace av
       const CastKind kind = e->getCastKind();
       const bool to_void = kind == CK_BitCast && e->getType()->isVoidPointerType();
       const bool safe = isa<CXXStaticCastExpr>(e) && (to_void || kind == CK_NoOp || kind == CK_DerivedToBase);
-      if (isa<ExplicitCastExpr>(e) && !safe &&
-          (e->isGLValue() ||
-           (e->getType()->isPointerType() && !isa<CXXNullPtrLiteralExpr>(sub->IgnoreParenImpCasts()))))
+      if (isa<ExplicitCastExpr>(e) && !safe && (e->isGLValue() || (e->getType()->isPointerType() && !is_null(sub))))
       {
         m_unit.error(e->getExprLoc(), "banned", "casts between references or pointers are not allowed in Strict");
         return {};
@@ -3361,7 +3408,7 @@ namespace av
         return;
       const auto pointer = [&](const Expr *a) {
         return !isa<CXXDefaultArgExpr>(a) && (a->getType()->isPointerType() || a->getType()->isArrayType()) &&
-               !isa<CXXNullPtrLiteralExpr>(a->IgnoreParenImpCasts());
+               !is_null(a);
       };
       const auto refuse = [&](const Expr *a, const std::string &why) {
         m_unit.error(a->getExprLoc(), "raw-pointer", why);
@@ -3987,7 +4034,7 @@ namespace av
       if (cls == "optional" && name == "value_or")
         handed(elements_of(r)[0], args, loc);
       if (cls == "unique_ptr" && name == "reset" && !args.empty() && !isa<CXXDefaultArgExpr>(args[0]) &&
-          !isa<CXXNullPtrLiteralExpr>(args[0]->IgnoreParenImpCasts()))
+          !is_null(args[0]))
         m_unit.error(loc, "raw-pointer", "nothing says who owns this pointer. Assign a unique_ptr instead");
 
       const auto *method = cast<CXXMethodDecl>(f);
@@ -4309,6 +4356,15 @@ namespace av
       out.glvalue = at->isGLValue();
       for (const auto &s : slots_of(at->getType()))
         out.value.slots[s];
+      if (const auto *m = dyn_cast<CXXMethodDecl>(f); m && is_exception(m->getParent()))
+      {
+        m_unit.error(loc, "exception",
+                     "'" + m->getParent()->getQualifiedNameAsString() +
+                         "' is made to be thrown, and Strict code may not throw");
+        std::vector<Result> values;
+        eval_args(args, values);
+        return out;
+      }
       if (const std::string why = hidden_rule(f, object, args, at); !why.empty())
       {
         m_unit.error(loc, "unknown-library",
@@ -4538,7 +4594,7 @@ namespace av
       }
       if (trusted_reason(f) || profile == Profile::Trusted || def_profile == Profile::Trusted)
         for (size_t i = 0; i < args.size() && i < f->getNumParams(); ++i)
-          if (holds_raw(f->getParamDecl(i)->getType()) && !isa<CXXNullPtrLiteralExpr>(args[i]->IgnoreParenImpCasts()))
+          if (holds_raw(f->getParamDecl(i)->getType()) && !is_null(args[i]))
             m_unit.error(args[i]->getExprLoc(), "raw-pointer",
                          "'" + name +
                              "' is trusted code that could write through this pointer. Call it from a trusted "
@@ -5774,9 +5830,9 @@ namespace av
         const bool asks = c && c->getMethodDecl() && isa<CXXConversionDecl>(c->getMethodDecl());
         return asks ? answer(c->getImplicitObjectArgument(), true) : std::nullopt;
       }
-      if (isa<CXXNullPtrLiteralExpr>(b->IgnoreParenImpCasts()))
+      if (is_null(b))
         return answer(a, !equal);
-      if (isa<CXXNullPtrLiteralExpr>(a->IgnoreParenImpCasts()))
+      if (is_null(a))
         return answer(b, !equal);
       return {};
     }
@@ -6865,6 +6921,10 @@ namespace av
           visit(i->getThen());
           std::swap(m_state, other);
           visit(i->getElse());
+          // With a constant condition, as in a macro for `assert(false)`, only one side ever goes on.
+          bool always = false;
+          if (i->getCond()->EvaluateAsBooleanCondition(always, m_ctx))
+            (always ? m_state : other).reachable = false;
           merge(std::move(other));
         }
         close_scope(s->getEndLoc());
@@ -6928,6 +6988,21 @@ namespace av
         end_temporaries(from, e->getEndLoc());
         if (never_returns(e))
           m_state.reachable = false;
+        return;
+      }
+      if (const auto *t = dyn_cast<CXXTryStmt>(s))
+      {
+        m_unit.error(t->getBeginLoc(), "exception", "Strict code may not catch exceptions");
+        State before = m_state;
+        visit(t->getTryBlock());
+        // The handlers have to go, so what is inside does not matter, but the code after them may still be reached.
+        for (unsigned i = 0; i < t->getNumHandlers(); ++i)
+          if (const auto *body = cast<CompoundStmt>(t->getHandler(i)->getHandlerBlock());
+              !never_returns(body) && (body->body_empty() || !isa<ReturnStmt>(body->body_back())))
+          {
+            merge(std::move(before));
+            break;
+          }
         return;
       }
       unsupported(s, std::string("this statement (") + s->getStmtClassName() + ")");
@@ -7436,6 +7511,14 @@ namespace av
           const bool lends =
               is_mutable_member(f) && slots_of(t->getPointeeType()).empty() &&
               shape_of(pattern_of(f)->getType(), t, [](const char *) { return std::string(); }).outer != "static";
+          if (holds_raw(t) && !mutable_target(t))
+          {
+            m_unit.error(
+                f->getLocation(), "raw-pointer",
+                "nothing says who owns what this member points to. Use a unique_ptr if the object owns it, and "
+                "a reference or a span if not");
+            continue;
+          }
           if ((mutable_target(t) && !lends) || t->isRValueReferenceType() || holds_raw(t) ||
               (is_mutable_span(t) && says_static(f)))
           {

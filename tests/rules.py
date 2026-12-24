@@ -11,10 +11,10 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from common import CHECKED, HARDENED, INCLUDE, ROOT
+from common import CHECKED, HARDENED, INCLUDE, ROOT, exceptions
 
 TOOL = pathlib.Path(sys.argv[1])
-FLAGS = ["--", "-std=c++20", "-fno-exceptions", *HARDENED, *CHECKED, INCLUDE]
+FLAGS = ["--", "-std=c++20", *HARDENED, *CHECKED, INCLUDE]
 
 
 def run(path):
@@ -22,7 +22,7 @@ def run(path):
     for number, line in enumerate(path.read_text().splitlines(), 1):
         for rule in re.findall(r"expect: ([\w-]+)", line):
             expected.add((number, rule))
-    done = subprocess.run([TOOL, "emit-lean" if path.parent.name == "emit" else "check", "--compliance=off", "--json", path, *FLAGS], capture_output=True, text=True)
+    done = subprocess.run([TOOL, "emit-lean" if path.parent.name == "emit" else "check", "--compliance=off", "--json", path, *FLAGS, exceptions(path)], capture_output=True, text=True)
     if done.returncode not in (0, 1):
         return path, len(expected), [f"the validator failed:\n{done.stderr}"]
     reported = json.loads(done.stdout)["diagnostics"]

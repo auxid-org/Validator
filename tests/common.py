@@ -26,3 +26,8 @@ def stopped(code):
     if WINDOWS:  # Illegal instruction, breakpoint, and __fastfail.
         return code & 0xFFFFFFFF in (0xC000001D, 0x80000003, 0xC0000409)
     return -code in (signal.SIGILL, signal.SIGTRAP, signal.SIGABRT)
+
+
+def exceptions(path):
+    """The flag for exceptions. They are off, unless the first line of the file says `Built with exceptions`."""
+    return "-fexceptions" if "Built with exceptions" in path.read_text().split("\n", 1)[0] else "-fno-exceptions"

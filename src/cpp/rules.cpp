@@ -43,6 +43,10 @@ namespace av
          "Do not read this global in a destructor. Or define it earlier in the same file, or make it constexpr."},
         {"enum-range", "A value outside the range of an enum without a fixed type is undefined.",
          "Give the enum a type, as in enum class E : int."},
+        {"exception", "Rigid C++ is built without exceptions, and an error has to show in the type of a function.",
+         "Return a std::optional, an enum or a class that says what went wrong. To give up, call a function that ends "
+         "the "
+         "program."},
         {"hidden-borrow", "A class that holds a borrow must say so, or its users will not know.",
          "Mark the class AU_LIFETIME(a), and the member AU_IN(a)."},
         {"hidden-code", "auvld must see the same code as the compiler.",
