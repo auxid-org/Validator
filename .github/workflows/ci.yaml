@@ -15,74 +15,7 @@ env:
   CCACHE_MAXSIZE: 2G
 
 jobs:
-  build-macos:
-    runs-on: macos-latest
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [arm64-darwin]
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: Install LLVM, Ninja and ccache
-        run: |
-          brew install llvm ninja ccache
-          $(brew --prefix llvm)/bin/clang --version
-          $(brew --prefix llvm)/bin/clang++ --version
-          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
-
-      - name: Install Lean
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
-
-      # Clang is built from source, which takes most of the time. Its objects are kept between runs.
-      - name: Restore the compiler cache
-        uses: actions/cache/restore@v4
-        with:
-          path: .cache/ccache
-          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-
-            ccache-${{ matrix.target }}-
-
-      - name: Configure
-        run: cmake --preset auxid-${{ matrix.target }} -Dauxid_cli_PORTABLE=ON
-
-      - name: Build
-        run: cmake --build --preset auxid-${{ matrix.target }} --config Release
-
-      # Also after a failed build, so that the next run does not start from nothing.
-      - name: Save the compiler cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: .cache/ccache
-          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
-
-      - name: Test
-        run: ctest --preset auxid-${{ matrix.target }} --output-on-failure
-
-      - name: Package
-        run: |
-          name=auxid-${{ matrix.target }}
-          build=out/build/$name
-          cmake --install $build --config Release --component auxid --strip --prefix $name
-          python3 tests/cli/install.py $build/bin/Release/auxid-validator $name
-          tar -czf $name.tar.gz $name
-          ls -lh $name.tar.gz $name/bin
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: auxid-${{ matrix.target }}
-          path: auxid-${{ matrix.target }}.tar.gz
-
+  # GitHub rarely has a Mac free, so macOS is built and tested by tools/package_macos.sh, on a Mac of our own.
   build-linux:
     # The same image as Auxid.
     runs-on: ubuntu-24.04
@@ -159,7 +92,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos, build-linux]
+    needs: [build-linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -170,10 +103,10 @@ jobs:
         with:
           merge-multiple: true
 
-      - name: Publish
+      - name: Make a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           grep -q "VERSION ${GITHUB_REF_NAME#v})" CMakeLists.txt || { echo "CMakeLists.txt has another version"; exit 1; }
-          sha256sum auxid-*.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" auxid-*.tar.gz SHA256SUMS --title "auxid ${GITHUB_REF_NAME#v}" --generate-notes
+          # Not public yet: tools/package_macos.sh adds the package for macOS and SHA256SUMS, and publishes it.
+          gh release create "$GITHUB_REF_NAME" auxid-*.tar.gz --draft --title "auxid ${GITHUB_REF_NAME#v}" --generate-notes

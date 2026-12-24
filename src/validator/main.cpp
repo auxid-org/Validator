@@ -571,6 +571,8 @@ public:
       return false;
     }
     const std::string pin = "+" + version;
+    // leanexport starts lean again without a version, which would be the default of elan, or none.
+    av::set_env("ELAN_TOOLCHAIN", version);
 
     bool ok = true;
     for (const auto &[source, text] : r.lean)
