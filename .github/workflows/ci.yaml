@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "main" ]
 
@@ -52,7 +53,7 @@ jobs:
             ccache-${{ matrix.target }}-
 
       - name: Configure
-        run: cmake --preset auxid-${{ matrix.target }}
+        run: cmake --preset auxid-${{ matrix.target }} -Dauxid_cli_PORTABLE=ON
 
       - name: Build
         run: cmake --build --preset auxid-${{ matrix.target }} --config Release
@@ -67,6 +68,20 @@ jobs:
 
       - name: Test
         run: ctest --preset auxid-${{ matrix.target }} --output-on-failure
+
+      - name: Package
+        run: |
+          name=auxid-${{ matrix.target }}
+          build=out/build/$name
+          cmake --install $build --config Release --component auxid --strip --prefix $name
+          python3 tests/cli/install.py $build/bin/Release/auxid-validator $name
+          tar -czf $name.tar.gz $name
+          ls -lh $name.tar.gz $name/bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: auxid-${{ matrix.target }}
+          path: auxid-${{ matrix.target }}.tar.gz
 
   build-linux:
     # The same image as Auxid.
@@ -113,7 +128,7 @@ jobs:
             ccache-${{ matrix.target }}-
 
       - name: Configure
-        run: cmake --preset auxid-${{ matrix.target }}
+        run: cmake --preset auxid-${{ matrix.target }} -Dauxid_cli_PORTABLE=ON
 
       - name: Build
         run: cmake --build --preset auxid-${{ matrix.target }} --config Release
@@ -127,3 +142,38 @@ jobs:
 
       - name: Test
         run: ctest --preset auxid-${{ matrix.target }} --output-on-failure
+
+      - name: Package
+        run: |
+          name=auxid-${{ matrix.target }}
+          build=out/build/$name
+          cmake --install $build --config Release --component auxid --strip --prefix $name
+          python3 tests/cli/install.py $build/bin/Release/auxid-validator $name
+          tar -czf $name.tar.gz $name
+          ls -lh $name.tar.gz $name/bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: auxid-${{ matrix.target }}
+          path: auxid-${{ matrix.target }}.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos, build-linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -q "VERSION ${GITHUB_REF_NAME#v})" CMakeLists.txt || { echo "CMakeLists.txt has another version"; exit 1; }
+          sha256sum auxid-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" auxid-*.tar.gz SHA256SUMS --title "auxid ${GITHUB_REF_NAME#v}" --generate-notes

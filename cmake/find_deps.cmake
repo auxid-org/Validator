@@ -108,6 +108,8 @@ function(auxid_fetch_clang)
     target_compile_definitions(auxid_clang INTERFACE
         AUXID_RESOURCE_DIR="${llvm_BINARY_DIR}${config}/lib/clang/${major}"
     )
+    set(auxid_cli_RESOURCE_DIR "${llvm_BINARY_DIR}${config}/lib/clang/${major}" PARENT_SCOPE)
+    set(auxid_cli_LLVM_LICENSE "${llvm_SOURCE_DIR}/llvm/LICENSE.TXT" PARENT_SCOPE)
 endfunction()
 
 auxid_fetch_clang()

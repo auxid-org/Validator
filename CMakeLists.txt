@@ -9,7 +9,7 @@
 
 cmake_minimum_required(VERSION 3.28)
 
-project(auxid-cli)
+project(auxid-cli VERSION 0.1.0)
 enable_testing()
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
@@ -32,6 +32,7 @@ endif()
 
 auxid_setup_project()
 
+option(auxid_cli_PORTABLE "Link what other computers may not have into the programs" OFF)
 option(auxid_cli_BUILD_TESTS "Add the test suites" ${auxid_cli_IS_TOP_LEVEL})
 
 include(cmake/find_deps.cmake)

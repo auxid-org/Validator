@@ -11,6 +11,7 @@
 #include "hints.hpp"
 #include "link.hpp"
 #include "modules.hpp"
+#include "places.hpp"
 #include "rules.hpp"
 #include "sanitize.hpp"
 #include "system.hpp"
@@ -562,14 +563,14 @@ public:
   // Compiles the generated definitions and the proofs, then checks the proofs from outside.
   auto prove(const av::Results &r) -> bool
   {
-    const std::string root = AUXID_ROOT_DIR;
-    auto toolchain = read(root + "/lean-toolchain");
-    if (!toolchain)
+    const std::string lean = av::lean_dir();
+    const std::string version = av::lean_version();
+    if (version.empty())
     {
-      llvm::errs() << "lean-toolchain is missing from " << root << "\n";
+      llvm::errs() << "the version of Lean is missing next to " << lean << "\n";
       return false;
     }
-    const std::string pin = "+" + StringRef(*toolchain).trim().str();
+    const std::string pin = "+" + version;
 
     bool ok = true;
     for (const auto &[source, text] : r.lean)
@@ -605,8 +606,7 @@ public:
       const auto compile = [&](const std::string &from, const std::string &module, const std::string &file) {
         return run("lean", {pin, "--root=" + from, "-o", olean(module), file}, out) == 0;
       };
-      if (!compile(root + "/src/validator/lean", "Auxid", root + "/src/validator/lean/Auxid.lean") ||
-          !compile(here, base + ".gen", stem + ".gen.lean"))
+      if (!compile(lean, "Auxid", lean + "/Auxid.lean") || !compile(here, base + ".gen", stem + ".gen.lean"))
       {
         llvm::outs() << stem << ".gen.lean: error: Lean cannot read the generated definitions. "
                      << "This is a problem in the validator or its Lean setup [lean-setup]\n";
@@ -619,7 +619,7 @@ public:
         finish(false);
         continue;
       }
-      std::vector<std::string> args = {pin,           "--run",         root + "/src/validator/lean/AuxidCheck.lean",
+      std::vector<std::string> args = {pin,           "--run",         lean + "/AuxidCheck.lean",
                                        base + ".gen", base + ".proof", g_bv ? "true" : "false"};
       args.insert(args.end(), names.begin(), names.end());
       const bool audited = run("lean", args, out) == 0;
@@ -799,7 +799,7 @@ auto main(int argc, const char **argv) -> int
       return 2;
     }
   }
-  std::vector<std::string> extra = {"-D__auxid_validator__", "-resource-dir", AUXID_RESOURCE_DIR};
+  std::vector<std::string> extra = {"-D__auxid_validator__", "-resource-dir", av::resource_dir()};
 #if defined(__APPLE__)
   extra.push_back("-isysroot");
   const char *sdk = std::getenv("SDKROOT");
@@ -901,7 +901,7 @@ auto main(int argc, const char **argv) -> int
   if (status == 0 && g_hints)
   {
     const char *own = std::getenv("CXX");
-    hinted = av::find_hints(results, hint_commands, own && *own ? own : AUXID_CLANG);
+    hinted = av::find_hints(results, hint_commands, own && *own ? own : av::clang());
   }
   if (!fixed_flags && !options.believe.empty())
   {

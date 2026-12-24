@@ -10,6 +10,7 @@
 # What every tool needs.
 add_library(auxid_shared STATIC
     shared/database.cpp
+    shared/places.cpp
     shared/rules.cpp
     shared/system.cpp
 )
@@ -21,6 +22,7 @@ target_compile_options(auxid_shared PUBLIC -Wall -Wextra)
 target_compile_definitions(auxid_shared PUBLIC
     AUXID_CLANG="${CMAKE_CXX_COMPILER}"
     AUXID_ROOT_DIR="${auxid_cli_ROOT}"
+    AUXID_VERSION="${auxid-cli_VERSION}"
 )
 if(WIN32)
     target_compile_definitions(auxid_shared PUBLIC _CRT_SECURE_NO_WARNINGS) # For getenv.
@@ -30,6 +32,10 @@ endif()
 function(auxid_add_tool name)
     add_executable(${name} ${ARGN})
     target_link_libraries(${name} PRIVATE auxid_shared)
+    if(auxid_cli_PORTABLE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(${name} PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    install(TARGETS ${name} RUNTIME DESTINATION bin COMPONENT auxid)
     if(WIN32)
         target_sources(${name} PRIVATE "${auxid_cli_ROOT}/src/shared/utf8.manifest")
     endif()
@@ -38,3 +44,12 @@ endfunction()
 add_subdirectory(validator)
 add_subdirectory(migrate)
 add_subdirectory(cli)
+
+# What the tools need while they run. src/shared/places.cpp has the same list. To install only this and not a part of
+# LLVM: cmake --install <build> --component auxid
+install(DIRECTORY validator/lean "${auxid_cli_ROOT}/templates" DESTINATION share/auxid COMPONENT auxid)
+install(FILES cli/debug.py "${auxid_cli_ROOT}/lean-toolchain" DESTINATION share/auxid COMPONENT auxid)
+install(DIRECTORY "${auxid_cli_RESOURCE_DIR}/include" DESTINATION share/auxid/clang COMPONENT auxid)
+install(FILES "${auxid_cli_LLVM_LICENSE}" DESTINATION share/auxid RENAME LICENSE-LLVM COMPONENT auxid) # It is inside.
+install(DIRECTORY "${auxid_cli_ROOT}/include/auxid" DESTINATION include COMPONENT auxid)
+install(FILES "${auxid_cli_ROOT}/LICENSE-APACHE" "${auxid_cli_ROOT}/LICENSE-MIT" DESTINATION share/auxid COMPONENT auxid)

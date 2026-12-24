@@ -11,6 +11,7 @@
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 #include "sanitize.hpp"
+#include "places.hpp"
 #include "system.hpp"
 
 #include <llvm/ADT/ScopeExit.h>
@@ -494,7 +495,7 @@ namespace av
     auto compiler_for_files() -> std::string
     {
       const char *own = std::getenv("CXX");
-      return own && *own ? own : AUXID_CLANG;
+      return own && *own ? own : clang();
     }
 
     auto build_files(const Kind &kind, const SanitizeOptions &o, const std::string &dir, const std::string &log,
@@ -950,7 +951,7 @@ extern "C"
       // Reports go to files as well, because a test may hide what it prints.
       std::string common = "log_path=\"" + reports + "/report\"";
 #if !defined(__APPLE__) // There, only the system's own symbolizer finds debug information in object files.
-      if (const std::string s = fs::path(AUXID_CLANG).parent_path().string() + "/llvm-symbolizer" + EXE; fs::exists(s))
+      if (const std::string s = fs::path(clang()).parent_path().string() + "/llvm-symbolizer" + EXE; fs::exists(s))
         common += ":external_symbolizer_path=\"" + s + "\"";
 #endif
       set_options("ASAN_OPTIONS", common + ":detect_stack_use_after_return=1:strict_string_checks=1");

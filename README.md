@@ -80,7 +80,11 @@ cmake --build --preset auxid-arm64-darwin --config Release
 ctest --preset auxid-arm64-darwin -j4
 ```
 
-The programs are in `out/build/auxid-arm64-darwin/bin/Release`. They use files from this source tree and from their build directory when they run, so keep both.
+The programs are in `out/build/auxid-arm64-darwin/bin/Release`. They use files from this source tree and from their build directory when they run, so keep both. To get a folder that works by itself:
+
+```bash
+cmake --install out/build/auxid-arm64-darwin --config Release --component auxid --prefix ~/.auxid
+```
 
 `cmake --list-presets` shows the presets for other platforms. macOS on ARM64 and Linux on x64 are tested on every push. Windows on x64 builds and passed every test by hand on 2026-12-23, but is not tested regularly. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that the validator uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
 

@@ -9,6 +9,7 @@ python3 tests/validator/rules.py out/build/auxid-arm64-darwin/bin/Release/auxid-
 | Suite of `auxid` | Checks |
 |-------|--------|
 | `cli` | Every type of new project builds and passes. The settings, the build directory and the exit codes are right |
+| `install` | An installed copy works without the source tree and the build directory |
 | `debug` | `auxid debug` gives the right answer about programs that crash, hang and change values |
 
 | Suite of `auxid-migrate` | Checks |

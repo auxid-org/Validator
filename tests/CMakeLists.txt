@@ -13,6 +13,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(suites
     cli/cli
     cli/debug
+    cli/install
     migrate/migrate
     migrate/fix
     migrate/remove

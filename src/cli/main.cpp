@@ -10,9 +10,11 @@
 // Only a front end. It finds out what to pass to the other programs, which all work without it.
 
 #include "database.hpp"
+#include "places.hpp"
 #include "system.hpp"
 #include "toml.hpp"
 
+#include <clang/Basic/Version.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/StringSwitch.h>
 #include <llvm/Config/llvm-config.h>
@@ -237,8 +239,8 @@ namespace
     };
     if (!given("CMAKE_CXX_COMPILER") && !given("--preset") && !given("TOOLCHAIN"))
     {
-      args.push_back(std::string("-DCMAKE_CXX_COMPILER=") + AUXID_CLANG);
-      const std::string cxx = AUXID_CLANG;
+      args.push_back("-DCMAKE_CXX_COMPILER=" + av::clang());
+      const std::string cxx = av::clang();
       if (const size_t at = cxx.rfind("clang++"); at != std::string::npos && !given("CMAKE_C_COMPILER"))
         args.push_back("-DCMAKE_C_COMPILER=" + cxx.substr(0, at) + "clang" + cxx.substr(at + 7));
     }
@@ -406,7 +408,7 @@ namespace
   // The LLDB that belongs to the Clang that builds the project, or else any other.
   auto find_lldb() -> std::string
   {
-    const std::string clang = AUXID_CLANG;
+    const std::string clang = av::clang();
     const size_t at = clang.rfind("clang++");
     for (const std::string &name : {at == std::string::npos ? "" : clang.substr(0, at) + "lldb" + clang.substr(at + 7),
                                     std::string("lldb"), "lldb-" + std::to_string(LLVM_VERSION_MAJOR)})
@@ -509,7 +511,7 @@ namespace
     av::set_env("AUXID_ASK", text);
     write(temp / "output.txt", "");
     const std::string log = (temp / "lldb.txt").string();
-    const std::string script = (fs::path(AUXID_ROOT_DIR) / "src/cli/debug.py").string();
+    const std::string script = av::debug_script();
     const std::vector<std::string> line = {lldb, "--no-lldbinit", "--batch", "-o",
                                            "command script import '" + script + "'"};
     const std::vector<StringRef> refs(line.begin(), line.end());
@@ -572,10 +574,12 @@ namespace
       const std::string path = tool(program, name);
       line(sys::fs::can_execute(path), true, name, path);
     }
-    const std::string clang = version(AUXID_CLANG, {"--version"});
+    const std::string clang = version(av::clang(), {"--version"});
     line(!clang.empty(), true, "Clang",
-         (clang.empty() ? "" : clang + ", ") + std::string(AUXID_CLANG) +
-             ". The validator was built with it, and can only read modules from the same one");
+         (clang.empty() ? "" : clang + ", ") + av::clang() +
+             (clang.empty() || clang == CLANG_VERSION_STRING ? ""
+                                                             : ". The validator has " CLANG_VERSION_STRING
+                                                               " inside, so it compiles modules again"));
     const std::string cmake = version("cmake", {"--version"});
     int major = 0;
     int minor = 0;
@@ -696,9 +700,9 @@ namespace
     };
     for (const char *folder : type->folders)
     {
-      const fs::path base = fs::path(AUXID_ROOT_DIR) / "templates" / folder;
+      const fs::path base = fs::path(av::templates_dir()) / folder;
       if (!fs::exists(base))
-        return fail(base.string() + " is missing. auxid needs the source tree that it was built from");
+        return fail(base.string() + " is missing. Install auxid again");
       for (const auto &e : fs::recursive_directory_iterator(base))
       {
         if (!e.is_regular_file())
@@ -743,6 +747,7 @@ namespace
       "  migrate <command>   move a project to Strict: report, baseline, check, fix, remove\n"
       "  debug <question>    ask about one run of a program: why, hang or who\n"
       "  doctor              say what is missing on this computer\n"
+      "  version             say which version this is\n"
       "\n"
       "Options of auxid-validator and auxid-migrate, such as --agent, work here too. Settings of the\n"
       "project are in auxid.toml.\n";
@@ -753,6 +758,11 @@ auto main(int argc, const char **argv) -> int
   const InitLLVM init(argc, argv);
   const std::string command = argc > 1 ? argv[1] : "";
   const Args given(argv + std::min(argc, 2), argv + argc);
+  if (command == "--version" || command == "version")
+  {
+    outs() << "auxid " AUXID_VERSION ", with Clang " CLANG_VERSION_STRING "\n";
+    return 0;
+  }
   if (command == "new")
     return make_project(given);
   if (command == "doctor")
