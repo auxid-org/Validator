@@ -315,7 +315,7 @@ def project_case(name, source, rest, option, code, wanted, place=None, keep=Fals
         (root / "CMakeLists.txt").write_text(CMAKE % (ROOT.as_posix(), rest))
         made = subprocess.run(["cmake", "-S", root, "-B", root / "b", "-G", "Ninja", f"-DCMAKE_CXX_COMPILER={CLANG}",
                                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_BUILD_TYPE=Debug",
-                               "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ " + " ".join(FLAGS[2:5])], capture_output=True, text=True, errors="replace")
+                               "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ " + " ".join([*HARDENED, *CHECKED])], capture_output=True, text=True, errors="replace")
         if made.returncode:
             failures.append(f"{name}: {made.stderr}")
             return
