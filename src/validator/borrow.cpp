@@ -2164,10 +2164,25 @@ namespace av
         }
       }
 
-      // Nothing borrowed here is valid for the whole program: what is has no borrow at all.
+      // A part of what a parameter `const T &AU_IN(static)` refers to. What it borrows itself has loans of its own.
+      auto is_static_loan(int id) const -> bool
+      {
+        if (id < 0)
+          return false;
+        const Loan &loan = m_loans[id];
+        if (loan.mut || loan.captured || loan.elements || loan.position != Position::None || !loan.place.deref)
+          return false;
+        for (unsigned i = 0; i < m_f->getNumParams(); ++i)
+          if (const auto it = m_vars.find(m_f->getParamDecl(i)); it != m_vars.end() && it->second == loan.place.root)
+            return loan.place.root->is_ref && !mutable_target(m_f->getParamDecl(i)->getType()) &&
+                   m_sig.params[i].outer == "static";
+        return false;
+      }
+
+      // Nothing else that is borrowed here is valid for the whole program: what is has no borrow at all.
       auto only_static(const Ids &ids, const std::string &what, SourceLocation loc) -> void
       {
-        if (!ids.empty())
+        if (!llvm::all_of(ids, [&](int id) { return is_static_loan(id); }))
           m_unit.error(loc, "lifetime-mismatch", what + " has to be valid for the whole program, and this is not");
       }
 
@@ -3305,8 +3320,9 @@ namespace av
       e = e->IgnoreParens();
       m_visited.insert(e);
 
-      if (isa<IntegerLiteral, CXXBoolLiteralExpr, CharacterLiteral, FloatingLiteral, UnaryExprOrTypeTraitExpr,
-              TypeTraitExpr, SizeOfPackExpr, CXXScalarValueInitExpr, ImplicitValueInitExpr>(e))
+      if (isa<IntegerLiteral, CXXBoolLiteralExpr, ConceptSpecializationExpr, CharacterLiteral, FloatingLiteral,
+              UnaryExprOrTypeTraitExpr, TypeTraitExpr, SizeOfPackExpr, CXXScalarValueInitExpr, ImplicitValueInitExpr>(
+              e))
         return {{{}, fit({}, e->getType(), e->getType())}, {}, false, {}, {}, -1, false};
       if (isa<CXXNullPtrLiteralExpr, GNUNullExpr>(e))
         return {{{}, {{"", {}}}}, {}, false, {}, {}, -1, false};
@@ -9649,6 +9665,13 @@ namespace av
         const std::string name = "'" + r->getNameAsString() + "'";
         if (r->isUnion())
           return m_unit.error(loc, "banned", "unions are not allowed in Strict");
+        // A template with a type that is not in the model. Whoever names that in Strict gets the report.
+        if (const auto *s = dyn_cast<ClassTemplateSpecializationDecl>(r))
+          for (const TemplateArgument &arg : s->getTemplateArgs().asArray())
+            if (arg.getKind() == TemplateArgument::Type)
+              if (const CXXRecordDecl *of = record_of(arg.getAsType());
+                  of && m_unit.profile_of(of) == Profile::System && !is_known(of))
+                return;
         Checker(m_unit, nullptr, m_lambdas).check_field_type(m_unit.ctx.getCanonicalTagType(r), loc);
         const auto slots = slots_of(m_unit.ctx.getCanonicalTagType(r));
         for (const CXXMethodDecl *m : r->methods())
@@ -9680,6 +9703,24 @@ namespace av
         for (const FieldDecl *f : r->fields())
         {
           const QualType t = f->getType();
+          if (const auto reason = trusted_reason(f))
+          {
+            if (reason->empty())
+              m_unit.error(
+                  f->getLocation(), "trusted-reason",
+                  "trusted code must say why: AU_TRUSTED(\"reason\"), or a SAFETY: comment right above AU_UNSAFE");
+            m_unit.results.trusted.push_back(
+                {m_unit.position(f->getLocation()), f->getQualifiedNameAsString(), *reason});
+            // Trusted code looks after it. But without a destructor it is a borrow, and users have to know.
+            const Shape shape = shape_of(pattern_of(f)->getType(), t, [](const char *) { return std::string(); });
+            const bool forever = shape.outer == "static" || llvm::any_of(shape.slots, [](const auto &slot) {
+                                   return slot.second.count("static") != 0;
+                                 });
+            if (forever || (holds_raw(t) ? !r->hasTrivialDestructor() || !slots.empty() : slots_of(t).empty()))
+              continue;
+          }
+          if (const CXXRecordDecl *in = record_of(t); in && in->isUnion() && trusted_reason(in))
+            continue;
           if (f->isMutable() && !trusted_reason(f))
             m_unit.error(f->getLocation(), "banned", "a mutable field can change behind a shared borrow");
           const auto says_static = [](const FieldDecl *x) {

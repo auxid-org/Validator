@@ -225,7 +225,7 @@ template <typename T> AU_TRUSTED("joins its threads") auto on_all(auto (*f)(cons
 
 ## Trusted code
 
-`AU_TRUSTED("reason")` marks a function, a block or a variable that is not checked. Auxid's `AU_UNSAFE` means the same, and its reason is the `// SAFETY:` comment right above it. A mark without a reason is an error. `report` lists every mark with its reason.
+`AU_TRUSTED("reason")` marks a function, a block, a variable or a member that is not checked. A pointer member needs a destructor in its class for that, or its users would not know that it is a borrow. Auxid's `AU_UNSAFE` means the same, and its reason is the `// SAFETY:` comment right above it. A mark without a reason is an error. `report` lists every mark with its reason.
 
 A trusted function vouches for itself, so Strict code may call it with anything. A function that is only right if its caller keeps a promise has to say so:
 
