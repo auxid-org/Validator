@@ -144,7 +144,8 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("no such target", "there is no preset for z80" in run(d, "build", "--target=z80", code=2))
     run(d, "build", "--preset=none", code=2)
     (d / "CMakePresets.json").write_text("{")
-    expect("broken presets", "presets" in run(d, "build", code=2))
+    out = run(d, "build", code=2)
+    expect("broken presets", "cannot read the presets: " in out and "CMakePresets.json" in out, out)
     (d / "CMakePresets.json").unlink()
 
     # A build directory that somebody else made, with only one configuration.

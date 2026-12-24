@@ -219,7 +219,9 @@ namespace cli
           why = "--target needs a CMakePresets.json with a preset for " + w.target;
         return "";
       }
-      const std::string text = output_of("cmake", {"--list-presets"});
+      const std::string log = fs::absolute("out/auxid-build/presets.log").string();
+      const int code = run("cmake", {"--list-presets"}, log);
+      const std::string text = read(log).value_or("");
       Args names;
       SmallVector<StringRef> lines;
       StringRef(text).split(lines, '\n');
@@ -231,9 +233,17 @@ namespace cli
         for (const std::string &n : names) // The project's own come before those of libraries.
           if (n == s || StringRef(n).ends_with("-" + s))
             return n;
-      if (!w.target.empty() || text.empty())
-        why = text.empty() ? "CMake cannot read the presets. 'cmake --list-presets' says why"
-                           : "there is no preset for " + w.target + ". 'cmake --list-presets' lists all of them";
+      if (code == 127)
+        why = "CMake was not found. 'auxid doctor' says what is needed";
+      else if (code != 0)
+      {
+        // It says what is wrong, and then where.
+        const size_t at = text.find("CMake Error: ");
+        why = "CMake cannot read the presets: " +
+              StringRef(at == std::string::npos ? text : text.substr(at + 13)).trim().str();
+      }
+      else if (!w.target.empty())
+        why = "there is no preset for " + w.target + ". 'cmake --list-presets' lists all of them";
       return ""; // They may only be for other things, such as packages.
     }
 
