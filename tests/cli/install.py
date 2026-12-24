@@ -60,6 +60,14 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = run(here, validator, "prove", "isqrt.cpp", "--", *FLAGS, f"-I{prefix}/include")
     expect("prove", code == 0, out)
 
+    code, out = run(here, auxid, "help", "String::try_reserve")
+    expect("help", code == 0 and "try_reserve(usize new_cap)" in out and str(ROOT) not in out.replace(str(prefix), ""), out)
+    if os.name != "nt":
+        pages = sorted(p.name for p in (prefix / "share/man/man1").iterdir())
+        page = (prefix / "share/man/man1/auxid.1").read_text()
+        expect("pages for man", pages == ["auxid-migrate.1", "auxid-validator.1", "auxid.1"] and ".SH NAME\nauxid \\- " in page
+               and "```" not in page and "](" not in page, pages)
+
     marked = prefix / "share/auxid/templates/common/README.md"
     if len(sys.argv) < 3:
         marked.write_text(marked.read_text() + "\nfrom the installed one\n")

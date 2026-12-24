@@ -11,6 +11,7 @@
 
 #include "create.hpp"
 #include "database.hpp"
+#include "help.hpp"
 #include "paint.hpp"
 #include "places.hpp"
 #include "project.hpp"
@@ -496,6 +497,7 @@ namespace
       "  explain [rules]     say what rules want\n"
       "  migrate <command>   move a project to Strict: report, baseline, check, fix, remove\n"
       "  debug <question>    ask about one run of a program: why, hang or who\n"
+      "  help <topic>        look something up: a rule, a guide, or a part of Auxid such as String::append\n"
       "  doctor              say what is missing on this computer\n"
       "  version             say which version this is\n"
       "\n"
@@ -518,6 +520,8 @@ auto main(int argc, const char **argv) -> int
     return cli::make_project(given);
   if (command == "add")
     return cli::add_files(given);
+  if (command == "help" && !given.empty())
+    return cli::help(given);
   if (command == "doctor")
     return doctor(argv[0]);
   if (command == "debug")

@@ -56,6 +56,16 @@ namespace av
     return place("templates", "templates");
   }
 
+  auto docs_dir() -> std::string
+  {
+    return place("docs", "docs");
+  }
+
+  auto library_dir() -> std::string
+  {
+    return place("library", "libauxid");
+  }
+
   auto debug_script() -> std::string
   {
     return place("debug.py", "src/cli/debug.py");

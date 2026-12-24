@@ -52,6 +52,10 @@ module;
 module @NAME@;
 ```
 
+## Look things up
+
+`auxid help HashMap` lists the members of a class of Auxid, and `auxid help HashMap::get` says more about one, with an example. It is offline, and shorter than reading the source in `libauxid`. It also knows macros (`auxid help AU_IN`) and the rules (`auxid help lambdas`).
+
 ## Do not do this without asking a person
 
 - `AU_TRUSTED`, `AU_UNSAFE`, `AU_SEND` or `AU_SYNC`. They tell the validator to believe something that it cannot check.

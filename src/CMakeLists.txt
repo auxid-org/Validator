@@ -49,8 +49,28 @@ add_subdirectory(cli)
 # What the tools need while they run. src/shared/places.cpp has the same list. To install only this and not a part of
 # LLVM: cmake --install <build> --component auxid
 install(DIRECTORY validator/lean "${auxid_cli_ROOT}/templates" DESTINATION share/auxid COMPONENT auxid)
+install(DIRECTORY "${auxid_cli_ROOT}/docs" DESTINATION share/auxid COMPONENT auxid)
+# For `auxid help`, which reads the declarations and the tests that show how they are used.
+set(library "${auxid_cli_ROOT}/libauxid")
+install(DIRECTORY "${library}/docs" DESTINATION share/auxid/library COMPONENT auxid)
+install(FILES "${library}/README.md" DESTINATION share/auxid/library COMPONENT auxid)
+install(DIRECTORY "${library}/src/ixx" DESTINATION share/auxid/library/src COMPONENT auxid)
+install(DIRECTORY "${library}/include/auxid" DESTINATION share/auxid/library/include COMPONENT auxid
+        FILES_MATCHING PATTERN "*.hpp" PATTERN vendor EXCLUDE)
+install(DIRECTORY "${library}/tests/cpp" DESTINATION share/auxid/library/tests COMPONENT auxid)
 install(FILES cli/debug.py "${auxid_cli_ROOT}/lean-toolchain" DESTINATION share/auxid COMPONENT auxid)
 install(DIRECTORY "${auxid_cli_RESOURCE_DIR}/include" DESTINATION share/auxid/clang COMPONENT auxid)
 install(FILES "${auxid_cli_LLVM_LICENSE}" DESTINATION share/auxid RENAME LICENSE-LLVM COMPONENT auxid) # It is inside.
 install(DIRECTORY "${auxid_cli_ROOT}/include/auxid" DESTINATION include COMPONENT auxid)
 install(FILES "${auxid_cli_ROOT}/LICENSE-APACHE" "${auxid_cli_ROOT}/LICENSE-MIT" DESTINATION share/auxid COMPONENT auxid)
+
+# The pages for `man` are made from the docs by the program itself. This is last, because it needs everything above.
+install(CODE [[
+    set(root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+    if(NOT CMAKE_HOST_WIN32)
+        execute_process(COMMAND "${root}/bin/auxid" help "--man=${root}/share/man/man1" RESULT_VARIABLE failed)
+        if(failed)
+            message(FATAL_ERROR "the pages for man could not be written")
+        endif()
+    endif()
+]] COMPONENT auxid)

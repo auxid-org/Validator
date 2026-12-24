@@ -10,6 +10,8 @@
 auxid_add_tool(auxid
     ask.cpp
     create.cpp
+    help.cpp
+    library.cpp
     main.cpp
     project.cpp
     toml.cpp
