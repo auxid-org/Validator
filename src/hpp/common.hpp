@@ -426,6 +426,8 @@ private:
   // Whether a char pointer surely points at text that ends in a null character.
   auto is_terminated(const clang::Expr *e) -> bool;
   auto check_promise(Unit &unit, const clang::FunctionDecl *f) -> void;
+  // Warns if `f` is trusted code that needs more from a pointer than Strict code has to give, and does not say so.
+  auto check_marks(Unit &unit, const clang::FunctionDecl *f) -> void;
 
   // ---- Threads
 

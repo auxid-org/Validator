@@ -243,9 +243,10 @@ AU_NEEDS_TRUSTED("i is below size()") auto get_unchecked(std::size_t i) const ->
 auto open(AU_NULL_TERMINATED const char *path) -> File;
 ```
 
-- **`AU_NEEDS_TRUSTED("the promise")`**: only trusted code may call the function, or take its address. This is Rust's `unsafe fn`. A constructor with this mark is also found when a template calls it, as in `optional<View>().emplace(p, 100)`.
+- **`AU_NEEDS_TRUSTED("the promise")`**: only trusted code may call the function, or take its address. It can also stand at the parameter that it is about. This is Rust's `unsafe fn`. A constructor with this mark is also found when a template calls it, as in `optional<View>().emplace(p, 100)`.
 - **`AU_NULL_TERMINATED`** on a `const char *` parameter: the argument has to be a string literal, `c_str()`, or something else with this mark. On a function, it says this about its result. In a template it only counts for types that are char pointers. Text inside another object, such as a `pair`, is not followed.
-- **Nothing finds a mark that was forgotten.** If a `SAFETY` reason says "the caller", the function probably needs one.
+- **A forgotten mark is a warning (`missing-mark`)** if a trusted function takes a raw pointer, and Strict code could call it with a wrong one: it reads the pointer without comparing it with null, uses it as an array, or passes it to a library. What happens to a pointer that is stored is not followed.
+- **Nothing finds other forgotten marks**, such as for an index. If a `SAFETY` reason says "the caller", the function probably needs one.
 
 ## Projects with modules
 

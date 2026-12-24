@@ -226,7 +226,138 @@ namespace av
       look.TraverseDecl(const_cast<FunctionDecl *>(def));
       return look.uses == look.reads;
     }
+
+    // What a function does with a pointer that it gets.
+    struct PointerUses : RecursiveASTVisitor<PointerUses>
+    {
+      Unit *unit;
+      const ParmVarDecl *p;
+      bool checked = false; // Compared with null.
+      SourceLocation read;  // As one object,
+      SourceLocation many;  // as an array,
+      SourceLocation given; // or by code that knows more about it than its type says.
+
+      auto is_it(const Expr *e) const -> bool
+      {
+        const auto *r = dyn_cast<DeclRefExpr>(e->IgnoreParenCasts());
+        return r && r->getDecl() == p;
+      }
+
+      static auto first(SourceLocation &place, const Expr *e) -> void
+      {
+        if (place.isInvalid())
+          place = e->getExprLoc();
+      }
+
+      // AU_REQUIRES and AU_ASSERT do nothing in an ordinary build.
+      auto TraverseCallExpr(CallExpr *e) -> bool
+      {
+        const FunctionDecl *f = e->getDirectCallee();
+        return (f && is_macro_helper(f)) || RecursiveASTVisitor::TraverseCallExpr(e);
+      }
+
+      auto VisitCastExpr(CastExpr *e) -> bool
+      {
+        checked = checked || (e->getCastKind() == CK_PointerToBoolean && is_it(e->getSubExpr()));
+        return true;
+      }
+
+      auto VisitUnaryOperator(UnaryOperator *e) -> bool
+      {
+        if (is_it(e->getSubExpr()))
+        {
+          if (e->getOpcode() == UO_Deref)
+            first(read, e);
+          else if (e->isIncrementDecrementOp())
+            first(many, e);
+        }
+        return true;
+      }
+
+      auto VisitMemberExpr(MemberExpr *e) -> bool
+      {
+        if (e->isArrow() && is_it(e->getBase()))
+          first(read, e);
+        return true;
+      }
+
+      auto VisitArraySubscriptExpr(ArraySubscriptExpr *e) -> bool
+      {
+        if (is_it(e->getBase()))
+          first(many, e);
+        return true;
+      }
+
+      auto VisitBinaryOperator(BinaryOperator *e) -> bool
+      {
+        const bool left = is_it(e->getLHS());
+        const bool right = is_it(e->getRHS());
+        if (!left && !right)
+          return true;
+        const Expr *other = left ? e->getRHS() : e->getLHS();
+        if (e->isEqualityOp())
+          checked = checked || other->isNullPointerConstant(unit->ctx, Expr::NPC_ValueDependentIsNotNull);
+        else if (e->isAdditiveOp() || e->isRelationalOp() || (left && e->isCompoundAssignmentOp()))
+          first(many, e);
+        return true;
+      }
+
+      auto VisitCallExpr(CallExpr *e) -> bool
+      {
+        const FunctionDecl *f = e->getDirectCallee();
+        // The project's own functions get a warning of their own, unless they say what they need.
+        if (!f || (unit->profile_of(f) != Profile::System && !caller_promise(f)) || passes_on(e))
+          return true;
+        for (const Expr *a : e->arguments())
+          if (is_it(a) && a->getType()->isPointerType())
+            first(given, a);
+        return true;
+      }
+    };
   } // namespace
+
+  auto check_marks(Unit &unit, const FunctionDecl *f) -> void
+  {
+    const FunctionDecl *def = nullptr;
+    if (!f->hasBody(def) || caller_promise(f))
+      return;
+    const Profile profile = unit.profile_of(def);
+    if (unit.origin_of(def->getLocation()) != Origin::Project ||
+        (!trusted_reason(def) && profile != Profile::Trusted) || def->isMain())
+      return;
+    const FunctionDecl *written = pattern_of(def);
+    for (unsigned i = 0; i < def->getNumParams(); ++i)
+    {
+      const ParmVarDecl *p = def->getParamDecl(i);
+      const auto w = written_index(written, def, i);
+      // Strict code cannot pass a pointer to something that can be changed. And if T is a pointer, the author of
+      // f(T x) did not know it.
+      if (!w || !p->getType()->isPointerType() || !p->getType()->getPointeeType().isConstQualified() ||
+          p->getType()->isFunctionPointerType() || !written->getParamDecl(*w)->getType()->isPointerType() ||
+          wants_text(written, *w))
+        continue;
+      PointerUses uses;
+      uses.unit = &unit;
+      uses.p = p;
+      uses.TraverseDecl(const_cast<FunctionDecl *>(def));
+      const std::string name = "'" + p->getNameAsString() + "'";
+      const auto line = [&](SourceLocation at) { return " in line " + std::to_string(unit.note(at, "").line); };
+      const std::string anything =
+          std::string(", but Strict code can pass null, or the address of a single ") +
+          (is_char_pointer(p->getType()) ? "character. Write AU_NULL_TERMINATED or AU_NEEDS_TRUSTED"
+                                         : "object. Take a std::span, or write AU_NEEDS_TRUSTED");
+      std::string text;
+      if (uses.many.isValid())
+        text = name + " is used as an array" + line(uses.many) + anything;
+      else if (uses.given.isValid())
+        text = name + " is passed on" + line(uses.given) + " to a function that may need more" + anything;
+      else if (uses.read.isValid() && !uses.checked)
+        text = name + " is read" + line(uses.read) +
+               " and never compared with null, but Strict code can pass null. Take a reference, or check it first";
+      if (!text.empty())
+        unit.warning(p->getLocation(), "missing-mark", text);
+    }
+  }
 
   auto terminated_text(const FunctionDecl *f) -> std::string
   {
@@ -290,19 +421,29 @@ namespace av
 
   auto caller_promise(const FunctionDecl *f) -> std::optional<std::string>
   {
-    const FunctionDecl *written = pattern_of(f);
-    for (const FunctionDecl *d : {f, written})
+    const auto promise_at = [](const Decl *d) -> std::optional<std::string> {
+      if (d->hasAttrs())
+        for (const auto *a : d->specific_attrs<AnnotateAttr>())
+          if (a->getAnnotation() == "au::needs_trusted")
+          {
+            const Expr *e = a->args_size() ? *a->args_begin() : nullptr;
+            if (const auto *c = dyn_cast_or_null<ConstantExpr>(e))
+              e = c->getSubExpr();
+            const auto *s = e ? dyn_cast<StringLiteral>(e->IgnoreParenImpCasts()) : nullptr;
+            return s ? s->getString().str() : std::string();
+          }
+      return std::nullopt;
+    };
+    for (const FunctionDecl *d : {f, pattern_of(f)})
       for (const FunctionDecl *r : d->redecls())
-        if (r->hasAttrs())
-          for (const auto *a : r->specific_attrs<AnnotateAttr>())
-            if (a->getAnnotation() == "au::needs_trusted")
-            {
-              const Expr *e = a->args_size() ? *a->args_begin() : nullptr;
-              if (const auto *c = dyn_cast_or_null<ConstantExpr>(e))
-                e = c->getSubExpr();
-              const auto *s = e ? dyn_cast<StringLiteral>(e->IgnoreParenImpCasts()) : nullptr;
-              return s ? s->getString().str() : std::string();
-            }
+      {
+        if (auto promise = promise_at(r))
+          return promise;
+        // It may also stand at the parameter that it is about.
+        for (const ParmVarDecl *p : r->parameters())
+          if (auto promise = promise_at(p))
+            return promise;
+      }
     return std::nullopt;
   }
 
@@ -316,6 +457,7 @@ namespace av
                  {unit.note(f->getLocation(), "it is declared here")});
       return false;
     }
+    check_marks(unit, f);
     const auto unknown_text = [&](const Expr *a) {
       unit.error(a->getExprLoc(), "raw-pointer",
                  "'" + f->getQualifiedNameAsString() +

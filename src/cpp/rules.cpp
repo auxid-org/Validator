@@ -74,6 +74,10 @@ namespace av
          "Write AU_IN(a) on the parameter and on the result that comes from it, or AU_LIFETIME(a) on the class. "
          "AU_IN(self) is the object, and AU_IN(static) is valid for the whole program.",
          2},
+        {"missing-mark",
+         "This trusted code does not say what its pointer has to be, so Strict code may call it with any.",
+         "Take a reference or a std::span. Or write AU_NULL_TERMINATED before text, or "
+         "AU_NEEDS_TRUSTED(\"what the caller promises\") before the function."},
         {"missing-return", "Every path must return a value, and a [[noreturn]] function must never return.",
          "Add the missing return, or remove [[noreturn]]."},
         {"module", "auvld reads compiled modules. They must be up to date, and keep their lifetimes.",

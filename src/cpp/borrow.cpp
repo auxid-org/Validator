@@ -6125,6 +6125,9 @@ namespace av
           return true;
         }
         check_promise(m_unit, f);
+        // Others only matter if Strict code calls them, and are looked at then.
+        if (f->isExternallyVisible() && f->getAccess() != AS_private)
+          check_marks(m_unit, f);
         if (const auto reason = trusted_reason(f))
         {
           if (reason->empty())
