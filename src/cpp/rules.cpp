@@ -81,7 +81,9 @@ namespace av
         {"missing-return", "Every path must return a value, and a [[noreturn]] function must never return.",
          "Add the missing return, or remove [[noreturn]]."},
         {"module", "auvld reads compiled modules. They must be up to date, and keep their lifetimes.",
-         "Build the project again. For auvld, use a build directory of its own that defines __auxid_validator__.", 1},
+         "Give auvld the build directory with -p. If compile_commands.json has the module's source, auvld compiles it "
+         "itself. Otherwise build that module again, with -D__auxid_validator__.",
+         1},
         {"move-const", "std::move of something const copies it.", "Remove the const, or the std::move."},
         {"move-from-borrow", "Moving out of something borrowed leaves a hole in what somebody else owns.",
          "Assign it a new value before the function returns, or take it by value."},

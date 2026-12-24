@@ -250,20 +250,30 @@ auto open(AU_NULL_TERMINATED const char *path) -> File;
 
 ## Projects with modules
 
-Modules must be compiled by the same major version of Clang that auvld is built from, which is 23. Packaged versions also put a revision in every module, and only read those with the same one. auvld takes over the revision of the compiler that builds it, so build it with the Clang that builds your modules.
+Only the Clang that compiled a module can read it, and the module only keeps its annotations if `__auxid_validator__` was defined. auvld uses the modules of your build if both are right and none of their source files has changed since. Otherwise it compiles them itself, to a temporary directory, and says so:
 
-A compiled module only keeps its annotations if it was built with `-D__auxid_validator__`. Without them the checker would accept wrong code, so it reports an error for each such module. Give the validator its own build directory:
+```
+modules: auvld compiled 14, because those of the build were compiled without __auxid_validator__
+```
+
+So any build directory will do, even one that was only configured. It needs `compile_commands.json`, and the flags that Strict asks of the program itself:
 
 ```bash
-cmake -B build-validator -G Ninja "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST -fsanitize=undefined -fsanitize-trap=undefined" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake -B build -G Ninja "-DCMAKE_CXX_FLAGS=-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST -fsanitize=undefined -fsanitize-trap=undefined" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+auvld check -p build src/*.cpp
 ```
+
+- **The files that define the modules must be in `compile_commands.json`**, because that is where auvld finds them. A module of an installed library is not, so it still has to fit.
+- **To save those seconds**, give auvld a build directory of its own that defines `__auxid_validator__`, and build auvld with the Clang that builds your modules. It takes over the revision of that compiler.
+- **Without a build directory**, as in `auvld check a.cpp -- -fmodule-file=text=text.pcm`, a module that does not fit is an error.
+- **If two targets have a module of the same name**, auvld takes the one that the build says, or else the one in the same target, or else the one with the most similar flags.
 
 ## Running it with sanitizers
 
 The checks above read the code. `--sanitize` also builds it again with sanitizers in a temporary directory and runs it. That covers trusted code too, but only finds mistakes that happen during that run. It is off unless you ask for it, because it runs your program and takes as long as a full build.
 
 ```bash
-auvld check --sanitize -p build-validator src/main.cpp
+auvld check --sanitize -p build src/main.cpp
 ```
 
 - **A CMake project** (`-p`) is configured with the same settings, built, and its tests are run with `ctest`. Your build directory is not changed.
@@ -598,7 +608,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 | `sanitize` | `--sanitize` finds mistakes that only show when the code runs, including false `AU_REQUIRES`, `AU_ENSURES`, `AU_INVARIANT` and `AU_ASSERT`, in single files and in projects |
 | `proofs` | The examples are proven. Broken C++ and dishonest proofs are refused |
 | `compare` | C++ functions and their Lean translations give the same results, and panic exactly where C++ is undefined |
-| `modules` | Lifetimes are read from imported modules, and a module built without them is an error |
+| `modules` | Lifetimes are read from imported modules, and auvld compiles the modules itself if those of the build are missing or of no use |
 | `normal` | Ordinary builds get no warnings and the same machine code as with no macros |
 
 ## License

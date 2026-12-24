@@ -21,6 +21,7 @@ add_executable(auvld
     cpp/inputs.cpp
     cpp/lean.cpp
     cpp/link.cpp
+    cpp/modules.cpp
     cpp/promises.cpp
     cpp/rules.cpp
     cpp/sanitize.cpp

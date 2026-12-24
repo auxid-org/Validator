@@ -1,0 +1,419 @@
+// auvld: builds the C++20 modules that the checked files need.
+//
+// Copyright (C) 2026 I-A-S (ias@iasoft.dev)
+// Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)
+//
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
+// Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
+
+// Only the Clang that made a compiled module can read it, and the annotations are only in there if the macros were on.
+// So most builds leave modules that auvld cannot use. It then compiles them again, with the Clang inside auvld. All it
+// needs is the compile command of each file, which exists as soon as the project is configured.
+
+#include "modules.hpp"
+
+#include <clang/Basic/FileManager.h>
+#include <clang/Frontend/FrontendActions.h>
+#include <clang/Frontend/TextDiagnosticPrinter.h>
+#include <clang/Lex/DependencyDirectivesScanner.h>
+#include <clang/Lex/PreprocessorOptions.h>
+#include <clang/Serialization/ASTReader.h>
+#include <clang/Serialization/ModuleCache.h>
+#include <clang/Tooling/Tooling.h>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/raw_ostream.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <set>
+
+using namespace clang;
+using namespace clang::tooling;
+namespace fs = std::filesystem;
+namespace scan = clang::dependency_directives_scan;
+
+namespace av
+{
+  namespace
+  {
+    constexpr llvm::StringRef MODULE_FILE = "-fmodule-file=";
+    constexpr llvm::StringRef MODULE_OUTPUT = "-fmodule-output=";
+
+    // One compile command, and what its file says about modules.
+    struct Command
+    {
+      std::string file;
+      std::string directory;
+      std::string object;
+      CommandLineArguments args;
+      std::string name;                         // Of the module or partition that others can import from it.
+      std::vector<std::string> imports;         // Everything it names, even inside an #if that is off.
+      std::string output;                       // Where the build puts the compiled module,
+      std::map<std::string, std::string> given; // and where it finds the others.
+      std::string built;                        // Where auvld put it.
+      bool tried = false;
+    };
+
+    auto full_path(const std::string &path, const std::string &directory) -> std::string
+    {
+      return (fs::path(directory) / path).lexically_normal().string();
+    }
+
+    // Finds the module declarations and imports in the text of a file.
+    auto read_names(llvm::StringRef text, Command &c) -> void
+    {
+      if (!text.contains("module") && !text.contains("import"))
+        return;
+      llvm::SmallVector<scan::Token> tokens;
+      llvm::SmallVector<scan::Directive> directives;
+      if (scanSourceForDependencyDirectives(text, tokens, directives))
+        return;
+      std::string primary; // Without the partition.
+      for (const scan::Directive &d : directives)
+      {
+        const bool declares = d.Kind == scan::cxx_module_decl || d.Kind == scan::cxx_export_module_decl;
+        if (!declares && d.Kind != scan::cxx_import_decl && d.Kind != scan::cxx_export_import_decl)
+          continue;
+        std::string name;
+        bool started = false;
+        for (const scan::Token &t : d.Tokens)
+        {
+          const llvm::StringRef word = text.substr(t.Offset, t.Length);
+          if (!started)
+            started = word == "module" || word == "import";
+          else if (t.isOneOf(tok::raw_identifier, tok::identifier, tok::period, tok::colon) || word == ":" ||
+                   word == ".")
+            name += word.str();
+          else
+            break; // The end, an attribute, or a header.
+        }
+        if (name.empty() || name == ":private")
+          continue;
+        if (!declares)
+          c.imports.push_back(name[0] == ':' ? primary + name : name);
+        else
+        {
+          primary = name.substr(0, name.find(':'));
+          if (d.Kind == scan::cxx_export_module_decl || name != primary)
+            c.name = name;
+          else
+            c.imports.push_back(primary); // What implements a module sees its interface.
+        }
+      }
+    }
+
+    // The directory of the CMake target that an object belongs to, such as src/CMakeFiles/libauxid.dir/.
+    auto target_of(const std::string &object) -> std::string
+    {
+      const size_t at = object.find(".dir/");
+      return at == std::string::npos ? "" : object.substr(0, at + 5);
+    }
+
+    auto is_about_modules(llvm::StringRef arg) -> bool
+    {
+      for (const llvm::StringRef s : {MODULE_FILE, MODULE_OUTPUT, llvm::StringRef("-fmodules-ts"),
+                                      llvm::StringRef("-fmodule-mapper="), llvm::StringRef("-fdeps-format=")})
+        if (arg.starts_with(s))
+          return true;
+      return arg.starts_with("@") && arg.ends_with(".modmap"); // Only there after a build.
+    }
+
+    // Why auvld cannot use a compiled module of the build. Empty if it can.
+    auto problem_with(const std::string &path) -> std::string
+    {
+      struct Listener : ASTReaderListener
+      {
+        fs::file_time_type made;
+        bool same_clang = true;
+        bool marked = false;
+        std::string newer;
+
+        auto ReadFullVersionInformation(StringRef version) -> bool override
+        {
+          same_clang = !ASTReaderListener::ReadFullVersionInformation(version);
+          return !same_clang;
+        }
+
+        auto ReadPreprocessorOptions(const PreprocessorOptions &o, StringRef, bool, bool, std::string &)
+            -> bool override
+        {
+          for (const auto &[macro, undefined] : o.Macros)
+            marked = marked || (!undefined && StringRef(macro).starts_with("__auxid_validator__"));
+          return false;
+        }
+
+        auto needsInputFileVisitation() -> bool override
+        {
+          return true;
+        }
+
+        // Clang calls this one for modules, and not visitInputFile.
+        auto visitInputFileAsRequested(StringRef, StringRef name, bool, bool, time_t, bool) -> bool override
+        {
+          std::error_code failed;
+          if (const auto time = fs::last_write_time(name.str(), failed); failed || time > made)
+            newer = name.str();
+          return newer.empty();
+        }
+      };
+
+      std::error_code failed;
+      Listener listener;
+      listener.made = fs::last_write_time(path, failed);
+      if (failed)
+        return "the project was not built";
+      FileManager files{FileSystemOptions()};
+      PCHContainerOperations containers;
+      const auto cache = createCrossProcessModuleCache();
+      const bool bad = ASTReader::readASTFileControlBlock(path, files, *cache, *containers.getReaderOrNull("raw"),
+                                                          false, listener, false);
+      if (!listener.same_clang)
+        return "another version of Clang made those of the build";
+      if (!listener.newer.empty())
+        return "those of the build are older than " + fs::path(listener.newer).filename().string();
+      if (bad)
+        return "those of the build could not be read";
+      return listener.marked ? "" : "those of the build were compiled without __auxid_validator__";
+    }
+  } // namespace
+
+  struct Modules::State
+  {
+    std::vector<Command> commands;
+    std::map<std::string, std::vector<size_t>> by_name; // Two targets can compile the same module.
+    std::vector<std::string> extra;
+    llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> disk;
+    std::string directory; // Where the built ones are. Empty if none are.
+    std::string why;
+    unsigned built = 0;
+    std::string failures; // What Clang said about those that could not be compiled.
+
+    // The command that compiles the module that `c` means by `name`.
+    auto find(const Command &c, const std::string &name) const -> std::optional<size_t>
+    {
+      const auto at = by_name.find(name);
+      if (at == by_name.end())
+        return std::nullopt;
+      if (const auto given = c.given.find(name); given != c.given.end())
+      {
+        for (const size_t i : at->second)
+          if (commands[i].output == given->second)
+            return i;
+      }
+      else if (!c.given.empty())
+        return std::nullopt; // The build knows what the file imports, so this is inside an #if that is off.
+      const std::string target = target_of(c.object);
+      const std::set<std::string> flags(c.args.begin(), c.args.end());
+      std::optional<size_t> best;
+      size_t least = 0;
+      for (const size_t i : at->second)
+      {
+        const Command &m = commands[i];
+        if (!target.empty() && target_of(m.object) == target)
+          return i;
+        // The one that is compiled most alike.
+        size_t differences = 0;
+        const std::set<std::string> others(m.args.begin(), m.args.end());
+        for (const std::string &f : flags)
+          differences += llvm::StringRef(f).starts_with("-") && !others.count(f);
+        for (const std::string &f : others)
+          differences += llvm::StringRef(f).starts_with("-") && !flags.count(f);
+        if (!best || differences < least)
+        {
+          best = i;
+          least = differences;
+        }
+      }
+      return best;
+    }
+
+    // Everything that `c` imports, also through others. Two targets can compile the same module, and the one that is
+    // nearest to `c` counts. Another one can only come in through an import that is off here.
+    auto needs(const Command &c) const -> std::vector<size_t>
+    {
+      std::vector<size_t> out;
+      std::set<std::string> seen = {c.name};
+      const auto add = [&](const Command &from) {
+        for (const std::string &name : from.imports)
+          if (const auto i = find(from, name); i && seen.insert(name).second)
+            out.push_back(*i);
+      };
+      add(c);
+      for (size_t i = 0; i < out.size(); ++i)
+        add(commands[out[i]]);
+      return out;
+    }
+
+    auto point(const CommandLineArguments &args, const Command &c) const -> CommandLineArguments
+    {
+      CommandLineArguments out;
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        const llvm::StringRef arg = args[i];
+        if (arg.starts_with(MODULE_FILE))
+        {
+          // One that no command here makes, such as a module of an installed library.
+          const std::string name = arg.drop_front(MODULE_FILE.size()).split('=').first.str();
+          if (!by_name.count(name))
+            out.push_back(args[i]);
+        }
+        else if (arg == "-x" && i + 1 < args.size() && !c.name.empty())
+          ++i;
+        else if (!is_about_modules(arg))
+          out.push_back(args[i]);
+      }
+      std::vector<std::string> own;
+      for (const size_t i : needs(c))
+        if (!commands[i].built.empty())
+          own.push_back(MODULE_FILE.str() + commands[i].name + "=" + commands[i].built);
+      if (!c.name.empty())
+        own.insert(own.end(), {"-x", "c++-module"}); // Before the file.
+      out.insert(out.begin() + 1, own.begin(), own.end());
+      return out;
+    }
+
+    auto build(Command &c) -> void
+    {
+      if (std::exchange(c.tried, true))
+        return;
+      for (const size_t i : needs(c))
+        build(commands[i]);
+      const std::string path = directory + "/" + std::to_string(&c - commands.data()) + ".pcm";
+      CommandLineArguments args = getClangStripOutputAdjuster()(c.args, c.file);
+      args = getClangStripDependencyFileAdjuster()(args, c.file);
+      llvm::erase(args, "-c");
+      args = point(args, c);
+      args.insert(args.begin() + 1, extra.begin(), extra.end());
+      args.insert(args.begin() + 1, {"--precompile", "-o", path});
+      args = getInsertArgumentAdjuster("-Wno-everything", ArgumentInsertPosition::END)(args, c.file);
+      FileSystemOptions where;
+      where.WorkingDir = c.directory;
+      disk->setCurrentWorkingDirectory(c.directory);
+      const llvm::IntrusiveRefCntPtr<FileManager> files(new FileManager(where, disk));
+      std::string said;
+      llvm::raw_string_ostream out(said);
+      DiagnosticOptions how;
+      TextDiagnosticPrinter printer(out, how);
+      ToolInvocation run(args, std::make_unique<GenerateModuleInterfaceAction>(), files.get());
+      run.setDiagnosticConsumer(&printer);
+      if (run.run() && fs::exists(path))
+      {
+        c.built = path;
+        ++built;
+      }
+      else
+        failures += said + "auvld could not compile the module '" + c.name + "' from " + c.file + "\n";
+    }
+
+    auto command_for(llvm::StringRef file, const std::string &dir, const std::string &object) const -> const Command *
+    {
+      const std::string path = full_path(file.str(), dir);
+      const Command *found = nullptr;
+      for (const Command &c : commands)
+        if (c.file == path && (!found || c.object == full_path(object, dir)))
+          found = &c;
+      return found;
+    }
+  };
+
+  Modules::Modules(const CompilationDatabase &all, const std::vector<std::string> &files,
+                   std::vector<std::string> extra, llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> disk)
+      : m_state(std::make_unique<State>())
+  {
+    State &s = *m_state;
+    s.extra = std::move(extra);
+    s.disk = std::move(disk);
+    for (const CompileCommand &from : all.getAllCompileCommands())
+    {
+      Command c;
+      c.directory = from.Directory;
+      c.file = full_path(from.Filename, c.directory);
+      c.args = from.CommandLine;
+      for (size_t i = 0; i < c.args.size(); ++i)
+      {
+        const llvm::StringRef arg = c.args[i];
+        if (arg == "-o" && i + 1 < c.args.size())
+          c.object = full_path(c.args[i + 1], c.directory);
+        else if (arg.starts_with(MODULE_OUTPUT))
+          c.output = full_path(arg.drop_front(MODULE_OUTPUT.size()).str(), c.directory);
+        else if (arg.starts_with(MODULE_FILE))
+        {
+          const auto [name, path] = arg.drop_front(MODULE_FILE.size()).split('=');
+          if (!path.empty())
+            c.given.emplace(name.str(), full_path(path.str(), c.directory));
+        }
+      }
+      if (const auto text = s.disk->getBufferForFile(c.file))
+        read_names((*text)->getBuffer(), c);
+      if (!c.name.empty())
+        s.by_name[c.name].push_back(s.commands.size());
+      s.commands.push_back(std::move(c));
+    }
+    if (s.by_name.empty())
+      return;
+
+    std::set<std::string> checked;
+    for (const std::string &f : files)
+      checked.insert(full_path(f, fs::current_path().string()));
+    std::set<size_t> needed;
+    std::map<std::string, std::string> looked_at;
+    for (const Command &c : s.commands)
+      if (checked.count(c.file))
+        for (const size_t i : s.needs(c))
+        {
+          needed.insert(i);
+          const auto given = c.given.find(s.commands[i].name);
+          const std::string path = given == c.given.end() ? "" : given->second;
+          const auto [at, fresh] = looked_at.try_emplace(path);
+          if (fresh)
+            at->second = path.empty() ? "the project was not built with Clang" : problem_with(path);
+          if (s.why.empty())
+            s.why = at->second;
+        }
+    if (s.why.empty())
+      return;
+
+    llvm::SmallString<128> made;
+    if (llvm::sys::fs::createUniqueDirectory("auvld-modules", made))
+      return;
+    s.directory = made.str().str();
+    const auto before = s.disk->getCurrentWorkingDirectory();
+    for (const size_t i : needed)
+      s.build(s.commands[i]);
+    if (before)
+      s.disk->setCurrentWorkingDirectory(*before);
+  }
+
+  Modules::~Modules()
+  {
+    if (!m_state->directory.empty())
+      llvm::sys::fs::remove_directories(m_state->directory);
+  }
+
+  auto Modules::adjust(const CommandLineArguments &args, llvm::StringRef file, const std::string &directory,
+                       const std::string &object) const -> CommandLineArguments
+  {
+    if (m_state->directory.empty())
+      return args;
+    const Command *c = m_state->command_for(file, directory, object);
+    if (!c)
+      return args;
+    CommandLineArguments out = m_state->point(args, *c);
+    out.insert(out.begin() + 1, "-D__auxid_validator__"); // As in the modules.
+    return out;
+  }
+
+  auto Modules::failures() const -> const std::string &
+  {
+    return m_state->failures;
+  }
+
+  auto Modules::summary() const -> std::string
+  {
+    const State &s = *m_state;
+    return s.built == 0 ? "" : "modules: auvld compiled " + std::to_string(s.built) + ", because " + s.why;
+  }
+} // namespace av

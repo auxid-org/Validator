@@ -10,6 +10,7 @@
 #include "agent.hpp"
 #include "hints.hpp"
 #include "link.hpp"
+#include "modules.hpp"
 #include "rules.hpp"
 #include "sanitize.hpp"
 #include "system.hpp"
@@ -789,6 +790,7 @@ auto main(int argc, const char **argv) -> int
   const char *sdk = std::getenv("SDKROOT");
   extra.push_back(sdk ? sdk : "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
 #endif
+  const av::Modules modules(parsed->getCompilations(), parsed->getSourcePathList(), extra, disk);
   // One source file can be compiled into several programs, so files are told apart by what they are compiled into.
   tool.clearArgumentsAdjusters();
   tool.appendArgumentsAdjuster([&results](const CommandLineArguments &args, StringRef file) {
@@ -806,6 +808,10 @@ auto main(int argc, const char **argv) -> int
   tool.appendArgumentsAdjuster([disk, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
     const auto here = disk->getCurrentWorkingDirectory(); // Clang goes to the directory of the command first.
     return complete_paths(args, file, here ? *here : "", start);
+  });
+  tool.appendArgumentsAdjuster([&, start = fs::current_path()](const CommandLineArguments &args, StringRef file) {
+    const auto here = disk->getCurrentWorkingDirectory();
+    return modules.adjust(args, file, here ? *here : start.string(), results.object);
   });
   std::vector<av::HintCommand> hint_commands;
   if (g_hints)
@@ -833,6 +839,8 @@ auto main(int argc, const char **argv) -> int
   options.inputs = g_inputs.getNumOccurrences() != 0 ? g_inputs.getValue() : options.find_promises ? 200 : 0;
   Factory factory(results, options);
   const int status = tool.run(&factory);
+  if (status != 0)
+    llvm::errs() << modules.failures();
   av::SanitizeResult sanitized{true, ""};
   if (status == 0 && g_sanitize != "off")
     sanitized = av::sanitize(results, sanitize_options(*parsed, fixed_flags));
@@ -902,7 +910,8 @@ auto main(int argc, const char **argv) -> int
       agent.incomplete = "the changes could not be read: " + not_compared;
     if (!believed.empty())
       agent.summaries.push_back(believed);
-    for (const std::string &s : {compared, av::tried_summary(results), sanitized.summary, hinted.summary})
+    for (const std::string &s :
+         {modules.summary(), compared, av::tried_summary(results), sanitized.summary, hinted.summary})
       if (!s.empty())
         agent.summaries.push_back(s);
     av::print_agent(results, agent);
@@ -940,6 +949,8 @@ auto main(int argc, const char **argv) -> int
     llvm::outs() << results.checked.size() << " Strict functions checked, " << results.errors() << " errors\n";
     if (!believed.empty())
       llvm::outs() << believed << "\n";
+    if (const std::string built = modules.summary(); !built.empty())
+      llvm::outs() << built << "\n";
     if (!compared.empty())
       llvm::outs() << compared << "\n";
     if (const std::string tried = av::tried_summary(results); !tried.empty())
