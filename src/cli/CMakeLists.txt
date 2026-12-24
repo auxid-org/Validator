@@ -21,6 +21,7 @@ auxid_add_tool(auxid
     profile.cpp
     project.cpp
     toml.cpp
+    untested.cpp
 )
 
 # `auxid new` gives projects the Auxid that is built here. Without git, as in an archive of the source, the tag has to do.

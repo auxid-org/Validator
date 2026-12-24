@@ -16,6 +16,7 @@
 #include "profile.hpp"
 #include "places.hpp"
 #include "system.hpp"
+#include "untested.hpp"
 
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallVector.h>
@@ -170,6 +171,9 @@ namespace cli
              "  --target=<system>   for another system, such as arm64-linux. It needs a preset that ends like that\n"
              "  --preset=<name>     this preset of CMake\n"
              "  --agent             one line for each problem, and nothing else that is not needed\n"
+             "Only for test:\n"
+             "  --untested          also say which code no test ran\n"
+             "  --untested=<commit> only what has changed since this commit\n"
              "Only for fuzz, which changes the inputs of the cases in tests/cases, and looks for crashes and the "
              "like:\n"
              "  --against=<command> another program, which has to print the same, such as 'python3 tests/slow.py'\n"
@@ -192,7 +196,8 @@ namespace cli
       std::string profile; // "time" or "memory". It has a build directory of its own, because it needs other settings.
       ProfileOptions how;
       FuzzOptions fuzz;
-      Args rest; // After --
+      UntestedOptions untested; // It has a build directory of its own too.
+      Args rest;                // After --
     };
 
     struct Tree
@@ -458,6 +463,12 @@ namespace cli
       };
       if (!p.build.empty())
       {
+        if (w.untested.wanted)
+        {
+          fail("'directory' in [build] in " + Twine(PROJECT_FILE) +
+               " says which build directory it is, but --untested needs another one");
+          return std::nullopt;
+        }
         if (!w.preset.empty() || !w.target.empty())
         {
           fail("'directory' in [build] in " + Twine(PROJECT_FILE) +
@@ -507,7 +518,21 @@ namespace cli
           args.insert(args.end(), {"-B", "out/build/auxid"});
         add_defaults(args, p, "Ninja Multi-Config");
       }
-      const std::string name = (preset.empty() ? "auxid" : preset) + (w.profile.empty() ? "" : "-profile-" + w.profile);
+      const std::string name = (preset.empty() ? "auxid" : preset) + (w.untested.wanted   ? "-untested"
+                                                                      : w.profile.empty() ? ""
+                                                                                          : "-profile-" + w.profile);
+      if (w.untested.wanted)
+      {
+        const fs::path settings = fs::absolute("out/auxid-build/untested.cmake");
+        if (!write(settings, "# Written by auxid test --untested.\n" + untested_settings()))
+        {
+          fail("cannot write to " + settings.string());
+          return std::nullopt;
+        }
+        args.insert(args.end(),
+                    {"-B", "out/build/" + name, "-DCMAKE_BUILD_TYPE=" + std::string(w.release ? "Release" : "Debug"),
+                     "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=" + settings.generic_string()});
+      }
       if (!w.profile.empty())
       {
         const fs::path settings = fs::absolute("out/auxid-profile/" + w.profile + ".cmake");
@@ -854,6 +879,11 @@ namespace cli
         if (a.split('=').second.getAsInteger(10, a.starts_with("--seed=") ? w.fuzz.seed : w.fuzz.seconds))
           return usage(errs());
       }
+      else if (command == "test" && (a == "--untested" || a.starts_with("--untested=")))
+      {
+        w.untested.wanted = true;
+        w.untested.since = a.split('=').second.str();
+      }
       else if (a.consume_front("--target="))
         w.target = a.str();
       else if (a.consume_front("--preset="))
@@ -923,6 +953,13 @@ namespace cli
     }
     if (const int code = compile(*p, w, *tree, command == "build" ? w.names : Args(), from); code != 0)
       return code;
+    if (command == "test" && w.untested.wanted)
+    {
+      if (!start_counting(tree->dir))
+        return fail("cannot write to " + tree->dir.string());
+      const int code = run_tests(*p, w, *tree);
+      return code == 2 ? code : std::max(code, show_untested(*p, programs(*p, *tree), tree->dir, w.untested));
+    }
     if (command == "test")
       return run_tests(*p, w, *tree);
     outs() << (w.agent ? "build: PASSED" : paint(Color::Green, "built")) << "\n";

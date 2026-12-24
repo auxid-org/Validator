@@ -101,6 +101,28 @@ line 2: not a number
 - `auxid validate --sanitize` runs all cases too, with sanitizers. That finds wrong memory use in trusted code, and data races with `--sanitize=thread`
 - `auxid test adds` only runs what has `adds` in its name, or in the name of its file
 
+## What no test ran
+
+```bash
+auxid test --untested --agent
+```
+
+It runs the tests and the cases with Clang's coverage, and then says which code never ran. The first build takes as long as a full one, because it is a separate one in `out/build`.
+
+```
+untested src/cpp/parser.cpp:42 never called: auto parse_date(StringView text) -> Option<Date>
+untested src/cpp/parser.cpp:77,91 never runs: return fail("too deep");
+untested src/cpp/parser.cpp:103 never runs: Word::LessEqual   in: token.word = twice ? Word::LessEqual : Word::Less;
+untested: 4 places
+```
+
+- For each place, ask what the task says about it, and write that as a case. A test that only runs the code and compares nothing makes the line go away, and finds no mistake
+- Some places cannot be reached from outside, such as a check for no memory. They are fine. It is not an error, and there is no number to reach
+- `--untested=main` only shows what has changed since that commit, with files that Git does not know yet
+- What a crashed program ran does not count. Neither do `tests/` and other libraries
+- An error that `AU_TRY` passes on is not shown
+- It needs Clang, and the `llvm-cov` and `llvm-profdata` that belong to it
+
 ## Fuzzing
 
 ```bash

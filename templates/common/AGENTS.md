@@ -43,6 +43,8 @@ auxid test --agent
 
 `auxid validate --agent --sanitize` builds the program again with sanitizers, and runs all tests and cases with it. It takes longer, and is worth it if there is any trusted code.
 
+`auxid test --agent --untested` also says which code no test ran. For each place, ask what the task says about it, and write that as a case. Some places cannot be reached, such as a check for no memory. `--untested=main` only looks at what changed since that commit.
+
 At the end, look for what the cases do not cover, with a second program such as `tests/reference.py`: as simple as possible, by the definitions in the task, however slow.
 
 If you can start another agent, let it write that one. Give it the whole text of the task, word for word, and nothing about your program or how you understand the task. If you write both, both have the same misunderstandings, and comparing them finds none. If you cannot, write it from the text again, without the idea of the first one. Then:

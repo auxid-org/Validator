@@ -462,6 +462,88 @@ int main(int argc, char **argv)
 """
 
 
+def untested(d):
+    """What no test ran, in a project with a function that is never called, a template, and the same error twice."""
+    (d / "tests/cases").mkdir(parents=True)
+    (d / "auxid.toml").write_text('[project]\nname = "sign"\n')
+    (d / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.28)\nproject(sign CXX)\nadd_executable(sign main.cpp part.cpp)\n")
+    (d / "part.cpp").write_text("""auto part(int n) -> int
+{
+  return n > 1 ? n : 0;
+}
+""")
+    (d / "main.cpp").write_text("""#include <cstdio>
+auto part(int n) -> int;
+template <class T> auto twice(T x) -> T
+{
+  if (x > 100)
+    return 0;
+  return x + x;
+}
+
+auto unused(int x) -> int
+{
+  const auto inside = [](int y) { return y; };
+  return inside(x);
+}
+
+auto check(int n, int limit) -> bool
+{
+  if (n > limit)
+  {
+    std::puts("too many");
+    return false;
+  }
+  if (n < 0)
+    return false;
+  return true;
+}
+
+auto main(int argc, char **) -> int
+{
+  if (!check(argc, 5) || !check(argc, 6))
+    return 1;
+  std::printf("%d\\n", twice(argc) + static_cast<int>(twice(200.0)) + part(argc));
+  return 0;
+}
+""")
+    file = d / "tests/cases/sign.txt"
+    file.write_text("=== none\n--- out\n2\n")
+    expected = """tests: PASSED, 1 passed, 0 failed
+untested main.cpp:10 never called: auto unused(int x) -> int
+untested main.cpp:20 never runs: std::puts("too many");
+untested main.cpp:24 never runs: return false;
+untested main.cpp:31 never runs: return 1;
+untested part.cpp:3 never runs: n   in: return n > 1 ? n : 0;
+untested: 5 places
+"""
+    code, out = run(d, "test", "--untested", "--agent")
+    expect("untested code", code == 0 and out == expected, out)
+    # A failed test is still a failure, and what it ran counts.
+    file.write_text("=== none\n--- out\n2\n\n=== many\n--- args 1 2 3 4 5\n--- out\nmany\n--- exit 1\n")
+    code, out = run(d, "test", "--untested", "--agent")
+    expect("untested code and a failed test", code == 1 and "main.cpp:20" not in out and "untested: 3 places\n" in out, out)
+    file.write_text("=== none\n--- out\n2\n")
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false", *args], cwd=d,
+                       check=True, capture_output=True)
+
+    (d / ".gitignore").write_text("out/\n")
+    git("init", "-q")
+    git("add", "main.cpp", "CMakeLists.txt")
+    git("commit", "-qm", "start")
+    main = d / "main.cpp"
+    main.write_text(main.read_text().replace("n < 0", "n < 0 || n == 77").replace("    return 1;", "    return 3;"))
+    code, out = run(d, "test", "--untested=HEAD", "--agent")
+    expect("untested changes", code == 0 and "main.cpp:31 never runs: return 3;\n" in out and "part.cpp:3" in out
+           and out.endswith("untested: 2 places that changed since HEAD\n"), out)
+    code, out = run(d, "test", "--untested=nonsense")
+    expect("untested with an unknown commit", code == 2 and "does not know a commit 'nonsense'" in out, out)
+    code, out = run(d, "test", "--untested=--output=x")
+    expect("untested with an option for Git", code == 2 and "does not know a commit" in out, out)
+
+
 def cases(d):
     """Runs of a program with what it should print, in a project that has no other tests."""
     (d / "tests/cases").mkdir(parents=True)
@@ -536,7 +618,7 @@ def cases(d):
 
 with tempfile.TemporaryDirectory() as tmp:
     top = pathlib.Path(tmp).resolve()
-    jobs = [(new_projects, "new"), (project_options, "options"), (adding, "adding"), (settings, "settings"), (cases, "cases"),
+    jobs = [(new_projects, "new"), (project_options, "options"), (adding, "adding"), (settings, "settings"), (cases, "cases"), (untested, "untested"),
             (lambda d: [real_project(d / k, k) for k in ("static_lib", "legacy_executable", "executable") if not (d / k).mkdir()], "real")]
     with ThreadPoolExecutor(3) as pool:
         for done in [pool.submit(f, top / n) for f, n in jobs if not (top / n).mkdir()]:
