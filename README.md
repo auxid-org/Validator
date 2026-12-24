@@ -4,7 +4,7 @@ One command for writing safer C++20: it makes projects, checks borrows, lifetime
 
 It works with [Auxid](https://github.com/auxid-org/libauxid), the library, and checks against the [Rigid C++](https://github.com/I-A-S/Rigid-Cpp) contract.
 
-**Status: version 0.10.** It works end to end, but it is young. The borrow checking **must not be described as sound yet**, and [these are the reasons](docs/validator.md#what-is-missing).
+**Status: version 0.11.** It works end to end, but it is young. The borrow checking **must not be described as sound yet**, and [these are the reasons](docs/validator.md#what-is-missing).
 
 ## Install it
 

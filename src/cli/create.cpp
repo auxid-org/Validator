@@ -541,8 +541,8 @@ namespace cli
     outs().flush();
     if (const int code = add_library(p.root, p.name, source, at); code != 0)
       return code;
-    outs() << "Next: " << paint(Color::Cyan, "cd " + p.name) << ", and " << paint(Color::Cyan, "auxid validate")
-           << "\n";
+    outs() << "Next: " << paint(Color::Cyan, "cd " + p.name) << ", and "
+           << paint(Color::Cyan, StringRef(p.type).ends_with("executable") ? "auxid run" : "auxid test") << "\n";
     return 0;
   }
 
