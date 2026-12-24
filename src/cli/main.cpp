@@ -645,7 +645,7 @@ namespace
 
   auto new_usage() -> int
   {
-    errs() << "usage: auxid new <type> <name> [--no-git] [--auxid=<url or path>]\n\n";
+    errs() << "usage: auxid new <type> <name> [--no-git] [--auxid=<url or path>[#<tag or commit>]]\n\n";
     for (const Type &t : types())
       errs() << "  " << left_justify(t.name, 19) << t.what << "\n";
     return 2;
@@ -653,14 +653,24 @@ namespace
 
   auto make_project(const Args &given) -> int
   {
+    // The Auxid that these tools were built and tested with, and not the newest.
     std::string source = "https://github.com/auxid-org/libauxid";
+    std::string at = AUXID_LIBRARY_REF;
     bool git = true;
     Args names;
     for (const std::string &a : given)
       if (a == "--no-git")
         git = false;
       else if (StringRef(a).starts_with("--auxid="))
+      {
         source = a.substr(8);
+        at.clear();
+        if (const size_t sharp = source.rfind('#'); sharp != std::string::npos && !fs::exists(source))
+        {
+          at = source.substr(sharp + 1);
+          source.resize(sharp);
+        }
+      }
       else if (StringRef(a).starts_with("-"))
         return new_usage();
       else
@@ -720,7 +730,10 @@ namespace
     outs() << "made " << name << ", " << type->what << "\n";
     if (!git)
     {
-      outs() << "Auxid itself has to be in " << name << "/libauxid\n";
+      outs() << "Auxid itself has to be in " << name << "/libauxid";
+      if (!at.empty())
+        outs() << ", from " << source << " at " << at;
+      outs() << "\n";
       return 0;
     }
     Args add = {"-C", root.string()};
@@ -733,6 +746,11 @@ namespace
     if (run("git", {"init", "--quiet", root.string()}) != 0 || run("git", add) != 0)
       return fail("the files are there, but git could not add Auxid from " + source + ". In " + name +
                   ", run: git submodule add " + source + " libauxid");
+    const std::string library = (root / "libauxid").string();
+    if (!at.empty() && (run("git", {"-C", library, "checkout", "--quiet", "--detach", at}) != 0 ||
+                        run("git", {"-C", root.string(), "add", "libauxid"}) != 0))
+      return fail("the files are there, but " + source + " has no " + at + ". Choose another version in " + name +
+                  "/libauxid");
     outs() << "Next: cd " << name << ", and auxid validate\n";
     return 0;
   }
@@ -761,7 +779,8 @@ auto main(int argc, const char **argv) -> int
   const Args given(argv + std::min(argc, 2), argv + argc);
   if (command == "--version" || command == "version")
   {
-    outs() << "auxid " AUXID_VERSION ", with Clang " CLANG_VERSION_STRING "\n";
+    outs() << "auxid " AUXID_VERSION ", with Clang " CLANG_VERSION_STRING " and libauxid " AUXID_LIBRARY_VERSION
+              " (" AUXID_LIBRARY_REF ")\n";
     return 0;
   }
   if (command == "new")

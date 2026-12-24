@@ -30,7 +30,7 @@ cd Hello && auxid validate
 
 | Command | Does |
 |---------|------|
-| `new <type> <name>` | Makes a project with Auxid that builds, and passes as Strict. `auxid new` lists the types. Its `AGENTS.md` tells AI agents how to work in it |
+| `new <type> <name>` | Makes a project with Auxid that builds, and passes as Strict. `auxid new` lists the types. The project gets the version of Auxid that these tools were tested with, as a git submodule in `libauxid`, and `--auxid=<url>#<tag>` takes another one. Its `AGENTS.md` tells AI agents how to work in it |
 | `validate [files]` | [Checks](docs/validator.md) the project, or some files or folders of it |
 | `prove` | Also checks the [Lean proofs](docs/validator.md#how-proofs-are-checked) of functions that have one |
 | `report` | Also lists trusted code with its reasons, and what needs a proof |

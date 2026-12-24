@@ -31,8 +31,9 @@ def run(cwd, *args, program=TOOL):
 
 
 def git(cwd, *args):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
-                   cwd=cwd, check=True, capture_output=True)
+    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True)
+    return done.stdout.strip()
 
 
 TYPES = ["executable", "static_lib", "shared_lib", "wasm_lib",
@@ -69,6 +70,21 @@ def new_projects(d):
     git(fake, "commit", "-qm", "x")
     code, out = run(d, "new", "executable", "Own", f"--auxid={fake}")
     expect("with git", code == 0 and (d / "Own/libauxid/CMakeLists.txt").exists() and (d / "Own/.gitmodules").exists(), out)
+    first = git(fake, "rev-parse", "HEAD")
+    (fake / "CMakeLists.txt").write_text("# newer\n")
+    git(fake, "commit", "-qam", "y")
+    code, out = run(d, "new", "executable", "Pinned", f"--auxid={fake}#{first}")
+    expect("an older version", code == 0 and git(d / "Pinned/libauxid", "rev-parse", "HEAD") == first
+           and git(d / "Pinned", "ls-files", "-s", "libauxid").split()[1] == first, out)
+    code, out = run(d, "new", "executable", "Unknown", f"--auxid={fake}#v9.9.9")
+    expect("no such version", code == 2 and "has no v9.9.9" in out, out)
+    # By default, it is the version that these tools were built with.
+    code, out = run(d, "version")
+    built = re.search(r"libauxid [0-9.]+ \((\w[\w.]+)\)", out)
+    wanted = git(ROOT / "libauxid", "rev-parse", "HEAD")
+    expect("the version of the library", code == 0 and built and built[1] == wanted, out)
+    code, out = run(d, "new", "executable", "Plain", "--no-git")
+    expect("says which version", code == 0 and f"libauxid at {wanted}" in out, out)
     code, out = run(d, "new", "executable", "Lost", f"--auxid={d}/nowhere")
     expect("no Auxid there", code == 2 and "git submodule add" in out, out)
 

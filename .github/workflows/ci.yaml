@@ -108,5 +108,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           grep -q "VERSION ${GITHUB_REF_NAME#v})" CMakeLists.txt || { echo "CMakeLists.txt has another version"; exit 1; }
+          # `auxid new` uses this commit of libauxid, so it has to be a release too.
+          library=$(git rev-parse HEAD:libauxid)
+          git ls-remote --tags https://github.com/auxid-org/libauxid | grep "^$library.*refs/tags/v" || { echo "release libauxid $library first"; exit 1; }
           # Not public yet: tools/package_macos.sh adds the package for macOS and SHA256SUMS, and publishes it.
           gh release create "$GITHUB_REF_NAME" auxid-*.tar.gz --draft --title "auxid ${GITHUB_REF_NAME#v}" --generate-notes
