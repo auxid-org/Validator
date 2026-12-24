@@ -1,4 +1,4 @@
-// auxid-migrate: takes the annotations of auvld out of a project again.
+// auxid-migrate: takes the annotations of the validator out of a project again.
 //
 // Copyright (C) 2026 I-A-S (ias@iasoft.dev)
 // Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)

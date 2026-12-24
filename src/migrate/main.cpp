@@ -7,8 +7,9 @@
 // This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
-// Runs auvld on every file as if it were Strict, many at a time, and puts the results together. It only says what keeps
-// the code from being checked. How the code looks is the business of its authors, so nothing here is about style.
+// Runs the validator on every file as if it were Strict, many at a time, and puts the results together. It only says
+// what keeps the code from being checked. How the code looks is the business of its authors, so nothing here is about
+// style.
 
 #include "database.hpp"
 #include "fix.hpp"
@@ -57,27 +58,28 @@ static cl::opt<unsigned> g_limit("limit", cl::desc("How many lines of each list 
                                  cl::init(15), cl::cat(g_category));
 static cl::opt<unsigned> g_jobs("j", cl::desc("How many files to read at once (default: one for each core)"),
                                 cl::init(0), cl::cat(g_category));
-static cl::opt<std::string> g_auvld("auvld", cl::desc("The auvld to use (default: the one next to this program)"),
-                                    cl::cat(g_category));
+static cl::opt<std::string> g_validator("validator",
+                                        cl::desc("The validator to use (default: the one next to this program)"),
+                                        cl::cat(g_category));
 
 namespace
 {
-  // ---- What auvld says
+  // ---- What the validator says
 
   // Whose move it is.
   enum Side
   {
-    Code,    // The project can change its own code.
-    Outside, // Other libraries: one wrapper with trusted code solves it for every caller.
-    Std,     // Something in the standard library that auvld does not know.
-    Auvld,   // Something in C++ that auvld cannot check yet.
+    Code,      // The project can change its own code.
+    Outside,   // Other libraries: one wrapper with trusted code solves it for every caller.
+    Std,       // Something in the standard library that the validator does not know.
+    Validator, // Something in C++ that the validator cannot check yet.
     SIDES,
   };
 
   constexpr const char *SIDE_NAMES[SIDES] = {"your own code", "calls to other libraries",
-                                             "library functions that auvld does not know, from C++ or C",
-                                             "C++ that auvld cannot check yet"};
-  constexpr const char *SIDE_KEYS[SIDES] = {"code", "libraries", "standard_library", "auvld"};
+                                             "library functions that the validator does not know, from C++ or C",
+                                             "C++ that the validator cannot check yet"};
+  constexpr const char *SIDE_KEYS[SIDES] = {"code", "libraries", "standard_library", "validator"};
 
   struct Problem
   {
@@ -138,7 +140,7 @@ namespace
   auto side_of(StringRef rule, StringRef text) -> Side
   {
     if (rule == "unsupported")
-      return Auvld;
+      return Validator;
     if (rule != "unknown-library" && rule != "unchecked-call")
       return Code;
     const StringRef name = quoted(text);
@@ -161,11 +163,12 @@ namespace
     }
     case Std:
       if (!text.starts_with("'")) // It says what is wrong instead of what is missing.
-        return text.contains("iterator") || text.contains("end()") ? "write loops whose iterators auvld can follow"
-                                                                   : "auvld cannot check: " + text.str();
-      return "auvld does not know " + name;
-    case Auvld:
-      return "auvld cannot check: " + text.str();
+        return text.contains("iterator") || text.contains("end()")
+                   ? "write loops whose iterators the validator can follow"
+                   : "the validator cannot check: " + text.str();
+      return "the validator does not know " + name;
+    case Validator:
+      return "the validator cannot check: " + text.str();
     default:
       if (rule == "missing-lifetime" && text.contains("cannot be called from Strict"))
         return "write the lifetimes of " + name;
@@ -343,7 +346,7 @@ namespace
   }
 
   // `overlay` has other texts for some files, if it is not empty.
-  auto read_files(Project &project, const std::string &auvld, const std::set<std::string> &sources, unsigned jobs,
+  auto read_files(Project &project, const std::string &validator, const std::set<std::string> &sources, unsigned jobs,
                   const std::string &overlay) -> bool
   {
     SmallString<128> dir;
@@ -368,14 +371,14 @@ namespace
           const std::string base = (dir + "/" + Twine(i)).str();
           const std::string out = base + ".json";
           const std::string err = base + ".txt";
-          std::vector<StringRef> args = {auvld, "check", "--profile=strict", "--compliance=off", "--json",
-                                         "-p",  g_build};
+          std::vector<StringRef> args = {validator, "check", "--profile=strict", "--compliance=off", "--json",
+                                         "-p",      g_build};
           args.insert(args.end(), others.begin(), others.end());
           args.push_back(files[i]);
           av::start_log(out);
           av::start_log(err);
           const int code =
-              sys::ExecuteAndWait(auvld, args, std::nullopt, {StringRef(), StringRef(out), StringRef(err)});
+              sys::ExecuteAndWait(validator, args, std::nullopt, {StringRef(), StringRef(out), StringRef(err)});
           const auto printed = MemoryBuffer::getFile(out);
           const auto said = MemoryBuffer::getFile(err);
           std::optional<json::Value> results;
@@ -396,7 +399,7 @@ namespace
             return;
           }
           // The first error is the one that caused the others.
-          std::string why = code < 0 ? "auvld crashed" : "auvld failed";
+          std::string why = code < 0 ? "the validator crashed" : "the validator failed";
           if (said)
           {
             SmallVector<StringRef> lines;
@@ -416,10 +419,10 @@ namespace
     return true;
   }
 
-  auto read_project(Project &project, const std::string &auvld) -> bool
+  auto read_project(Project &project, const std::string &validator) -> bool
   {
     std::set<std::string> sources;
-    if (!find_sources(sources) || !read_files(project, auvld, sources, g_jobs, ""))
+    if (!find_sources(sources) || !read_files(project, validator, sources, g_jobs, ""))
       return false;
     if (project.read == 0)
     {
@@ -481,7 +484,7 @@ namespace
       p.stuck += f.stuck.size();
       p.places += f.problems.size();
       for (const Problem &x : f.problems)
-        p.waiting += side_of(x.rule, x.text) == Std || side_of(x.rule, x.text) == Auvld ? 1 : 0;
+        p.waiting += side_of(x.rule, x.text) == Std || side_of(x.rule, x.text) == Validator ? 1 : 0;
     }
     for (size_t i = 0; i < parts.size(); ++i)
     {
@@ -704,7 +707,7 @@ namespace
                                     {"functions", static_cast<int64_t>(parts[i].functions)},
                                     {"functions_passing", static_cast<int64_t>(parts[i].functions - parts[i].stuck)},
                                     {"places", static_cast<int64_t>(parts[i].places)},
-                                    {"places_for_auvld", static_cast<int64_t>(parts[i].waiting)},
+                                    {"places_for_validator", static_cast<int64_t>(parts[i].waiting)},
                                     {"used_by", static_cast<int64_t>(parts[i].users)}});
       json::Object lost;
       for (const auto &[file, reason] : project.unreadable)
@@ -1026,7 +1029,7 @@ namespace
 
   // ---- What follows from the code
 
-  auto fix(const std::string &auvld) -> int
+  auto fix(const std::string &validator) -> int
   {
     std::set<std::string> sources;
     if (!find_sources(sources))
@@ -1041,7 +1044,7 @@ namespace
     f.read = [&](const std::string &source, const std::string &overlay) {
       Project p;
       migrate::Reading r;
-      r.ok = read_files(p, auvld, {source}, 1, overlay) && p.read == 1;
+      r.ok = read_files(p, validator, {source}, 1, overlay) && p.read == 1;
       if (!p.unreadable.empty())
         r.why = p.unreadable.begin()->second;
       for (const auto &[name, file] : p.files)
@@ -1058,7 +1061,7 @@ namespace
     f.ready = [&](const std::string &overlay) {
       std::set<std::string> ready;
       Project p;
-      if (!read_files(p, auvld, sources, g_jobs, overlay) || !p.unreadable.empty() || !p.settings.empty())
+      if (!read_files(p, validator, sources, g_jobs, overlay) || !p.unreadable.empty() || !p.settings.empty())
       {
         if (!p.settings.empty())
           outs() << "No file can be Strict before the build is changed. 'auxid-migrate report' says how\n";
@@ -1118,21 +1121,21 @@ auto main(int argc, const char **argv) -> int
   if (compared && !read_baseline(old))
     return 2;
 
-  std::string auvld = g_auvld;
-  if (auvld.empty())
-    auvld = (fs::path(sys::fs::getMainExecutable(argv[0], reinterpret_cast<void *>(&is_setting))).parent_path() /
-             (std::string("auvld") + av::EXE))
-                .string();
-  if (!sys::fs::can_execute(auvld))
+  std::string validator = g_validator;
+  if (validator.empty())
+    validator = (fs::path(sys::fs::getMainExecutable(argv[0], reinterpret_cast<void *>(&is_setting))).parent_path() /
+                 (std::string("auxid-validator") + av::EXE))
+                    .string();
+  if (!sys::fs::can_execute(validator))
   {
-    fail(auvld + " was not found. Pass --auvld=<path>");
+    fail(validator + " was not found. Pass --validator=<path>");
     return 2;
   }
 
   if (command == "fix")
-    return fix(auvld);
+    return fix(validator);
   Project project;
-  if (!read_project(project, auvld))
+  if (!read_project(project, validator))
     return 2;
   if (command == "report")
     return report(project);

@@ -203,9 +203,9 @@ namespace
 
   // ---- The build directory
 
-  // Makes sure that there is one that auvld can read. Its own is configured with the compiler that auvld was built
-  // with, and with the lifetimes in the modules. Everything is built, because modules and generated files have to be
-  // up to date.
+  // Makes sure that there is one that the validator can read. Its own is configured with the compiler that the
+  // validator was built with, and with the lifetimes in the modules. Everything is built, because modules and generated
+  // files have to be up to date.
   auto prepare(Project &p) -> bool
   {
     if (!p.build.empty())
@@ -295,8 +295,8 @@ namespace
     return file == f || file.starts_with(f + "/") || f == shorten(".");
   }
 
-  // Runs auvld on what was asked for, or else on every file of the project.
-  auto validate(const std::string &auvld, const char *command, Project &p, const Args &given, const fs::path &from)
+  // Runs the validator on what was asked for, or else on every file of the project.
+  auto validate(const std::string &validator, const char *command, Project &p, const Args &given, const fs::path &from)
       -> int
   {
     Args options;
@@ -306,7 +306,7 @@ namespace
     {
       agent = agent || a == "--agent";
       if (a == "--")
-        return fail("compiler flags come from the build directory. Use auvld itself to pass your own");
+        return fail("compiler flags come from the build directory. Use auxid-validator itself to pass your own");
       if (a == "-p" || StringRef(a).starts_with("-p="))
         return fail(Twine("the build directory is 'directory' in [build] in ") + PROJECT_FILE);
       if (StringRef(a).starts_with("-"))
@@ -320,7 +320,7 @@ namespace
     if (!prepare(p))
     {
       if (agent)
-        outs() << "auvld: INCOMPLETE, nothing was checked, because the project does not build\n";
+        outs() << "validator: INCOMPLETE, nothing was checked, because the project does not build\n";
       return 2;
     }
     std::string why;
@@ -378,8 +378,8 @@ namespace
     args.insert(args.end(), options.begin(), options.end());
     for (const auto &[_, f] : chosen)
       args.push_back(f);
-    const int code = run(auvld, args);
-    return code == 127 ? fail(auvld + " was not found") : code < 0 ? fail("auvld crashed") : code;
+    const int code = run(validator, args);
+    return code == 127 ? fail(validator + " was not found") : code < 0 ? fail("the validator crashed") : code;
   }
 
   auto migrate(const std::string &program, Project &p, const Args &given) -> int
@@ -567,7 +567,7 @@ namespace
       const std::string text = read(log.str().str()).value_or("");
       return number.match(text, &m) ? m[0].str() : "?";
     };
-    for (const char *name : {"auvld", "auxid-migrate"})
+    for (const char *name : {"auxid-validator", "auxid-migrate"})
     {
       const std::string path = tool(program, name);
       line(sys::fs::can_execute(path), true, name, path);
@@ -575,7 +575,7 @@ namespace
     const std::string clang = version(AUXID_CLANG, {"--version"});
     line(!clang.empty(), true, "Clang",
          (clang.empty() ? "" : clang + ", ") + std::string(AUXID_CLANG) +
-             ". auvld was built with it, and can only read modules from the same one");
+             ". The validator was built with it, and can only read modules from the same one");
     const std::string cmake = version("cmake", {"--version"});
     int major = 0;
     int minor = 0;
@@ -732,19 +732,20 @@ namespace
     return 0;
   }
 
-  constexpr const char *USAGE = "usage: auxid <command>\n"
-                                "\n"
-                                "  new <type> <name>   make a new project\n"
-                                "  validate [files]    check the project, or some of its files, with auvld\n"
-                                "  prove [files]       also check the proofs\n"
-                                "  report [files]      also list trusted code and what needs a proof\n"
-                                "  explain [rules]     say what rules want\n"
-                                "  migrate <command>   move a project to Strict: report, baseline, check, fix, remove\n"
-                                "  debug <question>    ask about one run of a program: why, hang or who\n"
-                                "  doctor              say what is missing on this computer\n"
-                                "\n"
-                                "Options of auvld and auxid-migrate, such as --agent, work here too. Settings of the\n"
-                                "project are in auxid.toml.\n";
+  constexpr const char *USAGE =
+      "usage: auxid <command>\n"
+      "\n"
+      "  new <type> <name>   make a new project\n"
+      "  validate [files]    check the project, or some of its files, with the validator\n"
+      "  prove [files]       also check the proofs\n"
+      "  report [files]      also list trusted code and what needs a proof\n"
+      "  explain [rules]     say what rules want\n"
+      "  migrate <command>   move a project to Strict: report, baseline, check, fix, remove\n"
+      "  debug <question>    ask about one run of a program: why, hang or who\n"
+      "  doctor              say what is missing on this computer\n"
+      "\n"
+      "Options of auxid-validator and auxid-migrate, such as --agent, work here too. Settings of the\n"
+      "project are in auxid.toml.\n";
 } // namespace
 
 auto main(int argc, const char **argv) -> int
@@ -758,13 +759,13 @@ auto main(int argc, const char **argv) -> int
     return doctor(argv[0]);
   if (command == "debug")
     return debug(given);
-  const std::string auvld = tool(argv[0], "auvld");
+  const std::string validator = tool(argv[0], "auxid-validator");
   if (command == "explain")
   {
     Args args = {"explain"};
     args.insert(args.end(), given.begin(), given.end());
-    const int code = run(auvld, args);
-    return code == 127 ? fail(auvld + " was not found") : code;
+    const int code = run(validator, args);
+    return code == 127 ? fail(validator + " was not found") : code;
   }
   const char *passed = StringSwitch<const char *>(command)
                            .Case("validate", "check")
@@ -788,5 +789,5 @@ auto main(int argc, const char **argv) -> int
   fs::current_path(project->root, failed);
   if (failed)
     return fail("cannot enter " + project->root.string());
-  return passed ? validate(auvld, passed, *project, given, from) : migrate(migrator, *project, given);
+  return passed ? validate(validator, passed, *project, given, from) : migrate(migrator, *project, given);
 }

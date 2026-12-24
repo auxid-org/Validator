@@ -9,8 +9,8 @@
   ],
   "configurePresets": [
     {
-      "name": "auvld-x64-linux",
-      "displayName": "auvld Linux x64 (Clang)",
+      "name": "auxid-x64-linux",
+      "displayName": "auxid Linux x64 (Clang)",
       "inherits": "x64-linux",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -18,8 +18,8 @@
       }
     },
     {
-      "name": "auvld-arm64-linux",
-      "displayName": "auvld Linux ARM64 (Clang Cross)",
+      "name": "auxid-arm64-linux",
+      "displayName": "auxid Linux ARM64 (Clang Cross)",
       "inherits": "arm64-linux",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -27,8 +27,8 @@
       }
     },
     {
-      "name": "auvld-x64-linux-shared",
-      "displayName": "auvld Linux x64 (Clang, Shared lib)",
+      "name": "auxid-x64-linux-shared",
+      "displayName": "auxid Linux x64 (Clang, Shared lib)",
       "inherits": "x64-linux-shared",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -36,8 +36,8 @@
       }
     },
     {
-      "name": "auvld-arm64-linux-shared",
-      "displayName": "auvld Linux ARM64 (Clang Cross, Shared lib)",
+      "name": "auxid-arm64-linux-shared",
+      "displayName": "auxid Linux ARM64 (Clang Cross, Shared lib)",
       "inherits": "arm64-linux-shared",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -45,8 +45,8 @@
       }
     },
     {
-      "name": "auvld-arm64-linux-native",
-      "displayName": "auvld Linux ARM64 native (Clang)",
+      "name": "auxid-arm64-linux-native",
+      "displayName": "auxid Linux ARM64 native (Clang)",
       "inherits": "arm64-linux-native",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -54,8 +54,8 @@
       }
     },
     {
-      "name": "auvld-arm64-linux-native-shared",
-      "displayName": "auvld Linux ARM64 native (Clang, Shared lib)",
+      "name": "auxid-arm64-linux-native-shared",
+      "displayName": "auxid Linux ARM64 native (Clang, Shared lib)",
       "inherits": "arm64-linux-native-shared",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -63,8 +63,8 @@
       }
     },
     {
-      "name": "auvld-x64-linux-gcc",
-      "displayName": "auvld Linux x64 (GCC 15.2)",
+      "name": "auxid-x64-linux-gcc",
+      "displayName": "auxid Linux x64 (GCC 15.2)",
       "inherits": "x64-linux-gcc",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -72,8 +72,8 @@
       }
     },
     {
-      "name": "auvld-arm64-linux-gcc",
-      "displayName": "auvld Linux ARM64 (GCC 15.2 Cross)",
+      "name": "auxid-arm64-linux-gcc",
+      "displayName": "auxid Linux ARM64 (GCC 15.2 Cross)",
       "inherits": "arm64-linux-gcc",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -81,8 +81,8 @@
       }
     },
     {
-      "name": "auvld-arm64-darwin",
-      "displayName": "auvld macOS ARM64 (LLVM Clang)",
+      "name": "auxid-arm64-darwin",
+      "displayName": "auxid macOS ARM64 (LLVM Clang)",
       "inherits": "arm64-darwin",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -90,8 +90,8 @@
       }
     },
     {
-      "name": "auvld-arm64-darwin-shared",
-      "displayName": "auvld macOS ARM64 (LLVM Clang, Shared lib)",
+      "name": "auxid-arm64-darwin-shared",
+      "displayName": "auxid macOS ARM64 (LLVM Clang, Shared lib)",
       "inherits": "arm64-darwin-shared",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -99,8 +99,8 @@
       }
     },
     {
-      "name": "auvld-x64-darwin",
-      "displayName": "auvld macOS Intel (LLVM Clang)",
+      "name": "auxid-x64-darwin",
+      "displayName": "auxid macOS Intel (LLVM Clang)",
       "inherits": "x64-darwin",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -108,8 +108,8 @@
       }
     },
     {
-      "name": "auvld-x64-darwin-shared",
-      "displayName": "auvld macOS Intel (LLVM Clang, Shared lib)",
+      "name": "auxid-x64-darwin-shared",
+      "displayName": "auxid macOS Intel (LLVM Clang, Shared lib)",
       "inherits": "x64-darwin-shared",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -117,8 +117,8 @@
       }
     },
     {
-      "name": "auvld-x64-windows-mingw-gcc",
-      "displayName": "auvld Windows x64 (MinGW GCC 15.2)",
+      "name": "auxid-x64-windows-mingw-gcc",
+      "displayName": "auxid Windows x64 (MinGW GCC 15.2)",
       "inherits": "x64-windows-mingw-gcc",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -126,8 +126,8 @@
       }
     },
     {
-      "name": "auvld-x64-windows-clang",
-      "displayName": "auvld Windows x64 (Clang)",
+      "name": "auxid-x64-windows-clang",
+      "displayName": "auxid Windows x64 (Clang)",
       "inherits": "x64-windows-clang",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -135,8 +135,8 @@
       }
     },
     {
-      "name": "auvld-x64-windows-clang-shared",
-      "displayName": "auvld Windows x64 (Clang, Shared lib)",
+      "name": "auxid-x64-windows-clang-shared",
+      "displayName": "auxid Windows x64 (Clang, Shared lib)",
       "inherits": "x64-windows-clang-shared",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -144,8 +144,8 @@
       }
     },
     {
-      "name": "auvld-arm64-windows-clang",
-      "displayName": "auvld Windows ARM64 (Clang Cross)",
+      "name": "auxid-arm64-windows-clang",
+      "displayName": "auxid Windows ARM64 (Clang Cross)",
       "inherits": "arm64-windows-clang",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -153,8 +153,8 @@
       }
     },
     {
-      "name": "auvld-arm64-windows-clang-shared",
-      "displayName": "auvld Windows ARM64 (Clang Cross, Shared lib)",
+      "name": "auxid-arm64-windows-clang-shared",
+      "displayName": "auxid Windows ARM64 (Clang Cross, Shared lib)",
       "inherits": "arm64-windows-clang-shared",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -162,8 +162,8 @@
       }
     },
     {
-      "name": "auvld-wasm32-emscripten",
-      "displayName": "auvld WebAssembly (Emscripten)",
+      "name": "auxid-wasm32-emscripten",
+      "displayName": "auxid WebAssembly (Emscripten)",
       "inherits": "wasm32-emscripten",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -171,8 +171,8 @@
       }
     },
     {
-      "name": "auvld-x64-windows-clang-bench",
-      "displayName": "auvld Windows x64 (Clang, Benchmarks)",
+      "name": "auxid-x64-windows-clang-bench",
+      "displayName": "auxid Windows x64 (Clang, Benchmarks)",
       "inherits": "x64-windows-clang-bench",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -180,8 +180,8 @@
       }
     },
     {
-      "name": "auvld-x64-windows-mingw-gcc-bench",
-      "displayName": "auvld Windows x64 (MinGW GCC, Benchmarks)",
+      "name": "auxid-x64-windows-mingw-gcc-bench",
+      "displayName": "auxid Windows x64 (MinGW GCC, Benchmarks)",
       "inherits": "x64-windows-mingw-gcc-bench",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -189,8 +189,8 @@
       }
     },
     {
-      "name": "auvld-x64-linux-asan",
-      "displayName": "auvld Linux x64 (Clang, AddressSanitizer)",
+      "name": "auxid-x64-linux-asan",
+      "displayName": "auxid Linux x64 (Clang, AddressSanitizer)",
       "inherits": "x64-linux-asan",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -198,8 +198,8 @@
       }
     },
     {
-      "name": "auvld-x64-linux-ubsan",
-      "displayName": "auvld Linux x64 (Clang, UBSan)",
+      "name": "auxid-x64-linux-ubsan",
+      "displayName": "auxid Linux x64 (Clang, UBSan)",
       "inherits": "x64-linux-ubsan",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -207,8 +207,8 @@
       }
     },
     {
-      "name": "auvld-x64-linux-tsan",
-      "displayName": "auvld Linux x64 (Clang, ThreadSanitizer)",
+      "name": "auxid-x64-linux-tsan",
+      "displayName": "auxid Linux x64 (Clang, ThreadSanitizer)",
       "inherits": "x64-linux-tsan",
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
@@ -218,177 +218,177 @@
   ],
   "buildPresets": [
     {
-      "name": "auvld-x64-linux",
-      "configurePreset": "auvld-x64-linux"
+      "name": "auxid-x64-linux",
+      "configurePreset": "auxid-x64-linux"
     },
     {
-      "name": "auvld-x64-linux-shared",
-      "configurePreset": "auvld-x64-linux-shared"
+      "name": "auxid-x64-linux-shared",
+      "configurePreset": "auxid-x64-linux-shared"
     },
     {
-      "name": "auvld-arm64-linux",
-      "configurePreset": "auvld-arm64-linux"
+      "name": "auxid-arm64-linux",
+      "configurePreset": "auxid-arm64-linux"
     },
     {
-      "name": "auvld-arm64-linux-shared",
-      "configurePreset": "auvld-arm64-linux-shared"
+      "name": "auxid-arm64-linux-shared",
+      "configurePreset": "auxid-arm64-linux-shared"
     },
     {
-      "name": "auvld-arm64-linux-native",
-      "configurePreset": "auvld-arm64-linux-native"
+      "name": "auxid-arm64-linux-native",
+      "configurePreset": "auxid-arm64-linux-native"
     },
     {
-      "name": "auvld-arm64-linux-native-shared",
-      "configurePreset": "auvld-arm64-linux-native-shared"
+      "name": "auxid-arm64-linux-native-shared",
+      "configurePreset": "auxid-arm64-linux-native-shared"
     },
     {
-      "name": "auvld-x64-linux-gcc",
-      "configurePreset": "auvld-x64-linux-gcc"
+      "name": "auxid-x64-linux-gcc",
+      "configurePreset": "auxid-x64-linux-gcc"
     },
     {
-      "name": "auvld-arm64-linux-gcc",
-      "configurePreset": "auvld-arm64-linux-gcc"
+      "name": "auxid-arm64-linux-gcc",
+      "configurePreset": "auxid-arm64-linux-gcc"
     },
     {
-      "name": "auvld-arm64-darwin",
-      "configurePreset": "auvld-arm64-darwin"
+      "name": "auxid-arm64-darwin",
+      "configurePreset": "auxid-arm64-darwin"
     },
     {
-      "name": "auvld-arm64-darwin-shared",
-      "configurePreset": "auvld-arm64-darwin-shared"
+      "name": "auxid-arm64-darwin-shared",
+      "configurePreset": "auxid-arm64-darwin-shared"
     },
     {
-      "name": "auvld-x64-windows-mingw-gcc",
-      "configurePreset": "auvld-x64-windows-mingw-gcc"
+      "name": "auxid-x64-windows-mingw-gcc",
+      "configurePreset": "auxid-x64-windows-mingw-gcc"
     },
     {
-      "name": "auvld-x64-windows-clang",
-      "configurePreset": "auvld-x64-windows-clang"
+      "name": "auxid-x64-windows-clang",
+      "configurePreset": "auxid-x64-windows-clang"
     },
     {
-      "name": "auvld-x64-windows-clang-shared",
-      "configurePreset": "auvld-x64-windows-clang-shared"
+      "name": "auxid-x64-windows-clang-shared",
+      "configurePreset": "auxid-x64-windows-clang-shared"
     },
     {
-      "name": "auvld-arm64-windows-clang",
-      "configurePreset": "auvld-arm64-windows-clang"
+      "name": "auxid-arm64-windows-clang",
+      "configurePreset": "auxid-arm64-windows-clang"
     },
     {
-      "name": "auvld-arm64-windows-clang-shared",
-      "configurePreset": "auvld-arm64-windows-clang-shared"
+      "name": "auxid-arm64-windows-clang-shared",
+      "configurePreset": "auxid-arm64-windows-clang-shared"
     },
     {
-      "name": "auvld-wasm32-emscripten",
-      "configurePreset": "auvld-wasm32-emscripten"
+      "name": "auxid-wasm32-emscripten",
+      "configurePreset": "auxid-wasm32-emscripten"
     },
     {
-      "name": "auvld-x64-windows-clang-bench",
-      "configurePreset": "auvld-x64-windows-clang-bench",
+      "name": "auxid-x64-windows-clang-bench",
+      "configurePreset": "auxid-x64-windows-clang-bench",
       "configuration": "Release",
       "targets": [
         "AuxidBench"
       ]
     },
     {
-      "name": "auvld-x64-windows-mingw-gcc-bench",
-      "configurePreset": "auvld-x64-windows-mingw-gcc-bench",
+      "name": "auxid-x64-windows-mingw-gcc-bench",
+      "configurePreset": "auxid-x64-windows-mingw-gcc-bench",
       "configuration": "Release",
       "targets": [
         "AuxidBench"
       ]
     },
     {
-      "name": "auvld-x64-linux-asan",
-      "configurePreset": "auvld-x64-linux-asan",
+      "name": "auxid-x64-linux-asan",
+      "configurePreset": "auxid-x64-linux-asan",
       "configuration": "RelWithDebInfo"
     },
     {
-      "name": "auvld-x64-linux-ubsan",
-      "configurePreset": "auvld-x64-linux-ubsan",
+      "name": "auxid-x64-linux-ubsan",
+      "configurePreset": "auxid-x64-linux-ubsan",
       "configuration": "RelWithDebInfo"
     },
     {
-      "name": "auvld-x64-linux-tsan",
-      "configurePreset": "auvld-x64-linux-tsan",
+      "name": "auxid-x64-linux-tsan",
+      "configurePreset": "auxid-x64-linux-tsan",
       "configuration": "RelWithDebInfo"
     }
   ],
   "testPresets": [
     {
-      "name": "auvld-x64-linux",
-      "configurePreset": "auvld-x64-linux",
+      "name": "auxid-x64-linux",
+      "configurePreset": "auxid-x64-linux",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-x64-linux-gcc",
-      "configurePreset": "auvld-x64-linux-gcc",
+      "name": "auxid-x64-linux-gcc",
+      "configurePreset": "auxid-x64-linux-gcc",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-arm64-darwin",
-      "configurePreset": "auvld-arm64-darwin",
+      "name": "auxid-arm64-darwin",
+      "configurePreset": "auxid-arm64-darwin",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-x64-windows-mingw-gcc",
-      "configurePreset": "auvld-x64-windows-mingw-gcc",
+      "name": "auxid-x64-windows-mingw-gcc",
+      "configurePreset": "auxid-x64-windows-mingw-gcc",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-x64-windows-clang",
-      "configurePreset": "auvld-x64-windows-clang",
+      "name": "auxid-x64-windows-clang",
+      "configurePreset": "auxid-x64-windows-clang",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-x64-windows-clang-shared",
-      "configurePreset": "auvld-x64-windows-clang-shared",
+      "name": "auxid-x64-windows-clang-shared",
+      "configurePreset": "auxid-x64-windows-clang-shared",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-wasm32-emscripten",
-      "configurePreset": "auvld-wasm32-emscripten",
+      "name": "auxid-wasm32-emscripten",
+      "configurePreset": "auxid-wasm32-emscripten",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-x64-linux-asan",
-      "configurePreset": "auvld-x64-linux-asan",
+      "name": "auxid-x64-linux-asan",
+      "configurePreset": "auxid-x64-linux-asan",
       "configuration": "RelWithDebInfo",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-x64-linux-ubsan",
-      "configurePreset": "auvld-x64-linux-ubsan",
+      "name": "auxid-x64-linux-ubsan",
+      "configurePreset": "auxid-x64-linux-ubsan",
       "configuration": "RelWithDebInfo",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "auvld-x64-linux-tsan",
-      "configurePreset": "auvld-x64-linux-tsan",
+      "name": "auxid-x64-linux-tsan",
+      "configurePreset": "auxid-x64-linux-tsan",
       "configuration": "RelWithDebInfo",
       "output": {
         "outputOnFailure": true

@@ -1,4 +1,4 @@
-# auvld: The Auxid Validator.
+# auxid: The command line tools of Auxid.
 #
 # Copyright (C) 2026 I-A-S (ias@iasoft.dev)
 # Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)
@@ -24,9 +24,9 @@ set(LLVM_ENABLE_ZLIB OFF CACHE STRING "")
 set(LLVM_ENABLE_ZSTD OFF CACHE STRING "")
 set(LLVM_ENABLE_LIBXML2 OFF CACHE STRING "")
 set(LLVM_ENABLE_LIBEDIT OFF CACHE STRING "")
-# Clang refuses modules from a compiler with another revision in its version. So auvld gets the revision of the
+# Clang refuses modules from a compiler with another revision in its version. So the validator gets the revision of the
 # compiler that builds it, such as "(++20261215074230+8bd1f7f0e771)" from apt.llvm.org, or none if that has none.
-# LLVM would otherwise look for a git revision and find the one of auvld.
+# LLVM would otherwise look for a git revision and find the one of this project.
 set(LLVM_APPEND_VC_REV OFF CACHE BOOL "")
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT DEFINED LLVM_FORCE_VC_REVISION)
     execute_process(COMMAND "${CMAKE_CXX_COMPILER}" --version OUTPUT_VARIABLE version ERROR_QUIET)
@@ -50,18 +50,18 @@ endif()
 set(LLVM_ENABLE_EH OFF CACHE BOOL "")
 set(LLVM_ENABLE_RTTI OFF CACHE BOOL "")
 
-set(AUVLD_LLVM_VERSION 23.1.8)
+set(AUXID_LLVM_VERSION 23.1.8)
 FetchContent_Declare(
     llvm
-    URL      https://github.com/llvm/llvm-project/releases/download/llvmorg-${AUVLD_LLVM_VERSION}/llvm-project-${AUVLD_LLVM_VERSION}.src.tar.xz
+    URL      https://github.com/llvm/llvm-project/releases/download/llvmorg-${AUXID_LLVM_VERSION}/llvm-project-${AUXID_LLVM_VERSION}.src.tar.xz
     URL_HASH SHA256=3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433
     SOURCE_SUBDIR llvm
     EXCLUDE_FROM_ALL
 )
 
-# A function, so that the variables set for LLVM do not reach auvld.
-function(auvld_fetch_clang)
-    # The standard LLVM is written in. Its headers also work from auvld's C++20.
+# A function, so that the variables set for LLVM do not reach the tools.
+function(auxid_fetch_clang)
+    # The standard LLVM is written in. Its headers also work from C++20.
     set(CMAKE_CXX_STANDARD 17)
 
     # Auxid's toolchain files set CMAKE_SYSTEM_NAME, so CMake calls every build a cross build.
@@ -80,15 +80,15 @@ function(auvld_fetch_clang)
     FetchContent_MakeAvailable(llvm)
 
     # LLVM's targets do not carry their include directories inside the build tree.
-    add_library(auvld_clang INTERFACE)
-    add_library(auvld::clang ALIAS auvld_clang)
-    target_include_directories(auvld_clang SYSTEM INTERFACE
+    add_library(auxid_clang INTERFACE)
+    add_library(auxid::clang ALIAS auxid_clang)
+    target_include_directories(auxid_clang SYSTEM INTERFACE
         "${llvm_SOURCE_DIR}/llvm/include"
         "${llvm_BINARY_DIR}/include"
         "${llvm_SOURCE_DIR}/clang/include"
         "${llvm_BINARY_DIR}/tools/clang/include"
     )
-    target_link_libraries(auvld_clang INTERFACE
+    target_link_libraries(auxid_clang INTERFACE
         clangTooling
         clangASTMatchers
         clangFrontend
@@ -101,13 +101,13 @@ function(auvld_fetch_clang)
 
     # Where the build puts Clang's own headers, such as stddef.h. A tool that parses code needs them,
     # and has to depend on clang-resource-headers.
-    string(REGEX MATCH "^[0-9]+" major "${AUVLD_LLVM_VERSION}")
+    string(REGEX MATCH "^[0-9]+" major "${AUXID_LLVM_VERSION}")
     if(CMAKE_CONFIGURATION_TYPES)
         set(config "/$<CONFIG>")
     endif()
-    target_compile_definitions(auvld_clang INTERFACE
+    target_compile_definitions(auxid_clang INTERFACE
         AUXID_RESOURCE_DIR="${llvm_BINARY_DIR}${config}/lib/clang/${major}"
     )
 endfunction()
 
-auvld_fetch_clang()
+auxid_fetch_clang()

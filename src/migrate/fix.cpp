@@ -7,11 +7,11 @@
 // This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
-// auvld knows where a lifetime can be written, but not which is right. The body of the function does: with every
-// source marked, it passes if the result comes from any of them. Then a source is not needed if it also passes without.
-// That gives one answer, but only if nothing else is wrong in the function, because auvld stops looking at some
-// mistakes. Everything else is left to a person. This never writes AU_TRUSTED, since nobody has checked a reason for
-// it.
+// The validator knows where a lifetime can be written, but not which is right. The body of the function does: with
+// every source marked, it passes if the result comes from any of them. Then a source is not needed if it also passes
+// without. That gives one answer, but only if nothing else is wrong in the function, because the validator stops
+// looking at some mistakes. Everything else is left to a person. This never writes AU_TRUSTED, since nobody has checked
+// a reason for it.
 
 #include "fix.hpp"
 
@@ -221,7 +221,7 @@ namespace migrate
 
     using Texts = std::map<std::string, Text>;
 
-    // Offsets are those of what auvld read, which has the include.
+    // Offsets are those of what the validator read, which has the include.
     auto insert(Texts &texts, std::vector<Insertion> places) -> bool
     {
       std::sort(places.begin(), places.end());
@@ -320,7 +320,7 @@ namespace migrate
       return all;
     }
 
-    // What auvld could not look into before may show more now, and that is no fault of the annotation.
+    // What the validator could not look into before may show more now, and that is no fault of the annotation.
     auto was_blocked(const Reading &r, const std::string &function) -> bool
     {
       const auto it = r.problems.find(function);
@@ -345,7 +345,7 @@ namespace migrate
 
     auto passes(const Reading &before, const Reading &after, const Offered &o) -> bool
     {
-      // Finding nothing only means something where auvld has looked.
+      // Finding nothing only means something where the validator has looked.
       if (!std::includes(after.files.begin(), after.files.end(), before.files.begin(), before.files.end()) ||
           !std::includes(after.functions.begin(), after.functions.end(), before.functions.begin(),
                          before.functions.end()) ||
@@ -596,7 +596,7 @@ namespace migrate
            << counted(strict, "file") << " can be Strict\n";
     if (!wrong.empty())
     {
-      outs() << "But with them, auvld finds new problems, so nothing was changed:\n";
+      outs() << "But with them, the validator finds new problems, so nothing was changed:\n";
       print_list({wrong.begin(), wrong.end()});
       return 2;
     }
@@ -608,7 +608,8 @@ namespace migrate
     }
     if (!visible.empty())
     {
-      outs() << counted(visible.size(), "problem") << " can be seen now, which auvld could not look into before:\n";
+      outs() << counted(visible.size(), "problem")
+             << " can be seen now, which the validator could not look into before:\n";
       print_list({visible.begin(), visible.end()});
     }
     if (!unreadable.empty())

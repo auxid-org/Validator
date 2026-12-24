@@ -1,4 +1,4 @@
-# auvld: The Auxid Validator.
+# auxid: The command line tools of Auxid.
 #
 # Copyright (C) 2026 I-A-S (ias@iasoft.dev)
 # Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)
@@ -9,33 +9,35 @@
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-# Every suite is a script that gets the path of auvld and exits with 0 if all is well.
+# Every suite is a script that gets the path of the validator and exits with 0 if all is well.
 set(suites
-    rules
-    proofs
-    compare
-    normal
-    modules
-    attacks
-    hardening
-    agent
-    migrate
-    fix
-    remove
-    cli
-    debug
-    sanitize
-    compliance
-    inputs
-    hints
-    arithmetic
-    link
+    cli/cli
+    cli/debug
+    migrate/migrate
+    migrate/fix
+    migrate/remove
+    validator/rules
+    validator/proofs
+    validator/compare
+    validator/normal
+    validator/modules
+    validator/attacks
+    validator/hardening
+    validator/agent
+    validator/sanitize
+    validator/compliance
+    validator/inputs
+    validator/hints
+    validator/arithmetic
+    validator/link
 )
 
-foreach(suite IN LISTS suites)
-    add_test(NAME ${suite} COMMAND Python3::Interpreter "${CMAKE_CURRENT_LIST_DIR}/${suite}.py" $<TARGET_FILE:auvld>)
+foreach(path IN LISTS suites)
+    get_filename_component(suite "${path}" NAME)
+    add_test(NAME ${suite}
+             COMMAND Python3::Interpreter "${CMAKE_CURRENT_LIST_DIR}/${path}.py" $<TARGET_FILE:auxid-validator>)
     set_tests_properties(${suite} PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "PYTHONUTF8=set:1")
-    # Some suites also compile code. They need Clang, and use the one that builds auvld if it is.
+    # Some suites also compile code. They need Clang, and use the one that builds the validator if it is.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set_tests_properties(${suite} PROPERTIES ENVIRONMENT "AUXID_CLANG=${CMAKE_CXX_COMPILER}")
     endif()

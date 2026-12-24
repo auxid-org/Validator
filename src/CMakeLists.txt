@@ -1,4 +1,4 @@
-# auvld: The Auxid Validator.
+# auxid: The command line tools of Auxid.
 #
 # Copyright (C) 2026 I-A-S (ias@iasoft.dev)
 # Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)
@@ -7,65 +7,34 @@
 # This source code is licensed under the Apache License, Version 2.0, or the MIT License, at your option.
 # Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
-add_executable(auvld
-    cpp/main.cpp
-    cpp/agent.cpp
-    cpp/arithmetic.cpp
-    cpp/borrow.cpp
-    cpp/callers.cpp
-    cpp/common.cpp
-    cpp/compliance.cpp
-    cpp/exits.cpp
-    cpp/failures.cpp
-    cpp/hints.cpp
-    cpp/inputs.cpp
-    cpp/lean.cpp
-    cpp/link.cpp
-    cpp/modules.cpp
-    cpp/promises.cpp
-    cpp/rules.cpp
-    cpp/sanitize.cpp
-    cpp/system.cpp
-    cpp/threads.cpp
-    cpp/written.cpp
+# What every tool needs.
+add_library(auxid_shared STATIC
+    shared/database.cpp
+    shared/rules.cpp
+    shared/system.cpp
 )
-
-target_include_directories(auvld PRIVATE hpp)
+target_include_directories(auxid_shared PUBLIC shared)
 
 # libauxid brings the compiler flags of Rigid C++, such as -fno-exceptions and checked arithmetic.
-target_link_libraries(auvld PRIVATE libauxid auvld::clang)
-target_compile_options(auvld PRIVATE -Wall -Wextra)
+target_link_libraries(auxid_shared PUBLIC libauxid auxid::clang)
+target_compile_options(auxid_shared PUBLIC -Wall -Wextra)
+target_compile_definitions(auxid_shared PUBLIC
+    AUXID_CLANG="${CMAKE_CXX_COMPILER}"
+    AUXID_ROOT_DIR="${auxid_cli_ROOT}"
+)
 if(WIN32)
-    target_sources(auvld PRIVATE auvld.manifest)
-    target_compile_definitions(auvld PRIVATE _CRT_SECURE_NO_WARNINGS) # For getenv.
+    target_compile_definitions(auxid_shared PUBLIC _CRT_SECURE_NO_WARNINGS) # For getenv.
 endif()
 
-# auvld parses code with the headers that Clang itself brings, such as stddef.h.
-add_dependencies(auvld clang-resource-headers)
-
-target_compile_definitions(auvld PRIVATE
-    AUXID_CLANG="${CMAKE_CXX_COMPILER}"
-    AUXID_ROOT_DIR="${auvld_ROOT}"
-)
-
-# These run auvld, which has to be in the same directory.
-add_executable(auxid-migrate migrate/main.cpp migrate/compare.cpp migrate/fix.cpp migrate/remove.cpp cpp/rules.cpp)
-add_executable(auxid cli/main.cpp cli/toml.cpp)
-
-foreach(tool IN ITEMS auxid-migrate auxid)
-    target_sources(${tool} PRIVATE cpp/database.cpp cpp/system.cpp)
-    target_include_directories(${tool} PRIVATE hpp)
-    target_link_libraries(${tool} PRIVATE libauxid auvld::clang)
-    target_compile_options(${tool} PRIVATE -Wall -Wextra)
-    target_compile_definitions(${tool} PRIVATE
-        AUXID_CLANG="${CMAKE_CXX_COMPILER}"
-        AUXID_ROOT_DIR="${auvld_ROOT}"
-    )
+# A tool is one program. All of them go into the same directory, where they find each other.
+function(auxid_add_tool name)
+    add_executable(${name} ${ARGN})
+    target_link_libraries(${name} PRIVATE auxid_shared)
     if(WIN32)
-        target_sources(${tool} PRIVATE auvld.manifest)
-        target_compile_definitions(${tool} PRIVATE _CRT_SECURE_NO_WARNINGS)
+        target_sources(${name} PRIVATE "${auxid_cli_ROOT}/src/shared/utf8.manifest")
     endif()
-endforeach()
+endfunction()
 
-add_dependencies(auxid-migrate auvld)
-add_dependencies(auxid auvld auxid-migrate)
+add_subdirectory(validator)
+add_subdirectory(migrate)
+add_subdirectory(cli)

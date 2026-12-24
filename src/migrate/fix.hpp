@@ -38,7 +38,7 @@ namespace migrate
     std::vector<std::pair<std::string, std::vector<Insertion>>> results; // Of functions of the class, by their name.
   };
 
-  // What auvld says about one compiled file.
+  // What the validator says about one compiled file.
   struct Reading
   {
     bool ok = false;
