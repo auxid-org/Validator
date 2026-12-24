@@ -135,21 +135,11 @@ namespace av
     // The standard library classes the model covers.
     auto is_modelled(const CXXRecordDecl *r) -> bool
     {
-      static const std::set<std::string> names = {"basic_string",
-                                                  "basic_string_view",
-                                                  "span",
-                                                  "vector",
-                                                  "optional",
-                                                  "unique_ptr",
-                                                  "pair",
-                                                  "initializer_list",
-                                                  "nullopt_t",
-                                                  "default_delete",
-                                                  "allocator",
-                                                  "source_location",
-                                                  "strong_ordering",
-                                                  "weak_ordering",
-                                                  "partial_ordering"};
+      static const std::set<std::string> names = {
+          "basic_string",     "basic_string_view", "span",           "vector",
+          "optional",         "unique_ptr",        "shared_ptr",     "pair",
+          "initializer_list", "nullopt_t",         "default_delete", "allocator",
+          "source_location",  "strong_ordering",   "weak_ordering",  "partial_ordering"};
       return names.count(std_name(r)) != 0;
     }
 
@@ -393,9 +383,15 @@ namespace av
       return false;
     }
 
-    auto is_unique(QualType t) -> bool
+    // Other owners may be using what a shared_ptr leads to, so it can only be read.
+    auto is_shared(QualType t) -> bool
     {
-      return std_name(record_of(t.getNonReferenceType().getCanonicalType())) == "unique_ptr";
+      return std_name(record_of(t.getNonReferenceType().getCanonicalType())) == "shared_ptr";
+    }
+
+    auto is_smart(QualType t) -> bool
+    {
+      return is_shared(t) || std_name(record_of(t.getNonReferenceType().getCanonicalType())) == "unique_ptr";
     }
 
     // Library classes whose elements are in no other object, and are gone when it is.
@@ -409,7 +405,7 @@ namespace av
     // A value that has to be checked before it is used, because it may be empty.
     auto may_be_empty(QualType t) -> bool
     {
-      return is_unique(t) || is_function_pointer(t);
+      return is_smart(t) || is_function_pointer(t);
     }
 
     // Library functions that are only defined for some positions or for objects that are not empty. A hardened
@@ -425,7 +421,7 @@ namespace av
     auto moved_out(QualType t) -> bool
     {
       const std::string n = std_name(record_of(t.getCanonicalType()));
-      return n == "vector" || n == "unique_ptr" || n == "basic_string";
+      return n == "vector" || n == "unique_ptr" || n == "shared_ptr" || n == "basic_string";
     }
 
     // The type arguments that say what a library class holds, leaving out allocators and the like.
@@ -2205,6 +2201,8 @@ namespace av
       // `node = node.child`: the assignment destroys what it is still reading from.
       auto check_overlap(const Result &to, const Expr *target, const Ids &from, const Expr *source) -> void
       {
+        if (is_shared(target->getType())) // It copies first, and lets go of the old object last.
+          return;
         std::set<const Type *> seen;
         if (from.empty() || !owns(target->getType(), source->getType().getCanonicalType().getUnqualifiedType(), seen))
           return;
@@ -3420,12 +3418,13 @@ namespace av
       std::vector<QualType> owners;
       const auto own_deleter = [](QualType x) {
         const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(record_of(x));
-        return spec && std_name(record_of(spec->getTemplateArgs()[1].getAsType())) != "default_delete";
+        return spec && spec->getTemplateArgs().size() > 1 &&
+               std_name(record_of(spec->getTemplateArgs()[1].getAsType())) != "default_delete";
       };
       each_held(to, [&](QualType x) {
         const std::string n = std_name(record_of(x));
         has_string |= n == "basic_string" || n == "basic_string_view" || n == "filesystem::path";
-        if (n == "unique_ptr")
+        if (is_smart(x))
         {
           owned.push_back(elements_of(record_of(x))[0].getUnqualifiedType());
           owners.push_back(x.getUnqualifiedType());
@@ -3439,7 +3438,7 @@ namespace av
         each_held(from, [&](QualType x) {
           if (x->isPointerType() && (has_string || !owned.empty()))
             refuse(a, "the library would follow a pointer inside this");
-          if (std_name(record_of(x)) != "unique_ptr")
+          if (!is_smart(x))
             return;
           const QualType had = elements_of(record_of(x))[0].getUnqualifiedType();
           for (const QualType now : owners)
@@ -3487,11 +3486,14 @@ namespace av
               a->getType().getCanonicalType().getUnqualifiedType() != elements_of(r)[0].getUnqualifiedType())
             refuse(a, "the library would read through this pointer, and nothing checks where it ends");
       }
-      else if (name == "unique_ptr")
+      else if (is_smart(to))
       {
         for (const Expr *a : args)
           if (pointer(a))
-            refuse(a, "nothing says who owns this pointer. Use make_unique");
+            refuse(a, "nothing says who owns this pointer. Use " +
+                          std::string(is_shared(to) ? "make_shared" : "make_unique"));
+        if (is_shared(to) && args.size() > 1)
+          unsupported(args[1], "a shared_ptr with a deleter, or that points into something else,");
       }
       else if (name == "optional" && std_name(args.empty() ? nullptr : record_of(args[0]->getType())) != "optional" &&
                std_name(args.empty() ? nullptr : record_of(args[0]->getType())) != "nullopt_t")
@@ -3604,7 +3606,7 @@ namespace av
         const Ids all = taken_by(r, args, values);
         if (std_name(r) == "vector" && args.size() > 1 && args[0]->getType()->isIntegralOrEnumerationType())
           forbid_copies(args[1], values[1].value.slots);
-        out.value.full = is_unique(e->getType()) && args.size() == 1 && known_full(values[0]);
+        out.value.full = is_smart(e->getType()) && args.size() == 1 && known_full(values[0]);
         for (auto &[_, ids] : out.value.slots)
           ids = all;
         return out;
@@ -3791,7 +3793,7 @@ namespace av
         handed(args[0]->getType(), args.drop_front(), e->getExprLoc());
         std::vector<Result> values;
         Value v{{}, {{"", taken_by(r, args[1], values)}}};
-        v.full = is_unique(args[0]->getType()) && known_full(values[0]);
+        v.full = is_smart(args[0]->getType()) && known_full(values[0]);
         const Ids from = hold(values[0], args[1]);
         Result to = eval(args[0]);
         alive(from, e->getExprLoc());
@@ -3918,6 +3920,12 @@ namespace av
             {"value_or", {Gives::Contents, false, false}}}},
           {"source_location", {{"line", reads}, {"column", reads}, {"file_name", reads}, {"function_name", reads}}},
           {"unique_ptr", {{"operator bool", reads}, {"reset", reads}, {"operator*", element}, {"operator->", element}}},
+          {"shared_ptr",
+           {{"operator bool", reads},
+            {"reset", reads},
+            {"use_count", reads},
+            {"operator*", element},
+            {"operator->", element}}},
       };
       const auto c = models.find(cls);
       if (c == models.end())
@@ -3956,7 +3964,7 @@ namespace av
         static const std::set<std::string> reads = {"operator==", "operator!=", "operator<",  "operator>",
                                                     "operator<=", "operator>=", "operator<=>"};
         const std::string name = f->getNameAsString();
-        const bool makes = name == "make_unique";
+        const bool makes = name == "make_unique" || name == "make_shared";
         if ((name == "min" || name == "max") && args.size() == 2 && at->isGLValue())
         {
           std::vector<Result> values;
@@ -3986,7 +3994,7 @@ namespace av
         if (makes && (!check_type(at->getType(), loc) || !slots_of(at->getType()).empty()))
         {
           if (!slots_of(at->getType()).empty())
-            unsupported(at, "make_unique of a type that holds borrows");
+            unsupported(at, name + " of a type that holds borrows");
           return out;
         }
         if (makes && !args.empty())
@@ -3997,7 +4005,7 @@ namespace av
             handed(made->getTemplateArgs()[0].getAsType(), args, loc);
           if (r && !is_modelled(r))
           {
-            unsupported(at, "make_unique calling a constructor with arguments");
+            unsupported(at, name + " calling a constructor with arguments");
             return out;
           }
         }
@@ -4033,9 +4041,9 @@ namespace av
         handed(type, args, loc);
       if (cls == "optional" && name == "value_or")
         handed(elements_of(r)[0], args, loc);
-      if (cls == "unique_ptr" && name == "reset" && !args.empty() && !isa<CXXDefaultArgExpr>(args[0]) &&
-          !is_null(args[0]))
-        m_unit.error(loc, "raw-pointer", "nothing says who owns this pointer. Assign a unique_ptr instead");
+      const bool smart = cls == "unique_ptr" || cls == "shared_ptr";
+      if (smart && name == "reset" && !args.empty() && !isa<CXXDefaultArgExpr>(args[0]) && !is_null(args[0]))
+        m_unit.error(loc, "raw-pointer", "nothing says who owns this pointer. Assign a " + cls + " instead");
 
       const auto *method = cast<CXXMethodDecl>(f);
       std::vector<Result> values;
@@ -4058,14 +4066,14 @@ namespace av
         forbid_copy(object, self.value.slots);
       if (has_precondition(cls, name))
         m_unit.need_hardening(f, loc);
-      if (cls == "unique_ptr" && (name == "operator*" || name == "operator->") && !known_full(self))
+      if (smart && (name == "operator*" || name == "operator->") && !known_full(self))
       {
-        m_unit.error(
-            loc, "maybe-empty",
-            self.place ? "'" + describe(*self.place) +
-                             "' may be empty, and the library may not notice. Check it first, as in if (p)"
-                       : std::string("this unique_ptr may be empty, and the library may not notice. Give it a name, as "
-                                     "in const auto &p = ..., and check that first"));
+        m_unit.error(loc, "maybe-empty",
+                     self.place ? "'" + describe(*self.place) +
+                                      "' may be empty, and the library may not notice. Check it first, as in if (p)"
+                                : ("this " + cls +
+                                   " may be empty, and the library may not notice. Give it a name, as "
+                                   "in const auto &p = ..., and check that first"));
         if (self.place)
           m_state.full.insert(*self.place); // Once is enough.
       }
@@ -4088,7 +4096,7 @@ namespace av
       // These work on any object that was moved from, and leave nothing of it.
       if (self.place && !self.part &&
           (((cls == "vector" || cls == "basic_string") && name == "clear") ||
-           ((cls == "optional" || cls == "unique_ptr") && name == "reset")))
+           ((cls == "optional" || smart) && name == "reset")))
         std::erase_if(m_state.moved, [&](const auto &m) { return within_place(m.first, *self.place); });
       if (self.place && !self.part && cls == "vector" && name == "pop_back")
         std::erase_if(m_state.moved, [&](const auto &m) {
@@ -4161,7 +4169,7 @@ namespace av
           out.upgrade = upgrade;
           out.upgrade_loan = upgrade_loan;
           // A member of an object that is const counts as const too, unlike in C++.
-          out.read_only = self.read_only || (!wide && type.isConstQualified());
+          out.read_only = self.read_only || (!wide && type.isConstQualified()) || cls == "shared_ptr";
         }
         else
           for (auto &[_, ids] : out.value.slots)
@@ -4292,7 +4300,7 @@ namespace av
           for (const QualType e : elements_of(record_of(m)))
             parts.push_back(e);
         each_held(m, [&](QualType x) {
-          risky |= user_class(x) != nullptr || is_unique(x);
+          risky |= user_class(x) != nullptr || is_smart(x);
           const std::string c = std_name(record_of(x));
           strings |= c == "basic_string" || c == "basic_string_view" || c == "filesystem::path";
         });

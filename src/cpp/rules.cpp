@@ -70,7 +70,7 @@ namespace av
          "with a dot, such as core.DivideZero."},
         {"link-mismatch", "Something is declared differently in two files of one program, which is undefined.",
          "Keep one declaration in a header, and include it in both files."},
-        {"maybe-empty", "An empty unique_ptr, optional or function pointer must not be used.",
+        {"maybe-empty", "An empty unique_ptr, shared_ptr, optional or function pointer must not be used.",
          "Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check."},
         {"missing-lifetime",
          "A signature or a class must say where a borrow comes from. Callers cannot be checked "

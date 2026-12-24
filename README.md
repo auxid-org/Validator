@@ -176,6 +176,8 @@ auto f(const std::unique_ptr<int> &p) -> int
 
 It understands `if (p)`, `!p`, comparisons with `nullptr`, `&&`, `||`, `?:`, loops and early returns, and knows that `std::make_unique` never returns an empty one. Moving from `p`, or anything that could change it, means it has to be checked again. A result stored in a `bool` first is not understood. For an element of a container, name it first: `const auto &p = v[i];`.
 
+**A `shared_ptr` is checked in the same way, and what it leads to can only be read.** Another owner may be using the object at that moment, so changing it is an error (`mutable-from-shared`), even if the type is not `const`. To change it, let one owner keep it in a `unique_ptr`, or put a lock or an atomic inside. A `shared_ptr` with its own deleter, or made from a raw pointer, is not accepted.
+
 **The standard library must be built with its own checks.** An index out of range, or `*` on an empty `optional`, stops the program only then. Strict code that relies on this is an error (`unhardened`, once per file) without one of these flags:
 
 | Library | Flag |
@@ -192,9 +194,9 @@ The library's own code is trusted and never checked. What a call does to your bo
 
 | Group | Examples | Rule |
 |-------|----------|------|
-| Has an exact rule | `string`, `string_view`, `span`, `vector`, `optional`, `unique_ptr`, `pair` | Checked by that rule |
+| Has an exact rule | `string`, `string_view`, `span`, `vector`, `optional`, `unique_ptr`, `shared_ptr`, `pair` | Checked by that rule |
 | Its type says enough | `popcount`, `numeric_limits`, `atomic`, `array`, `tuple`, `chrono`, `filesystem::path`, `swap`, `exchange` | Used by assuming the worst: the result borrows from every argument, and whatever is not `const` may have changed. A function that only takes and returns plain values cannot affect a borrow at all |
-| Has rules that its type does not show | iterators, except [these](#iterators), `mutex`, `thread`, `shared_ptr`, `function`, raw pointers, `clamp`, wrong memory orders | An error (`unknown-library`). Call it from trusted code |
+| Has rules that its type does not show | iterators, except [these](#iterators), `mutex`, `thread`, `weak_ptr`, `function`, raw pointers, `clamp`, wrong memory orders | An error (`unknown-library`). Call it from trusted code |
 
 A class is only in the second group if nothing inside it is a pointer or a reference that its template arguments do not show, or if it is one of a few that are known to own what they point to. `report` lists every function that was used this way.
 
@@ -503,7 +505,7 @@ auvld: FAILED, 2 errors, 0 warnings, 14 Strict functions checked
 src/text.cpp:18:13,22:13 error maybe-empty: 'p' may be empty, and the library may not notice. Check it first, as in if (p)
 
 rules:
-maybe-empty (2): An empty unique_ptr, optional or function pointer must not be used. Fix: Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check.
+maybe-empty (2): An empty unique_ptr, shared_ptr, optional or function pointer must not be used. Fix: Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check.
 ```
 
 - **The verdict** is the line that starts with `auvld:`. `INCOMPLETE` means that something could not be checked, so there may be more. It also counts the files that were not borrow checked. With `prove`, what Lean prints comes before it.

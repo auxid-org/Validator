@@ -252,8 +252,8 @@ namespace wrong
 
   auto m() -> int
   {
-    std::shared_ptr<int> p = std::make_shared<int>(1); // expect: unknown-library
-    return *p; // expect: unknown-library
+    std::weak_ptr<int> p = std::make_shared<int>(1); // expect: unknown-library
+    return p.expired() ? 0 : 1; // expect: unknown-library
   }
 
   auto n() -> int
