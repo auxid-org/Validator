@@ -643,7 +643,7 @@ namespace
 
   auto make_project(const Args &given) -> int
   {
-    std::string source = "https://github.com/auxid-org/Auxid";
+    std::string source = "https://github.com/auxid-org/libauxid";
     bool git = true;
     Args names;
     for (const std::string &a : given)
