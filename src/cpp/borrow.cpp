@@ -398,6 +398,14 @@ namespace av
       return std_name(record_of(t.getNonReferenceType().getCanonicalType())) == "unique_ptr";
     }
 
+    // Library classes whose elements are in no other object, and are gone when it is.
+    auto holds_itself(QualType t) -> bool
+    {
+      static const std::set<std::string> names = {"vector", "optional", "unique_ptr", "array", "pair", "tuple"};
+      const CXXRecordDecl *r = record_of(t.getNonReferenceType().getCanonicalType());
+      return r && in_std(r) && names.count(std_name(r)) != 0;
+    }
+
     // A value that has to be checked before it is used, because it may be empty.
     auto may_be_empty(QualType t) -> bool
     {
@@ -1194,13 +1202,19 @@ namespace av
       bool full = false; // A unique_ptr or function pointer that is known not to be empty.
     };
 
+    struct Moved
+    {
+      SourceLocation loc;
+      bool last = false; // Only the last element of a vector was moved from, so that pop_back() removes the hole.
+    };
+
     struct State
     {
       bool reachable = true;
       std::map<const Root *, Value> values;
       std::set<int> made; // The loans made on this path. Others cannot end on it.
       std::map<int, Ended> ended;
-      std::map<Place, SourceLocation> moved;
+      std::map<Place, Moved> moved;
       std::set<Place> full; // Every unique_ptr and function pointer known not to be empty.
     };
 
@@ -1222,7 +1236,9 @@ namespace av
       }
       a.made.insert(b.made.begin(), b.made.end());
       a.ended.insert(b.ended.begin(), b.ended.end());
-      a.moved.insert(b.moved.begin(), b.moved.end());
+      for (const auto &[place, where] : b.moved)
+        if (const auto [it, added] = a.moved.emplace(place, where); !added)
+          it->second.last &= where.last;
       std::erase_if(a.full, [&](const Place &p) { return !b.full.count(p); });
     }
 
@@ -1542,7 +1558,17 @@ namespace av
           if (overlaps(p, moved))
           {
             m_unit.error(loc, "use-after-move", "'" + describe(moved) + "' is used after it was moved from",
-                         {m_unit.note(where, "it is moved from here")});
+                         {m_unit.note(where.loc, "it is moved from here")});
+            m_state.moved.erase(moved);
+            break;
+          }
+          else if (moved.root != p.root && moved.deref && lent_from(moved.root, p))
+          {
+            // Moved from through a reference, as in `auto &x = v[0]`, and x has no new value yet.
+            m_unit.error(loc, "use-after-move",
+                         "'" + describe(p) + "' is used after '" + describe(moved) +
+                             "', which is a part of it, was moved from",
+                         {m_unit.note(where.loc, "it is moved from here")});
             m_state.moved.erase(moved);
             break;
           }
@@ -1729,6 +1755,57 @@ namespace av
         store(root, named, root->type);
       }
 
+      // True when a reference may lead to something in `p`.
+      auto lent_from(const Root *ref, const Place &p) -> bool
+      {
+        const Ids &outer = m_state.values[ref].outer;
+        return llvm::any_of(outer, [&](int id) { return id >= 0 && overlaps(m_loans[id].place, p); });
+      }
+
+      static auto type_at(const Place &p) -> QualType
+      {
+        return p.path.empty() ? p.root->type : p.path.back()->getType();
+      }
+
+      // At the end of a reference that was moved from, the hole is in what it referred to. That may be about to be
+      // destroyed or cleared, which is fine. False if it is not known what that is.
+      auto pass_hole_on(const Root *ref) -> bool
+      {
+        SourceLocation where;
+        for (const auto &[place, moved] : m_state.moved)
+          if (place.root == ref)
+            where = moved.loc;
+        if (where.isInvalid())
+          return true;
+        std::vector<Place> owners;
+        Ids unknown; // What the caller lent. Fine if it is only the way to one of the owners.
+        for (const int id : m_state.values[ref].outer)
+        {
+          if (id < 0)
+          {
+            unknown.insert(id);
+            continue;
+          }
+          const Place &p = m_loans[id].place;
+          if (llvm::any_of(m_ranges, [&](const auto &r) { return r.second.root == p.root; }))
+            continue; // The hidden variable of a range-based for. The range itself is in the list too.
+          const CXXRecordDecl *r = record_of(type_at(p));
+          if (m_loans[id].captured || !slots_of(type_at(p)).empty() || (r && (is_view(r) || r->isLambda())))
+            return false; // It may only lead to the hole.
+          owners.push_back(p);
+        }
+        for (const Place &p : owners)
+          if (p.deref)
+            for (const int id : m_state.values[p.root].outer)
+              unknown.erase(id);
+        if (!unknown.empty())
+          return false;
+        for (const Place &p : owners)
+          m_state.moved[p] = {where};
+        std::erase_if(m_state.moved, [&](const auto &m) { return m.first.root == ref; });
+        return !owners.empty();
+      }
+
       // What was moved from behind a borrow needs a new value before the borrow ends.
       auto whole_again(const Root *root, SourceLocation loc) -> void
       {
@@ -1739,7 +1816,7 @@ namespace av
                          "'" + describe(place) +
                              "' was moved from and did not get a new value. This leaves a hole in "
                              "something that is owned elsewhere",
-                         {m_unit.note(where, "it is moved from here")});
+                         {m_unit.note(where.loc, "it is moved from here")});
             break;
           }
         std::erase_if(m_state.moved, [&](const auto &m) { return m.first.root == root; });
@@ -1748,7 +1825,7 @@ namespace av
       auto die(const Root *root, SourceLocation loc) -> void
       {
         const Place place{root, false, {}};
-        if (root->is_ref && !root->can_move)
+        if (root->is_ref && !root->can_move && (m_lambda || !pass_hole_on(root)))
           whole_again(root, loc);
         if (!root->is_ref && !(m_state.moved.count(place) && moved_out(root->type)) && drop_uses(root->type))
           alive(Value{{}, m_state.values[root].slots}, loc);
@@ -3221,6 +3298,40 @@ namespace av
     auto Checker::eval_move(const Expr *arg, SourceLocation loc) -> Result
     {
       Result r = eval(arg);
+      if (!r.place && r.upgrade && !r.read_only && !r.must_be_static && !m_lambda &&
+          !arg->getType().isConstQualified() && holds_itself(type_at(*r.upgrade)))
+      {
+        // An element of a container, as in std::move(v.back()). Until something removes it or the container gets a
+        // new value, the whole container counts as moved from.
+        const Place place = *r.upgrade;
+        const Expr *from = arg->IgnoreParenImpCasts();
+        while (const auto *m = dyn_cast<MemberExpr>(from))
+          from = m->getBase()->IgnoreParenImpCasts();
+        const auto *call = dyn_cast<CXXMemberCallExpr>(from);
+        bool last = call && call->getMethodDecl() && in_std(call->getMethodDecl()) &&
+                    call->getMethodDecl()->getNameAsString() == "back";
+        if (last)
+        {
+          // Of this container itself, and not of another one inside it, as in v[0].back().
+          const Expr *part = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
+          const Expr *named = part;
+          while (const auto *m = dyn_cast<MemberExpr>(part))
+            part = m->getBase()->IgnoreParenImpCasts();
+          last = false;
+          if (isa<DeclRefExpr, CXXThisExpr>(part))
+            if (const auto of = eval(named).place) // Only a name, so it does nothing else.
+              last = within_place(*of, place) && within_place(place, *of);
+        }
+        make_mutable(r, loc);
+        load(r, loc);
+        Result out;
+        out.glvalue = true;
+        out.value.slots = r.value.slots;
+        access(place, true, EndedBy::Move, loc);
+        out.value.outer = {lend(place, true, loc)};
+        m_state.moved[place] = {loc, last};
+        return out;
+      }
       if (!r.place && r.glvalue && !r.read_only && !arg->getType().isConstQualified())
       {
         // Moving out of what a call returned, as in std::move(result.unwrap()). When that is part of a local
@@ -3239,7 +3350,7 @@ namespace av
           for (const Root *root : owners)
           {
             access(Place{root, false, {}}, true, EndedBy::Move, loc);
-            m_state.moved[Place{root, false, {}}] = loc;
+            m_state.moved[Place{root, false, {}}] = {loc};
           }
           Result out;
           out.glvalue = true;
@@ -3276,10 +3387,10 @@ namespace av
         {
           Place part = place;
           part.path.push_back(f);
-          m_state.moved[part] = loc;
+          m_state.moved[part] = {loc};
         }
       else
-        m_state.moved[place] = loc;
+        m_state.moved[place] = {loc};
       Result out;
       out.value.full = full;
       out.glvalue = true;
@@ -3617,6 +3728,16 @@ namespace av
         v.slots = values[i].value.slots;
         held.push_back(std::move(v));
       }
+
+      // These work on any object that was moved from, and leave nothing of it.
+      if (self.place && !self.part &&
+          (((cls == "vector" || cls == "basic_string") && name == "clear") ||
+           ((cls == "optional" || cls == "unique_ptr") && name == "reset")))
+        std::erase_if(m_state.moved, [&](const auto &m) { return within_place(m.first, *self.place); });
+      if (self.place && !self.part && cls == "vector" && name == "pop_back")
+        std::erase_if(m_state.moved, [&](const auto &m) {
+          return m.second.last && within_place(m.first, *self.place) && within_place(*self.place, m.first);
+        });
 
       // A span lets its elements be changed even when it is const itself.
       const bool wide = is_mutable_span(type);
@@ -5509,7 +5630,8 @@ namespace av
 
       // What decides whether another round could find anything new.
       const auto size = [](const State &state) {
-        size_t n = state.values.size() + state.made.size() + state.ended.size() + state.moved.size();
+        size_t n = state.values.size() + state.made.size() + state.ended.size() + 2 * state.moved.size();
+        n -= llvm::count_if(state.moved, [](const auto &m) { return m.second.last; }); // This only ever gets lost.
         n -= state.full.size(); // The only one that shrinks from round to round.
         for (const auto &[_, v] : state.values)
         {

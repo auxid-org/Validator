@@ -404,7 +404,7 @@ namespace moves
   {
     std::string &r = v[0];
     const std::string a = std::move(r);
-    return a.size() + v[0].size(); // expect: move-from-borrow
+    return a.size() + v[0].size(); // expect: use-after-move
   }
 
   auto in_a_loop(std::string &s, int n) -> void

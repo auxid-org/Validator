@@ -219,6 +219,7 @@ for (auto it = items.begin(); it != items.end();)
 - **A function pointer** may be null, so check it before calling it, as with a `unique_ptr`. Only Strict and Trusted functions can be pointed to, and only if their lifetimes are those that the type alone would give.
 - **A `std::span<T>` that can change its elements** is a mutable borrow. It can be a variable, a parameter or a result. Copying it borrows the original until the copy is no longer used.
 - **Moving out of something borrowed**, such as a member of `*this`, is allowed if it gets a new value before the function returns. A function marked `&&` can keep what it takes.
+- **Moving an element out of a container**, as in `std::move(items.back())`, leaves a hole in it. The container may not be used until the hole is gone, and that has to happen before the function returns, unless the container is a local variable. `pop_back()` removes the hole of `back()`. `clear()`, `reset()` and a new value for the container remove every hole. `std::exchange(items[0], {})` leaves none.
 - **A `unique_ptr` with its own deleter** works if the deleter's `operator()` is Trusted, or says in a trusted block why it is right.
 - **A function that returns a raw pointer** and gets nothing to borrow from is held to `AU_IN(static)`. A trusted function has to write that itself.
 
@@ -595,7 +596,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 
 ## What is missing
 
-**Strict, not supported yet, and reported as an error:** iterators other than [these](#iterators), base classes that hold borrows, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, moving an element out of a container, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), lambdas that capture a structured binding, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
+**Strict, not supported yet, and reported as an error:** iterators other than [these](#iterators), base classes that hold borrows, virtual base classes, classes that hold a mutable borrow, a `std::span<T>` of non-const `T` in a class or a lambda, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), lambdas that capture a structured binding, pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
 
 **Not checked:** Standard and Legacy files. The tool says so for each one, and `--hints` finds [likely bugs](#likely-bugs) in them. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
 

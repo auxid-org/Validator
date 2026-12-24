@@ -86,7 +86,8 @@ namespace av
          1},
         {"move-const", "std::move of something const copies it.", "Remove the const, or the std::move."},
         {"move-from-borrow", "Moving out of something borrowed leaves a hole in what somebody else owns.",
-         "Assign it a new value before the function returns, or take it by value."},
+         "Give it a new value before the function returns, for example with std::exchange, remove it, for example with "
+         "pop_back(), or take it by value."},
         {"mutable-from-shared", "What is const, or lent for reading, may not be changed through it.",
          "Take a non-const reference, or return a new value."},
         {"mutable-global", "Any function and thread can change such a global.",
