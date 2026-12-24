@@ -9,7 +9,7 @@
 
 cmake_minimum_required(VERSION 3.28)
 
-project(auxid-cli VERSION 0.1.0)
+project(auxid-cli VERSION 0.10.0)
 enable_testing()
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
