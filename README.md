@@ -140,6 +140,7 @@ public:
 2. It depends on no axiom beyond Lean's standard three. `sorry`, new axioms and `native_decide` are refused. `bv_decide` is refused unless you pass `--allow-bv-decide`.
 3. Lean's kernel accepts it when run again from outside the proof file.
 4. `nanoda`, a separate kernel written by other people, accepts it too. This step is skipped with `--allow-bv-decide`.
+5. If the function has an `AU_REQUIRES`, there is also a proof that some values satisfy it. Under `n > 0 && n < 0`, anything could be proven. auvld looks for such values and writes this proof itself. If it finds none, or needs a loop to check them, the generated file says so, and the theorem `NAME.possible` goes in the proof file.
 
 A proof file can run code while Lean compiles it, so treat one from someone you do not trust like any other program.
 

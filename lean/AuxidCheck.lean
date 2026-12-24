@@ -5,8 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 Usage: lean --run AuxidCheck.lean GEN_MODULE PROOF_MODULE ALLOW_BV_DECIDE NAME...
 
-For each NAME, the proof module must have a theorem `NAME.proof` whose type is exactly the constant
-`NAME.Spec` that the validator generated, and which depends only on allowed axioms. The modules are
+For each NAME, there must be a theorem `NAME.proof` whose type is exactly the constant `NAME.Spec` that the
+validator generated, and which depends only on allowed axioms. If the validator generated `NAME.Possible`, which
+says that the requirements can be true, the same goes for the theorem `NAME.possible`. The modules are
 loaded as data, so nothing in a proof file can change how it is checked.
 -/
 import Lean
@@ -40,33 +41,43 @@ def main (args : List String) : IO UInt32 := do
   let mut failed := false
   for s in names do
     let name := s.splitOn "." |>.foldl (fun n p => Name.str n p) Name.anonymous
-    let spec := name ++ `Spec
-    let thm := name ++ `proof
-    let owner := (env.getModuleIdxFor? spec).map fun i => env.header.moduleNames[i.toNat]!
-    if owner != some genName then
-      IO.println s!"error: {name}: the statement does not come from the generated file"
-      failed := true
-      continue
-    match env.find? thm with
-    | some (.thmInfo info) =>
-      if info.type != .const spec [] then
-        IO.println s!"error: {name}: `{thm}` does not have the type `{spec}`"
-        failed := true
+    let mut wanted := [(name ++ `Spec, name ++ `proof)]
+    if env.contains (name ++ `Possible) then
+      wanted := wanted ++ [(name ++ `Possible, name ++ `possible)]
+    let mut good := true
+    let mut trusts := false
+    for (spec, thm) in wanted do
+      let owner := (env.getModuleIdxFor? spec).map fun i => env.header.moduleNames[i.toNat]!
+      if owner != some genName then
+        IO.println s!"error: {name}: the statement does not come from the generated file"
+        good := false
         continue
-      let axioms := ((visit env thm).run ({}, #[])).2.2
-      let bad := axioms.toList.filter fun a => !standardAxioms.contains a
-      let (bv, other) := bad.partition isBvDecide
-      if !other.isEmpty then
-        IO.println s!"error: {name}: the proof depends on {other}"
-        failed := true
-      else if !bv.isEmpty && allow != "true" then
-        IO.println s!"error: {name}: the proof uses bv_decide, which trusts compiled code ({bv})"
-        failed := true
-      else if !bv.isEmpty then
-        IO.println s!"proven: {name} (trusts bv_decide)"
-      else
-        IO.println s!"proven: {name}"
-    | _ =>
-      IO.println s!"error: {name}: no theorem named `{thm}`"
+      match env.find? thm with
+      | some (.thmInfo info) =>
+        if info.type != .const spec [] then
+          IO.println s!"error: {name}: `{thm}` does not have the type `{spec}`"
+          good := false
+          continue
+        let axioms := ((visit env thm).run ({}, #[])).2.2
+        let bad := axioms.toList.filter fun a => !standardAxioms.contains a
+        let (bv, other) := bad.partition isBvDecide
+        if !other.isEmpty then
+          IO.println s!"error: {name}: the proof depends on {other}"
+          good := false
+        else if !bv.isEmpty && allow != "true" then
+          IO.println s!"error: {name}: the proof uses bv_decide, which trusts compiled code ({bv})"
+          good := false
+        else if !bv.isEmpty then
+          trusts := true
+      | _ =>
+        if thm == name ++ `possible then
+          IO.println s!"error: {name}: its AU_REQUIRES may never be true, and then a proof says nothing. Prove \
+            `{thm} : {spec}`, or change the AU_REQUIRES"
+        else
+          IO.println s!"error: {name}: no theorem named `{thm}`"
+        good := false
+    if good then
+      IO.println s!"proven: {name}{if trusts then " (trusts bv_decide)" else ""}"
+    else
       failed := true
   return if failed then 1 else 0

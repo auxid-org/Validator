@@ -41,6 +41,8 @@ namespace av
 
       auto emit(const FunctionDecl *f) -> bool;
       auto text(const std::string &source) const -> std::string;
+      auto possible(const FunctionDecl *f, const CompoundStmt *body, const std::string &name, const std::string &params,
+                    const std::string &args) -> void;
       std::vector<std::string> names;
 
   private:
@@ -242,6 +244,26 @@ namespace av
         SmallString<32> s;
         v.toStringUnsigned(s);
         return s.str().str() + "#" + std::to_string(v.getBitWidth());
+      }
+
+      // A value that Clang computed. Nothing if it has no simple form in Lean.
+      auto constant(const APValue &v, QualType t) -> std::optional<std::string>
+      {
+        t = value_type(t);
+        if (v.isInt())
+          return t->isBooleanType() ? (v.getInt() != 0 ? "true" : "false") : literal(v.getInt());
+        const CXXRecordDecl *r = t->getAsCXXRecordDecl();
+        if (!v.isStruct() || !r || v.getStructNumBases() != 0)
+          return std::nullopt;
+        std::string fields;
+        for (const FieldDecl *f : r->fields())
+        {
+          const auto one = constant(v.getStructField(f->getFieldIndex()), f->getType());
+          if (!one)
+            return std::nullopt;
+          fields += (fields.empty() ? "" : ", ") + ident(f->getNameAsString()) + " := " + *one;
+        }
+        return "{ " + fields + " }";
       }
 
       auto convert(const std::string &v, QualType from, QualType to) -> std::string
@@ -1184,6 +1206,7 @@ namespace av
           m_specs += "∀" + params + ",\n    ";
         m_specs += name + ".Requires" + args + " = .ok true →\n    ∃ result, " + name + args + " = .ok result ∧ " + name +
                    ".Ensures" + args + " result = .ok true\n\n";
+        possible(f, body, name, params, args);
         names.push_back(name);
       }
       m_active.erase(key);
@@ -1191,6 +1214,43 @@ namespace av
       m_ok = m_ok && was_ok;
       m_done[key] = name;
       return ok;
+    }
+
+    // Requirements that no value satisfies would prove anything, so there is a second statement: some value does.
+    auto Emitter::possible(const FunctionDecl *f, const CompoundStmt *body, const std::string &name,
+                           const std::string &params, const std::string &args) -> void
+    {
+      std::vector<const Stmt *> specs;
+      for (const Stmt *s : body->body())
+        if (spec_kind(s) == Spec::Requires)
+          specs.push_back(s);
+      if (specs.empty() || !m_ok)
+        return;
+      std::vector<std::string> values;
+      const auto found = find_accepted(m_unit, f, specs);
+      for (size_t i = 0; found && i < found->size(); ++i)
+        if (const auto v = constant((*found)[i], f->getParamDecl(static_cast<unsigned>(i))->getType()))
+          values.push_back(*v);
+      const bool all = found && values.size() == found->size();
+
+      m_specs += "/-- What must be true too: the requirements can hold. Otherwise `Spec` would say nothing. -/\n";
+      m_specs += "def " + name + ".Possible : Prop :=\n  " + (params.empty() ? "" : "∃" + params + ", ") + name +
+                 ".Requires" + args + " = .ok true\n\n";
+      std::string list;
+      for (const auto &v : values)
+        list += v + ", ";
+      // Lean cannot simply run a loop, so that needs a proof by hand.
+      if (all && m_functions.find("Auxid.loop") == std::string::npos)
+        m_specs += "/-- auvld found values for which they do. -/\ntheorem " + name + ".possible : " + name +
+                   ".Possible := by\n  unfold " + name + ".Possible\n  exact " +
+                   (values.empty() ? "by decide" : "⟨" + list + "by decide⟩") + "\n\n";
+      else
+      {
+        m_specs += "-- `" + name + ".possible : " + name + ".Possible` has to be proven in the .proof.lean file, because ";
+        m_specs += all ? "there is a loop. These values work: " + (values.empty() ? "" : list.substr(0, list.size() - 2))
+                       : "auvld found no values for which it is true.";
+        m_specs += "\n\n";
+      }
     }
 
     auto Emitter::text(const std::string &source) const -> std::string

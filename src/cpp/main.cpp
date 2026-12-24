@@ -521,7 +521,7 @@ namespace
     const std::string exported = dir + "/export";
     std::vector<std::string> args = {module, "--"};
     for (const auto &n : names)
-      args.push_back(n + ".proof");
+      args.push_back(n);
     if (run(bin + "leanexport" + av::EXE, args, dir, StringRef(exported)) != 0)
       return false;
     const llvm::json::Value config =
@@ -550,7 +550,7 @@ namespace
     const std::string pin = "+" + StringRef(*toolchain).trim().str();
 
     bool ok = true;
-    for (const auto &[source, _] : r.lean)
+    for (const auto &[source, text] : r.lean)
     {
       const std::string stem = stem_of(source);
       const std::string base = fs::path(stem).filename().string();
@@ -608,9 +608,16 @@ namespace
         llvm::outs() << stem << ".proof.lean: error: Lean's kernel rejected it [unproven]\n";
       // bv_decide adds an axiom of its own, which nanoda is not told to permit.
       bool crossed = true;
+      std::vector<std::string> theorems;
+      for (const auto &n : names)
+      {
+        theorems.push_back(n + ".proof");
+        if (StringRef(text).contains("def " + n + ".Possible :"))
+          theorems.push_back(n + ".possible");
+      }
       if (audited && replayed && !g_bv)
       {
-        crossed = cross_check("\u00ab" + base + ".proof\u00bb", names, pin, out);
+        crossed = cross_check("\u00ab" + base + ".proof\u00bb", theorems, pin, out);
         llvm::outs() << (crossed
                              ? "checked by Lean's kernel and by nanoda\n"
                              : stem + ".proof.lean: error: the second kernel, nanoda, did not accept it [unproven]\n");

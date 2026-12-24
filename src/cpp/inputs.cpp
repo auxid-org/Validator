@@ -252,6 +252,29 @@ namespace av
         return accepted != 0;
       }
 
+      // Values for the parameters that every AU_REQUIRES accepts, if some were found.
+      auto accepted_values(const std::vector<const Stmt *> &specs) -> std::optional<std::vector<APValue>>
+      {
+        if (!can_take(m_f) || !read(specs))
+          return std::nullopt;
+        prepare({});
+        m_values = values_of(m_f, QualType());
+        std::mt19937_64 random(1);
+        for (unsigned i = 0; i < (m_f->getNumParams() == 0 ? 1 : 20'000); ++i)
+        {
+          std::vector<APValue> inputs = choose(i, random);
+          std::vector<VarDecl *> variables;
+          for (size_t p = 0; p < inputs.size(); ++p)
+            variables.push_back(variable(inputs[p], m_f->getParamDecl(static_cast<unsigned>(p))->getType()));
+          if (std::all_of(m_requires.begin(), m_requires.end(),
+                          [&](const Condition &c) { return holds(c, variables).value_or(false); }))
+            return inputs;
+          if (m_slow)
+            return std::nullopt;
+        }
+        return std::nullopt;
+      }
+
   protected:
       Unit &m_unit;
       ASTContext &m_ctx;
@@ -1307,15 +1330,48 @@ namespace av
     };
   } // namespace
 
+  namespace
+  {
+    // How Clang evaluates while this exists.
+    class Limits
+    {
+  public:
+      explicit Limits(ASTContext &ctx)
+          : m_options(const_cast<LangOptions &>(ctx.getLangOpts())), m_steps(m_options.ConstexprStepLimit),
+            m_is_23(m_options.CPlusPlus23)
+      {
+        m_options.ConstexprStepLimit = STEPS;
+        m_options.CPlusPlus23 = true; // From then on, constexpr functions may use any class.
+      }
+
+      ~Limits()
+      {
+        m_options.ConstexprStepLimit = m_steps;
+        m_options.CPlusPlus23 = m_is_23;
+      }
+
+      Limits(const Limits &) = delete;
+      auto operator=(const Limits &) -> Limits & = delete;
+
+  private:
+      LangOptions &m_options;
+      unsigned m_steps;
+      bool m_is_23;
+    };
+  } // namespace
+
+  auto find_accepted(Unit &unit, const FunctionDecl *f, const std::vector<const Stmt *> &specs)
+      -> std::optional<std::vector<APValue>>
+  {
+    const Limits limits(unit.ctx);
+    return Trial(unit, const_cast<FunctionDecl *>(f)).accepted_values(specs);
+  }
+
   auto try_inputs(Unit &unit) -> void
   {
     Finder finder(unit);
     finder.TraverseDecl(unit.ctx.getTranslationUnitDecl());
-    auto &options = const_cast<LangOptions &>(unit.ctx.getLangOpts());
-    const unsigned before = options.ConstexprStepLimit;
-    options.ConstexprStepLimit = STEPS;
-    const bool is_23 = options.CPlusPlus23;
-    options.CPlusPlus23 = true; // From then on, constexpr functions may use any class.
+    const Limits limits(unit.ctx);
     for (const auto &[f, specs] : finder.found)
     {
       std::string name = unit.position(f->getLocation()) + " ";
@@ -1341,8 +1397,6 @@ namespace av
       t.name = f->getQualifiedNameAsString();
       unit.results.tried[name] = std::move(t);
     }
-    options.ConstexprStepLimit = before;
-    options.CPlusPlus23 = is_23;
   }
 
   auto tried_summary(const Results &results) -> std::string

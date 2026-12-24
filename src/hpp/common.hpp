@@ -435,6 +435,9 @@ private:
   // Calls the functions that have AU_REQUIRES or AU_ENSURES with generated inputs, without running them.
   auto try_inputs(Unit &unit) -> void;
   auto tried_summary(const Results &results) -> std::string;
+  // Values for the parameters of `f` that every AU_REQUIRES in `specs` accepts, if some were found.
+  auto find_accepted(Unit &unit, const clang::FunctionDecl *f, const std::vector<const clang::Stmt *> &specs)
+      -> std::optional<std::vector<clang::APValue>>;
 
   // Finds what AU_ENSURES and AU_INVARIANT are about, for --sanitize.
   auto find_promises(Unit &unit) -> void;

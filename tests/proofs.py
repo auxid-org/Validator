@@ -60,6 +60,77 @@ LOOP_CASES = [
 ]
 
 
+# Requirements that nothing satisfies prove anything, so some value has to. name, the requirement, proof file.
+NEVER = '''#include <auxid/validator.hpp>
+AU_PROFILE(strict);
+struct Point { int x; bool on; };
+auto same(int n) -> int
+{
+  int i = 0;
+  while (i < 3)
+    ++i;
+  return n;
+}
+auto f(int n, Point p) -> int
+{
+  AU_PROVEN;
+  AU_REQUIRES(WHAT);
+  AU_ENSURES(r, r == n);
+  return n;
+}
+'''
+PROOF = """import «f.gen»
+theorem Cpp.f.proof : Cpp.f.Spec := by
+  intro n p h
+  exact ⟨n, rfl, by simp [Cpp.f.Ensures]⟩
+"""
+BY_HAND = PROOF + """theorem Cpp.f.possible : Cpp.f.Possible :=
+  ⟨5#32, { x := 0#32, on := true }, by decide⟩
+"""
+BY_HAND_LOOP = PROOF + """theorem count : ∃ r, Auxid.loop Cpp.same.loop1 ({ i := 0#32 } : Cpp.same.loop1.State) = .ok r := by
+  refine ⟨({ i := 3#32 } : Cpp.same.loop1.State), ?_⟩
+  rw [Auxid.loop]; show Auxid.loop Cpp.same.loop1 ({ i := 1#32 } : Cpp.same.loop1.State) = _
+  rw [Auxid.loop]; show Auxid.loop Cpp.same.loop1 ({ i := 2#32 } : Cpp.same.loop1.State) = _
+  rw [Auxid.loop]; show Auxid.loop Cpp.same.loop1 ({ i := 3#32 } : Cpp.same.loop1.State) = _
+  rw [Auxid.loop]; rfl
+theorem Cpp.f.possible : Cpp.f.Possible := by
+  refine ⟨5#32, { x := 0#32, on := true }, ?_⟩
+  obtain ⟨r, h⟩ := count
+  simp [Cpp.f.Requires, Cpp.same, h]
+"""
+NEVER_CASES = [
+    ("requirement: unchanged", "n > 0 && p.on && p.x < -1000", PROOF, "checked by Lean's kernel and by nanoda"),
+    ("requirement: rare, unchanged", "n % 77 == 5 && n > 100", PROOF, "checked by Lean's kernel and by nanoda"),
+    ("requirement: never true", "n > 0 && n < 0", PROOF, "its AU_REQUIRES may never be true"),
+    ("requirement: always undefined", "n / 0 == 1", PROOF, "its AU_REQUIRES may never be true"),
+    ("requirement: hard to find", "(n ^ 0x5a5a5a5a) == 1234567", PROOF, "its AU_REQUIRES may never be true"),
+    ("requirement: hard to find, by hand, unchanged", "(n ^ 0x5a5a5a5a) == 1234567",
+     BY_HAND.replace("5#32", "1514704093#32"), "checked by Lean's kernel and by nanoda"),
+    ("requirement: wrong value by hand", "(n ^ 0x5a5a5a5a) == 1234567", BY_HAND, "the proof does not hold"),
+    ("requirement: assumed", "n > 0 && n < 0", PROOF + "axiom Cpp.f.possible : Cpp.f.Possible\n", "its AU_REQUIRES may never be true"),
+    ("requirement: sorry", "n > 0 && n < 0", PROOF + "theorem Cpp.f.possible : Cpp.f.Possible := sorry\n", "depends on [sorryAx]"),
+    ("requirement: another statement", "n > 0 && n < 0", PROOF + "theorem Cpp.f.possible : True := trivial\n", "does not have the type"),
+    ("requirement: with a loop", "same(n) == 5", PROOF, "its AU_REQUIRES may never be true"),
+    ("requirement: with a loop, by hand, unchanged", "same(n) == 5", BY_HAND_LOOP, "checked by Lean's kernel and by nanoda"),
+]
+
+
+def run_never(case):
+    name, what, proof, expected = case
+    with tempfile.TemporaryDirectory() as tmp:
+        here = pathlib.Path(tmp)
+        (here / "f.cpp").write_text(NEVER.replace("WHAT", what))
+        (here / "f.proof.lean").write_text(proof)
+        return name, judge(name, here / "f.cpp", expected)
+
+
+def judge(name, file, expected):
+    done = subprocess.run([TOOL, "prove", file, "--", "-std=c++20", *HARDENED, *CHECKED, INCLUDE], capture_output=True, text=True)
+    out = done.stdout + done.stderr
+    good = done.returncode == (0 if name.endswith("unchanged") else 1) and expected in out
+    return None if good else f"exit {done.returncode}, expected {expected!r}:\n{out[-1500:]}"
+
+
 def run(case):
     example = "isqrt" if case[0].startswith("loop") else "arena"
     name, change, proof, expected = case
@@ -77,15 +148,11 @@ def run(case):
             (here / f"{example}.proof.lean").unlink()
         elif proof:
             (here / f"{example}.proof.lean").write_text(proof)
-        done = subprocess.run([TOOL, "prove", here / f"{example}.cpp", "--", "-std=c++20", *HARDENED, *CHECKED, INCLUDE],
-                              capture_output=True, text=True)
-        out = done.stdout + done.stderr
-        good = done.returncode == (0 if name.endswith("unchanged") else 1) and expected in out
-        return name, None if good else f"exit {done.returncode}, expected {expected!r}:\n{out[-1500:]}"
+        return name, judge(name, here / f"{example}.cpp", expected)
 
 
 with ThreadPoolExecutor(4) as pool:
-    results = list(pool.map(run, CASES + LOOP_CASES))
+    results = [*pool.map(run, CASES + LOOP_CASES), *pool.map(run_never, NEVER_CASES)]
 for name, problem in results:
     print(f"{'FAIL' if problem else 'ok'}: {name}")
     if problem:

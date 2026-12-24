@@ -75,3 +75,12 @@ def Cpp.arena.place.Spec : Prop :=
     Cpp.arena.place.Requires base length used size align = .ok true →
     ∃ result, Cpp.arena.place base length used size align = .ok result ∧ Cpp.arena.place.Ensures base length used size align result = .ok true
 
+/-- What must be true too: the requirements can hold. Otherwise `Spec` would say nothing. -/
+def Cpp.arena.place.Possible : Prop :=
+  ∃ (base : (BitVec 64)) (length : (BitVec 64)) (used : (BitVec 64)) (size : (BitVec 64)) (align : (BitVec 64)), Cpp.arena.place.Requires base length used size align = .ok true
+
+/-- auvld found values for which they do. -/
+theorem Cpp.arena.place.possible : Cpp.arena.place.Possible := by
+  unfold Cpp.arena.place.Possible
+  exact ⟨0#64, 0#64, 0#64, 0#64, 1#64, by decide⟩
+
