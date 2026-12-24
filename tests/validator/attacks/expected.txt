@@ -33,7 +33,7 @@ neon/caught_containers.cpp:232 invalidated-borrow
 neon/caught_containers.cpp:244 dangling-borrow
 neon/caught_containers.cpp:255 missing-lifetime
 neon/caught_containers.cpp:264 raw-pointer
-neon/caught_containers.cpp:29 unknown-library
+neon/caught_containers.cpp:29 conflicting-borrow
 neon/caught_containers.cpp:307 unknown-library
 neon/caught_containers.cpp:39 invalidated-borrow
 neon/caught_containers.cpp:48 invalidated-borrow
@@ -373,7 +373,6 @@ opus/caught_cover.cpp:98 lifetime-mismatch
 opus/caught_ctor.cpp:16 maybe-empty
 opus/caught_ctor.cpp:16 unknown-library
 opus/caught_ctor.cpp:21 uninitialized
-opus/caught_ctor.cpp:22 unknown-library
 opus/caught_ctor.cpp:27 unsupported
 opus/caught_ctor.cpp:33 missing-lifetime
 opus/caught_ctor.cpp:34 uninitialized
@@ -1273,7 +1272,6 @@ own/caught_never_empty.cpp:680 use-after-move
 own/caught_never_empty.cpp:711 maybe-empty
 own/caught_never_empty.cpp:751 use-after-move
 own/caught_never_empty.cpp:756 unsupported
-own/caught_never_empty.cpp:757 maybe-empty
 own/caught_never_empty.cpp:87 maybe-empty
 own/caught_never_empty.cpp:94 maybe-empty
 own/caught_old_style.cpp:102 exception
@@ -1345,7 +1343,6 @@ own/caught_shared.cpp:423 unsupported
 own/caught_shared.cpp:430 mutable-from-shared
 own/caught_shared.cpp:437 mutable-from-shared
 own/caught_shared.cpp:443 mutable-from-shared
-own/caught_shared.cpp:450 conflicting-borrow
 own/caught_shared.cpp:450 mutable-from-shared
 own/caught_shared.cpp:457 mutable-from-shared
 own/caught_shared.cpp:56 missing-lifetime
@@ -1716,7 +1713,6 @@ own/mutable_spans.cpp:77 use-after-move
 own/mutable_spans.cpp:78 dangling-borrow
 own/mutable_spans.cpp:79 missing-lifetime
 own/mutable_spans.cpp:81 invalidated-borrow
-own/mutable_spans.cpp:82 conflicting-borrow
 own/mutable_spans.cpp:83 unknown-library
 own/pointers.cpp:17 invalidated-borrow
 own/pointers.cpp:19 maybe-empty

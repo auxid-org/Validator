@@ -119,11 +119,21 @@ The library's own code is trusted and never checked. What a call does to your bo
 
 | Group | Examples | Rule |
 |-------|----------|------|
-| Has an exact rule | `string`, `string_view`, `span`, `vector`, `optional`, `unique_ptr`, `shared_ptr`, `pair`, `map`, `set` and their `multi` and `unordered` kinds | Checked by that rule |
+| Has an exact rule | `string`, `string_view`, `span`, `vector`, `optional`, `unique_ptr`, `shared_ptr`, `pair`, `map`, `set` and their `multi` and `unordered` kinds, `min`, `max`, `clamp`, `erase_if`, and maths such as `abs`, `sqrt` and `pow` | Checked by that rule |
 | Its type says enough | `popcount`, `numeric_limits`, `atomic`, `array`, `tuple`, `chrono`, `filesystem::path`, `swap`, `exchange` | Used by assuming the worst: the result borrows from every argument, and whatever is not `const` may have changed. A function that only takes and returns plain values cannot affect a borrow at all |
-| Has rules that its type does not show | iterators, except [these](#iterators), `mutex`, `thread`, `weak_ptr`, `function`, raw pointers, `clamp`, wrong memory orders | An error (`unknown-library`). Call it from trusted code |
+| Has rules that its type does not show | iterators, except [these](#iterators), `mutex`, `thread`, `weak_ptr`, `function`, raw pointers, wrong memory orders | An error (`unknown-library`). Call it from trusted code |
 
 A class is only in the second group if nothing inside it is a pointer or a reference that its template arguments do not show, or if it is one of a few that are known to own what they point to. `report` lists every function that was used this way.
+
+### Objects that the library makes
+
+`make_unique<T>(...)`, `make_shared<T>(...)` and `v.emplace_back(...)` call a constructor that you do not see, or set the members of a struct. The validator looks up which one, and checks the call as if you had written it. It is refused if
+
+- the library would first convert an argument by code of the project. A number may become another number, and a text literal a `std::string` or a `std::string_view`. Write any other conversion yourself, as in `std::make_unique<Order>(Price(3))`;
+- the constructor takes a pointer, a lambda or a reference that is not `const`;
+- the object holds borrows. Make it first, and use `push_back`.
+
+`std::clamp(x, low, high)` needs two constants as its limits, because it is undefined if they are the wrong way around. `std::min(std::max(x, low), high)` works for any.
 
 ### Maps and sets
 
@@ -156,8 +166,9 @@ for (auto it = items.begin(); it != items.end();)
 - **An iterator ends when its container may have changed.** Changing an element, as in `*it = 3`, does not end it.
 - **`*it`, `it->`, `++it` and `erase(it)` need a comparison with `end()` first**, since the library does not check for the end. It has to be `end()` of the same container, by the same name.
 - **Algorithms** take a first iterator and `end()`: `find`, `count`, `lower_bound`, `upper_bound`, `binary_search`, `min_element`, `max_element`, `adjacent_find`, `sort`, `stable_sort`, `reverse`, `unique`, `fill` and `remove` for numbers and strings, and `find_if`, `find_if_not`, `count_if`, `all_of`, `any_of`, `none_of` and `remove_if` with a lambda for elements of any type. `sort` takes no floating-point numbers, because a NaN could make it leave the container.
+- **`sort` with a comparison of your own** can leave the container too, if the comparison contradicts itself, as `a.id <= b.id` does. So it has to compare the same part of both elements with `<` or `>`, and that part has to be a whole number, an enum or a string: `[](const Person &a, const Person &b) { return a.id < b.id; }`. A function that only returns a member is fine, as in `a.id() < b.id()`. For more than one part, write `std::tie(a.name, a.id) < std::tie(b.name, b.id)`, or `if (a.name != b.name) return a.name < b.name;` and go on with the next. `min_element` and `max_element` take any comparison.
 - **An iterator is a local variable.** It cannot be a parameter, a result, a member, or captured by a lambda. `++it` and `it = ...` are statements of their own.
-- **Refused:** `--it`, `it + n`, `it[n]`, `insert`, `sort` with a comparison of your own, `copy`, and iterators of other containers.
+- **Refused:** `--it`, `it + n`, `it[n]`, `insert`, `copy`, and iterators of other containers.
 
 ## Function pointers, spans and moves
 

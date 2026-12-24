@@ -466,6 +466,9 @@ private:
   auto check_thread_marks(Unit &unit, const clang::CXXRecordDecl *r) -> void;
   auto thread_marks_text(const clang::CXXRecordDecl *r) -> std::string;
 
+  // Whether the text of a comparison shows that it puts things in an order, as std::sort needs.
+  auto is_order(const clang::FunctionDecl *f) -> bool;
+
   // Whether a cast to an enum without a fixed type gives a value that the enum can hold.
   auto in_enum_range(const clang::CastExpr *e, const clang::ASTContext &ctx) -> bool;
 

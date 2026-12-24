@@ -614,6 +614,60 @@ namespace av
              (f->getName() == "make_unique" || f->getName() == "make_shared");
     }
 
+    // Whether these are two numbers that the compiler knows, and the first is not above the second.
+    auto in_order(const Expr *low, const Expr *high, const ASTContext &ctx) -> bool
+    {
+      const auto known = [&](const Expr *e) -> std::optional<APValue> {
+        e = e->IgnoreParenImpCasts();
+        if (const auto *m = dyn_cast<MaterializeTemporaryExpr>(e))
+          e = m->getSubExpr();
+        Expr::EvalResult v;
+        if (!e->EvaluateAsRValue(v, ctx) || v.HasSideEffects)
+          return std::nullopt;
+        return v.Val;
+      };
+      const auto a = known(low);
+      const auto b = known(high);
+      if (!a || !b)
+        return false;
+      if (a->isInt() && b->isInt())
+        return llvm::APSInt::compareValues(a->getInt(), b->getInt()) <= 0;
+      if (!a->isFloat() || !b->isFloat() || &a->getFloat().getSemantics() != &b->getFloat().getSemantics())
+        return false;
+      const auto order = a->getFloat().compare(b->getFloat());
+      return order == llvm::APFloat::cmpLessThan || order == llvm::APFloat::cmpEqual;
+    }
+
+    // The call, if this is std::tie(...).
+    auto tied(const Expr *e) -> const CallExpr *
+    {
+      const auto *c = dyn_cast<CallExpr>(e->IgnoreParenImpCasts()->IgnoreImplicit());
+      const FunctionDecl *f = c ? c->getDirectCallee() : nullptr;
+      return f && f->getDeclContext()->isStdNamespace() && f->getDeclName().isIdentifier() && f->getName() == "tie" &&
+                     c->getNumArgs() != 0
+                 ? c
+                 : nullptr;
+    }
+
+    // The functions of the C library that only turn numbers into numbers, whatever they are.
+    auto is_maths(const FunctionDecl *f) -> bool
+    {
+      static const std::set<std::string> names = {
+          "abs",   "labs",  "llabs",  "fabs",  "sqrt",      "cbrt",     "sin",   "cos",   "tan",   "asin",
+          "acos",  "atan",  "atan2",  "sinh",  "cosh",      "tanh",     "asinh", "acosh", "atanh", "exp",
+          "exp2",  "expm1", "log",    "log2",  "log10",     "log1p",    "pow",   "hypot", "floor", "ceil",
+          "trunc", "round", "rint",   "fmod",  "remainder", "fmin",     "fmax",  "fdim",  "fma",   "copysign",
+          "erf",   "erfc",  "tgamma", "ldexp", "nextafter", "nearbyint"};
+      if (f->getBuiltinID() == 0 || !f->isExternC() || !f->getDeclName().isIdentifier() || f->isVariadic() ||
+          !f->getReturnType()->isArithmeticType() ||
+          !llvm::all_of(f->parameters(), [](const ParmVarDecl *p) { return p->getType()->isArithmeticType(); }))
+        return false;
+      const std::string name = f->getNameAsString();
+      // sqrtf and sqrtl are sqrt for other sizes.
+      return names.count(name) != 0 ||
+             ((name.back() == 'f' || name.back() == 'l') && names.count(name.substr(0, name.size() - 1)) != 0);
+    }
+
     // Library functions that are only defined for some positions or for objects that are not empty. A hardened
     // library stops the program otherwise.
     auto has_precondition(const std::string &cls, const std::string &name) -> bool
@@ -2364,6 +2418,9 @@ namespace av
       auto use_lambda_type(QualType t) -> void;
       auto note_lambdas(QualType t, const Ids &ids) -> void;
       auto handed(QualType to, ArrayRef<const Expr *> args, SourceLocation loc) -> void;
+      auto made_in_place(const FunctionDecl *f, QualType to, ArrayRef<const Expr *> args, const Expr *at) -> void;
+      auto calls_for_each(const Expr *e, QualType element, unsigned count) -> std::string;
+      auto erase_if(ArrayRef<const Expr *> args, const Expr *at, Result out) -> Result;
       auto check_before_ready(const Expr *e, const std::set<const FieldDecl *> &ready) -> void;
       auto check_abstract_this(const Stmt *s) -> void;
       auto declare_params() -> bool;
@@ -3704,6 +3761,265 @@ namespace av
       return may;
     }
 
+    // How a library function makes an object from arguments that it was given: by a constructor, or one member at a
+    // time.
+    struct Maker
+    {
+      const CXXConstructorDecl *ctor = nullptr;
+      const CXXParenListInitExpr *members = nullptr;
+    };
+
+    // Where `f`, or a library function that it calls, makes a `to` from `count` arguments. Neither is set if that is
+    // not clear.
+    auto maker_in(const FunctionDecl *f, QualType to, size_t count) -> Maker
+    {
+      struct Finder : RecursiveASTVisitor<Finder>
+      {
+        QualType to;
+        size_t count;
+        std::vector<const FunctionDecl *> open;
+        std::set<const Decl *> ctors;
+        Maker found;
+        bool members = false;
+
+        auto VisitCXXNewExpr(CXXNewExpr *e) -> bool
+        {
+          if (!e->getInitializer() || e->getAllocatedType().getCanonicalType().getUnqualifiedType() != to)
+            return true;
+          const Expr *made = e->getInitializer()->IgnoreImplicit();
+          if (const auto *c = dyn_cast<CXXConstructExpr>(made))
+          {
+            const auto given = llvm::count_if(c->arguments(), [](const Expr *a) { return !isa<CXXDefaultArgExpr>(a); });
+            const bool copies = c->getConstructor()->isCopyOrMoveConstructor(); // When a vector grows.
+            if (static_cast<size_t>(given) == count && !copies)
+            {
+              found.ctor = c->getConstructor();
+              ctors.insert(found.ctor->getCanonicalDecl());
+            }
+          }
+          else if (const auto *l = dyn_cast<CXXParenListInitExpr>(made);
+                   l && l->getUserSpecifiedInitExprs().size() == count)
+          {
+            found.members = l;
+            members = true;
+          }
+          return true;
+        }
+
+        auto VisitCallExpr(CallExpr *e) -> bool
+        {
+          if (e->getDirectCallee())
+            open.push_back(e->getDirectCallee());
+          return true;
+        }
+
+        auto VisitCXXConstructExpr(CXXConstructExpr *e) -> bool
+        {
+          open.push_back(e->getConstructor());
+          return true;
+        }
+      };
+
+      static std::map<const FunctionDecl *, Maker> known; // Cleared with each translation unit.
+      static unsigned of = 0;
+      if (std::exchange(of, unit_number()) != unit_number())
+        known.clear();
+      const auto [it, added] = known.try_emplace(f);
+      if (!added)
+        return it->second;
+      Finder finder;
+      finder.to = to;
+      finder.count = count;
+      finder.open = {f};
+      std::set<const FunctionDecl *> seen;
+      while (!finder.open.empty())
+      {
+        const FunctionDecl *g = finder.open.back();
+        finder.open.pop_back();
+        const FunctionDecl *def = nullptr;
+        if (!in_std(g) || !g->hasBody(def) || !seen.insert(def).second)
+          continue;
+        finder.TraverseStmt(def->getBody());
+        if (const auto *c = dyn_cast<CXXConstructorDecl>(def))
+          for (const CXXCtorInitializer *i : c->inits())
+            finder.TraverseStmt(i->getInit());
+      }
+      if (finder.ctors.size() + (finder.members ? 1 : 0) == 1)
+        it->second = finder.found;
+      return it->second;
+    }
+
+    auto is_text(QualType t) -> bool
+    {
+      const std::string n = std_name(record_of(t.getNonReferenceType()));
+      return n == "basic_string" || n == "basic_string_view";
+    }
+
+    // Whether the library can turn the argument into a `to` without running code of the project.
+    auto converts_plainly(const Expr *arg, QualType to) -> bool
+    {
+      to = to.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+      const QualType from = arg->getType().getNonReferenceType().getCanonicalType().getUnqualifiedType();
+      if (from == to)
+        return true;
+      if (to->isArithmeticType())
+        return from->isArithmeticType() || from->isUnscopedEnumerationType();
+      if (is_text(to))
+        return is_text(from) || isa<StringLiteral>(arg->IgnoreParenImpCasts());
+      return (is_smart(to) && from->isNullPtrType()) ||
+             (std_name(record_of(to)) == "optional" && std_name(record_of(from)) == "nullopt_t");
+    }
+
+    // Checks that the library function `f` may make a `to` from `args`, which are evaluated by the caller. No code of
+    // the project may run that nobody looks at.
+    auto Checker::made_in_place(const FunctionDecl *f, QualType to, ArrayRef<const Expr *> args, const Expr *at) -> void
+    {
+      const auto loc = at->getExprLoc();
+      to = to.getCanonicalType().getUnqualifiedType();
+      if (args.empty() || to->isArrayType())
+        return;
+      const CXXRecordDecl *r = record_of(to);
+      if (args.size() == 1 && same_type(args[0]->getType(), to))
+        return handed(to, args, loc);
+      m_unit.need_library_arithmetic(f, loc);
+      const auto refuse = [&](const Expr *a) {
+        unsupported(a, "an argument that the library would convert, by code that nobody has looked at,");
+      };
+      if (!r)
+      {
+        if (args.size() != 1 || !converts_plainly(args[0], to))
+          refuse(args[0]);
+        return;
+      }
+      if (is_modelled(r))
+      {
+        const auto elements = elements_of(r);
+        const std::string name = std_name(r);
+        for (size_t i = 0; i < args.size(); ++i)
+        {
+          const QualType element = name == "pair" && args.size() == 2 ? elements[i]
+                                   : name == "optional"               ? elements[0]
+                                                                      : QualType();
+          if (!element.isNull() && user_class(element)
+                  ? !same_type(args[i]->getType(), element)
+                  : user_class(args[i]->getType().getNonReferenceType()) != nullptr)
+            return refuse(args[i]);
+        }
+        return handed(to, args, loc);
+      }
+
+      const Maker maker = user_class(to) ? maker_in(f, to, args.size()) : Maker{};
+      std::vector<QualType> types;
+      if (maker.members && cast<CXXRecordDecl>(r)->getNumBases() == 0)
+      {
+        for (const FieldDecl *field : r->fields())
+          if (!field->isUnnamedBitField() && types.size() < args.size())
+            types.push_back(field->getType());
+      }
+      else if (const CXXConstructorDecl *c = maker.ctor; c && c->isUserProvided() && !c->isInheritingConstructor() &&
+                                                         !c->getInheritedConstructor() && !c->isVariadic())
+      {
+        if (!relied_on(c))
+        {
+          m_unit.error(loc, "unchecked-call",
+                       "'" + c->getQualifiedNameAsString() +
+                           "' is not in a Strict or Trusted file, so Strict cannot rely on it. Call it from a trusted "
+                           "block",
+                       {m_unit.note(c->getLocation(), "it is declared here")});
+          return;
+        }
+        if (!check_caller(m_unit, c, {}, loc))
+          return;
+        const Signature sig = signature_of(pattern_of(c), c);
+        const bool forever = llvm::any_of(sig.params, [](const Shape &s) {
+          return s.outer == "static" ||
+                 llvm::any_of(s.slots, [](const auto &slot) { return llvm::is_contained(slot.second, "static"); });
+        });
+        if (!sig.problem.empty() || !sig.needs.empty() || forever)
+        {
+          unsupported(at, "a constructor whose arguments have lifetimes of their own, called by the library,");
+          return;
+        }
+        for (const ParmVarDecl *p : c->parameters())
+          types.push_back(p->getType());
+        check_threads(m_unit, c, args, loc);
+      }
+      if (types.size() < args.size())
+      {
+        unsupported(at, f->getNameAsString() + " calling this constructor with arguments");
+        return;
+      }
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        const QualType t = types[i];
+        const bool taken = t->isRValueReferenceType() && !args[i]->isLValue();
+        bool calls = false;
+        each_held(t, [&](QualType x) { calls |= record_of(x) && record_of(x)->isLambda(); });
+        if ((mutable_target(t) && !taken) || holds_mutable(t.getNonReferenceType()) || calls)
+          return unsupported(args[i], "a constructor that may change its argument, called by the library,");
+        bool pointer = false;
+        each_held(t, [&](QualType x) { pointer |= x->isPointerType(); });
+        if (pointer)
+        {
+          m_unit.error(args[i]->getExprLoc(), "raw-pointer",
+                       "the library would hand this pointer to a constructor that nobody checked it for");
+          return;
+        }
+        if (!converts_plainly(args[i], t))
+          return refuse(args[i]);
+      }
+    }
+
+    // Whether moving such an object, or swapping two of them, runs no code of the project.
+    auto moves_plainly(QualType t, std::set<const Type *> &seen) -> bool
+    {
+      t = t.getCanonicalType().getUnqualifiedType();
+      if (const auto *a = dyn_cast<ConstantArrayType>(t.getTypePtr()))
+        return moves_plainly(a->getElementType(), seen);
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || !seen.insert(t.getTypePtr()).second)
+        return true;
+      const auto inside = [&](QualType x) { return moves_plainly(x, seen); };
+      if (in_std(r))
+        return llvm::all_of(type_args(r), inside);
+      const auto copies = [](const CXXMethodDecl *m) {
+        const auto *c = dyn_cast<CXXConstructorDecl>(m);
+        return c ? c->isCopyOrMoveConstructor() : m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator();
+      };
+      if (r->isLambda() ||
+          llvm::any_of(r->methods(), [&](const CXXMethodDecl *m) { return copies(m) && m->isUserProvided(); }))
+        return false;
+      // A `swap` of its own is found next to the class, or among its friends.
+      const IdentifierInfo &swap = r->getASTContext().Idents.get("swap");
+      if (!r->getEnclosingNamespaceContext()->lookup(&swap).empty() || r->hasFriends())
+        return false;
+      return llvm::all_of(type_args(r), inside) &&
+             llvm::all_of(r->bases(), [&](const CXXBaseSpecifier &b) { return inside(b.getType()); }) &&
+             llvm::all_of(r->fields(), [&](const FieldDecl *f) { return inside(f->getType()); });
+    }
+
+    // Why the library may not call `e` with elements of a container. Empty if it may.
+    auto Checker::calls_for_each(const Expr *e, QualType element, unsigned count) -> std::string
+    {
+      const CXXRecordDecl *r = record_of(e->getType());
+      const CXXMethodDecl *op = r && r->isLambda() ? r->getLambdaCallOperator() : nullptr;
+      if (!op || !op->isConst())
+        return "it would call something that is not a lambda, or one that is mutable";
+      if (r->isGenericLambda())
+        return count == 1 ? "" : "the parameters of the lambda have no types";
+      if (!op->getReturnType()->isBooleanType())
+        return "the lambda does not return a bool";
+      if (op->getNumParams() != count)
+        return "the lambda takes something else";
+      for (const ParmVarDecl *p : op->parameters())
+      {
+        const QualType t = p->getType().getNonReferenceType();
+        if (!same_type(t, element) && (user_class(t) || user_class(element)))
+          return "the library would convert an element for the lambda";
+      }
+      return {};
+    }
+
     // Checks what is handed to the library to make or change a `to`. It follows pointers, and calls constructors,
     // that the checker does not see.
     auto Checker::handed(QualType to, ArrayRef<const Expr *> args, SourceLocation loc) -> void
@@ -4355,6 +4671,7 @@ namespace av
             {"reserve", reads},
             {"pop_back", reads},
             {"push_back", stores},
+            {"emplace_back", {Gives::Self, false, true}},
             {"resize", stores},
             {"assign", stores},
             {"operator[]", element},
@@ -4521,6 +4838,45 @@ namespace av
       return pass(sig, types, f->getReturnType(), method, object, arrow, args, at, std::move(out));
     }
 
+    // std::erase_if(container, lambda)
+    auto Checker::erase_if(ArrayRef<const Expr *> args, const Expr *at, Result out) -> Result
+    {
+      const auto loc = at->getExprLoc();
+      const auto refuse = [&](const std::string &why) {
+        m_unit.error(loc, "unknown-library", "'std::erase_if' cannot be checked here, because " + why);
+        return out;
+      };
+      const CXXRecordDecl *r = record_of(args[0]->getType());
+      const std::string name = std_name(r);
+      if (!check_type(args[0]->getType(), loc))
+        return out;
+      if (name != "vector" && name != "basic_string" && !is_table(r))
+        return refuse("the validator does not know this container");
+      const QualType element = type_in(cast<ClassTemplateSpecializationDecl>(r), "value_type");
+      if (element.isNull())
+        return refuse("the validator does not know this container");
+      if (const std::string why = calls_for_each(args[1], element, 1); !why.empty())
+        return refuse(why);
+      const CXXRecordDecl *closure = record_of(args[1]->getType());
+      const CXXMethodDecl *op = closure->getLambdaCallOperator();
+      if (closure->isGenericLambda() || mutable_target(op->getParamDecl(0)->getType()))
+        return refuse("the lambda could change an element. Give it a const reference");
+
+      std::vector<Result> values;
+      eval_args(args, values);
+      if (can_change(all_of(values[1].value.slots)))
+        return refuse("the lambda changes something that it captured");
+      const int outer_call = std::exchange(m_call, m_calls);
+      ++m_calls;
+      const Ids whole = borrow(values[0], true, args[0]->getExprLoc());
+      if (values[1].glvalue)
+        alive(borrow(values[1], false, args[1]->getExprLoc()), loc);
+      alive(values[1].value, loc);
+      alive(whole, loc);
+      m_call = outer_call;
+      return out;
+    }
+
     auto Checker::eval_std(const FunctionDecl *f, const Expr *object, bool arrow, ArrayRef<const Expr *> args,
                            const Expr *at) -> Result
     {
@@ -4559,11 +4915,20 @@ namespace av
                                                     "operator<=", "operator>=", "operator<=>"};
         const std::string name = f->getNameAsString();
         const bool makes = name == "make_unique" || name == "make_shared";
-        if ((name == "min" || name == "max") && args.size() == 2 && at->isGLValue())
+        const bool clamps = name == "clamp" && args.size() == 3;
+        if (clamps && !in_order(args[1], args[2], m_ctx))
+        {
+          m_unit.error(
+              loc, "unknown-library",
+              "nothing checks that the lower limit of std::clamp is not above the upper one. Use constants, or "
+              "std::min(std::max(x, low), high)");
+          return out;
+        }
+        if ((((name == "min" || name == "max") && args.size() == 2) || clamps) && at->isGLValue())
         {
           std::vector<Result> values;
           eval_args(args, values);
-          for (size_t i = 0; i < 2; ++i)
+          for (size_t i = 0; i < args.size(); ++i)
           {
             const Slots slots = values[i].value.slots;
             add(out.value.outer, borrow(values[i], false, args[i]->getExprLoc()));
@@ -4572,6 +4937,54 @@ namespace av
           }
           out.read_only = true;
           return out;
+        }
+        // std::tie(a, b) < std::tie(c, d) only reads them. The tuples hold references, and nobody else sees those.
+        if (reads.count(name) && args.size() == 2 && tied(args[0]) && tied(args[1]))
+        {
+          std::vector<const Expr *> parts;
+          for (const Expr *a : args)
+            parts.insert(parts.end(), tied(a)->arg_begin(), tied(a)->arg_end());
+          if (llvm::all_of(parts,
+                           [](const Expr *a) { return a->getType()->isArithmeticType() || is_text(a->getType()); }))
+          {
+            m_visited.insert(tied(args[0]));
+            m_visited.insert(tied(args[1]));
+            std::vector<Result> values;
+            eval_args(parts, values);
+            for (size_t i = 0; i < parts.size(); ++i)
+              load(values[i], parts[i]->getExprLoc());
+            return out;
+          }
+        }
+        if (name == "erase_if" && args.size() == 2)
+          return erase_if(args, at, std::move(out));
+        if (name == "swap" && args.size() == 2 && at->getType()->isVoidType() &&
+            same_type(args[0]->getType(), args[1]->getType()) && slots_of(args[0]->getType()).empty() &&
+            (args[0]->getType()->isArithmeticType() || is_modelled(record_of(args[0]->getType()))))
+        {
+          bool own = true;
+          each_held(args[0]->getType(), [&](QualType x) { own &= user_class(x) == nullptr; });
+          if (own)
+          {
+            std::vector<Result> values;
+            eval_args(args, values);
+            for (const Result &v : values)
+              alive(v.value.outer, loc);
+            // Two elements of one container, or even the same one twice, change it once.
+            const auto &a = values[0].upgrade;
+            const auto &b = values[1].upgrade;
+            if (a && b && !(*a < *b) && !(*b < *a) && values[0].read_only == values[1].read_only)
+              values.pop_back();
+            const int outer_call = std::exchange(m_call, m_calls);
+            ++m_calls;
+            std::vector<Ids> held;
+            for (size_t i = 0; i < values.size(); ++i)
+              held.push_back(borrow(values[i], true, args[i]->getExprLoc()));
+            for (const Ids &ids : held)
+              alive(ids, loc);
+            m_call = outer_call;
+            return out;
+          }
         }
         if (!makes && !reads.count(name))
           return unknown();
@@ -4594,19 +5007,7 @@ namespace av
         if (makes && !args.empty())
         {
           const auto *made = cast<ClassTemplateSpecializationDecl>(record_of(at->getType()));
-          const CXXRecordDecl *r = record_of(made->getTemplateArgs()[0].getAsType());
-          if (r && is_modelled(r))
-            handed(made->getTemplateArgs()[0].getAsType(), args, loc);
-          // A copy of one that exists, or one that is moved there.
-          const bool same =
-              r && args.size() == 1 && same_type(args[0]->getType(), made->getTemplateArgs()[0].getAsType());
-          if (same && !is_modelled(r))
-            handed(made->getTemplateArgs()[0].getAsType(), args, loc);
-          if (r && !is_modelled(r) && !same)
-          {
-            unsupported(at, name + " calling a constructor with arguments");
-            return out;
-          }
+          made_in_place(f, made->getTemplateArgs()[0].getAsType(), args, at);
         }
         std::vector<Result> values;
         eval_args(args, values);
@@ -4636,7 +5037,17 @@ namespace av
 
       if (cls == "basic_string" || cls == "basic_string_view")
         forbid_strings(args, loc);
-      if (cls == "vector")
+      if (name == "emplace_back")
+      {
+        const QualType element = elements_of(r)[0];
+        if (!slots_of(element).empty() && (args.size() != 1 || !same_type(args[0]->getType(), element)))
+        {
+          unsupported(at, "emplace_back of a type that holds borrows");
+          return out;
+        }
+        made_in_place(f, element, args, at);
+      }
+      else if (cls == "vector")
         handed(type, args, loc);
       if (is_table(r) && !check_table_call(r, name, args, at))
         return out;
@@ -4818,39 +5229,14 @@ namespace av
       if (object && (!self || !in_std(self)))
         self = record_of(object->getType());
 
-      static const std::set<std::string> rules = {"unreachable",
-                                                  "assume_aligned",
-                                                  "clamp",
-                                                  "bit_ceil",
-                                                  "gcd",
-                                                  "lcm",
-                                                  "saturate_div",
-                                                  "div_sat",
-                                                  "div",
-                                                  "ldiv",
-                                                  "lldiv",
-                                                  "imaxdiv",
-                                                  "abs",
-                                                  "launder",
-                                                  "apply",
-                                                  "invoke",
-                                                  "invoke_r",
-                                                  "visit",
-                                                  "get_if",
-                                                  "lock",
-                                                  "try_lock",
-                                                  "call_once",
-                                                  "is_sorted",
-                                                  "accumulate",
-                                                  "advance",
-                                                  "construct_at",
-                                                  "set_terminate",
-                                                  "set_new_handler",
-                                                  "setlocale",
-                                                  "global",
-                                                  "release",
-                                                  "swap_ranges",
-                                                  "sync_with_stdio"};
+      static const std::set<std::string> rules = {
+          "unreachable",     "assume_aligned", "bit_ceil", "gcd",          "lcm",
+          "saturate_div",    "div_sat",        "div",      "ldiv",         "lldiv",
+          "imaxdiv",         "launder",        "apply",    "invoke",       "invoke_r",
+          "visit",           "get_if",         "lock",     "try_lock",     "call_once",
+          "is_sorted",       "accumulate",     "advance",  "construct_at", "set_terminate",
+          "set_new_handler", "setlocale",      "global",   "release",      "swap_ranges",
+          "sync_with_stdio"};
       // Only an array is known to check these in a hardened library.
       static const std::set<std::string> elements = {"operator[]", "front",     "back",      "pop_front",
                                                      "pop_back",   "operator*", "operator->"};
@@ -5046,9 +5432,13 @@ namespace av
       const bool in_array = object && std_name(record_of(object->IgnoreParenImpCasts()->getType())) == "array";
       const bool element = out.glvalue && ((in_array && elements.count(f->getNameAsString())) ||
                                            (!object && f->getNameAsString() == "get"));
+      static const std::set<std::string> printing = {"format", "formatted_size", "print", "println"};
+      const bool prints = !object && printing.count(f->getNameAsString()) != 0;
       const auto changes = [&](size_t i) {
         if (element)
           return false;
+        if (prints && !user_class(all[i]->getType().getNonReferenceType()))
+          return false; // Takes `Args &&`, and only reads them.
         return object && i == 0
                    ? !method->isConst()
                    : i - shift < f->getNumParams() && mutable_target(f->getParamDecl(i - shift)->getType());
@@ -5203,6 +5593,14 @@ namespace av
                                                      "abort"};
       if (f->getBuiltinID() != 0 && harmless.count(f->getNameAsString()))
       {
+        for (const Expr *a : args)
+          rvalue(a);
+        return out;
+      }
+
+      if (is_maths(f) && profile == Profile::System)
+      {
+        m_unit.need_arithmetic(at);
         for (const Expr *a : args)
           rvalue(a);
         return out;
@@ -7206,8 +7604,13 @@ namespace av
       };
       if (rule == rules.end() || !f->getDeclContext()->isStdNamespace())
         return refuse("the validator has no rule for what it does with iterators");
-      const auto [third, writes, sorts] = rule->second;
+      auto [third, writes, sorts] = rule->second;
       const auto args = ArrayRef<const Expr *>(c->getArgs(), c->getNumArgs());
+      const std::string name = f->getNameAsString();
+      // Sorting, and finding the least or greatest, by a comparison of its own.
+      const bool compares = args.size() == 3 && (sorts || name == "min_element" || name == "max_element");
+      if (compares)
+        third = Rule::Callable;
       if (args.size() != (third == Rule::Nothing ? 2 : 3) || !is_position(args[1]->getType()))
         return refuse("the validator only knows it with a first iterator, end()" +
                       std::string(third == Rule::Nothing ? ""
@@ -7221,7 +7624,7 @@ namespace av
       };
       const QualType element = element_at(args[0]->getType());
       const bool plain = element->isArithmeticType() || text(element);
-      if (third != Rule::Callable && f->getNameAsString() != "distance")
+      if (third != Rule::Callable && name != "distance")
       {
         if (!plain)
           return refuse("it would compare or move elements by functions of their own. It is only known for numbers and "
@@ -7243,14 +7646,24 @@ namespace av
       bool changes = writes;
       if (third == Rule::Callable)
       {
+        if (const std::string why = calls_for_each(args[2], element, compares ? 2 : 1); !why.empty())
+          return refuse(why);
         const CXXRecordDecl *r = record_of(args[2]->getType());
-        const CXXMethodDecl *op = r && r->isLambda() ? r->getLambdaCallOperator() : nullptr;
-        if (!op || !op->isConst())
-          return refuse("it would call something that is not a lambda, or one that is mutable");
-        if (!r->isGenericLambda() && !op->getReturnType()->isBooleanType())
-          return refuse("the lambda does not return a bool");
-        changes |= !element.isConstQualified() &&
-                   (r->isGenericLambda() || op->getNumParams() != 1 || mutable_target(op->getParamDecl(0)->getType()));
+        const CXXMethodDecl *op = r->getLambdaCallOperator();
+        const bool edits = r->isGenericLambda() || llvm::any_of(op->parameters(), [](const ParmVarDecl *p) {
+                             return mutable_target(p->getType());
+                           });
+        changes |= !element.isConstQualified() && edits;
+        if (compares && edits)
+          return refuse("the comparison could change an element. Give it const references");
+        if (compares && sorts && !is_order(op))
+          return refuse("it may leave the container if the comparison contradicts itself. It is only known not to if "
+                        "that compares the same part of both elements with < or >, as in a.id < b.id, and the part is "
+                        "a whole number, an enum or a string. After `if (a.id != b.id) return a.id < b.id;`, the next "
+                        "part may follow");
+        std::set<const Type *> seen;
+        if (compares && sorts && !moves_plainly(element, seen))
+          return refuse("it would move elements by functions of their own");
       }
 
       const int outer_call = m_call;
@@ -7273,7 +7686,7 @@ namespace av
       const auto until = container_of(held[1]);
       if (!place || !until || *place < *until || *until < *place)
         return refuse("it is not clear that both iterators belong to one container");
-      if ((f->getNameAsString() != "distance" || !is_index_position(args[0]->getType())) && !is_end(held[1]))
+      if ((name != "distance" || !is_index_position(args[0]->getType())) && !is_end(held[1]))
         return refuse("nothing checks that the second iterator comes after the first. Only end() is known to");
       if (third == Rule::Callable && can_change(all_of(held[2].slots)))
         return refuse("the lambda changes something that it captured");

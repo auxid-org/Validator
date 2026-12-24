@@ -90,7 +90,7 @@ auto inside_optional() -> std::size_t
 auto inside_vector() -> void
 {
   std::vector<Text> t;
-  t.emplace_back("x", 100); // expect: needs-trusted expect: unknown-library
+  t.emplace_back("x", 100); // expect: needs-trusted expect: unsupported
 }
 
 auto inside_unique() -> void

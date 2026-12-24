@@ -109,9 +109,9 @@ namespace rules
     const std::deque<int> m; // expect: unknown-library
   }
 
-  auto unknown_function(std::vector<int> &v) -> void
+  auto unknown_function(int x, int low, int high) -> int
   {
-    v.emplace_back(1); // expect: unknown-library
+    return std::clamp(x, low, high); // expect: unknown-library
   }
 
   auto uninitialized() -> void
