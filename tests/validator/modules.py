@@ -77,7 +77,7 @@ def flags_for(here, target, file, kind):
     return flags + [f"-fmodule-file={NAMES[i]}={made}/{i}.pcm" for i in imports] + (["-D__auxid_validator__"] if kind == "marked" else [])
 
 
-def project(name, kind, wanted, because=None, change=None, check=("use.cpp",)):
+def project(name, kind, wanted, because=None, change=None, check=("use.cpp",), compiler=CLANG):
     global bad
     with tempfile.TemporaryDirectory() as tmp:
         here = pathlib.Path(tmp).resolve()
@@ -92,7 +92,7 @@ def project(name, kind, wanted, because=None, change=None, check=("use.cpp",)):
                     continue
                 flags = flags_for(here, target, file, kind)
                 commands.append({"directory": str(here / "b"), "file": str(here / file), "output": f"CMakeFiles/{target}.dir/{file}.o",
-                                 "arguments": [str(CLANG), *flags, "-o", f"CMakeFiles/{target}.dir/{file}.o", "-c", str(here / file)]})
+                                 "arguments": [str(compiler), *flags, "-o", f"CMakeFiles/{target}.dir/{file}.o", "-c", str(here / file)]})
                 if kind in ("built", "marked") and file in NAMES and file != "never.ixx":
                     subprocess.run([CLANG, *(f for f in flags if not f.startswith("-fmodule-output")), "--precompile", "-Wno-everything",
                                     "-o", made / f"{file}.pcm", here / file], check=True)
@@ -117,6 +117,13 @@ def project(name, kind, wanted, because=None, change=None, check=("use.cpp",)):
 
 project("those of the build are used if they are right", "marked", 1)
 project("built without the macros", "built", 1, "the validator compiled 3, because those of the build were compiled without __auxid_validator__")
+with tempfile.TemporaryDirectory() as tmp:
+    # Like the Clang of a Linux system that has one builtin function less.
+    other = pathlib.Path(tmp) / "clang++"
+    other.write_text(f"#!/bin/sh\nexec '{CLANG}' -fno-builtin-strlcat \"$@\"\n")
+    other.chmod(0o755)
+    if os.name != "nt":
+        project("built by a Clang with other builtin functions", "marked", 1, "because the Clang of the build has other builtin functions", compiler=other)
 project("only configured", "configured", 1, "because the project was not built with Clang")
 project("configured for GCC", "gcc", 1, "because the project was not built with Clang")
 project("a header has changed", "marked", 1, "because those of the build are older than size.hpp", "size.hpp")

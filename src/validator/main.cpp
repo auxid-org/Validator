@@ -148,6 +148,24 @@ namespace
       sema = nullptr;
     }
 
+    // Last, because Clang only reads the parts of a module that somebody asks for.
+    auto check_builtins(av::Unit &unit) -> void
+    {
+      if (!ci.getASTReader())
+        return;
+      // The number of a builtin function comes from the module, and the name for it from this Clang.
+      const Builtin::Context &builtins = unit.ctx.BuiltinInfo;
+      for (const auto &name : unit.ctx.Idents)
+        if (const unsigned id = name.second->getBuiltinID(); id != 0 && builtins.getName(id) != name.first())
+        {
+          unit.error(ci.getSourceManager().getLocForStartOfFile(ci.getSourceManager().getMainFileID()), "module",
+                     "the Clang that made the modules has another number for the builtin function '" +
+                         name.first().str() +
+                         "', so nothing in them can be trusted. Build them with the Clang of the validator");
+          return;
+        }
+    }
+
     // A module compiled without __auxid_validator__ has lost its annotations, and nothing else would show it.
     auto check_modules(av::Unit &unit) -> void
     {
@@ -202,6 +220,7 @@ namespace
       av::check_shipped(unit, ci);
       av::find_unmarked(unit);
       av::record_unit(unit);
+      check_builtins(unit);
       for (const auto &[loc, file] : includes)
         unit.source(loc).includes.insert(file);
       if (const auto reader = ci.getASTReader())

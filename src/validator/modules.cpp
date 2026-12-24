@@ -13,16 +13,23 @@
 
 #include "modules.hpp"
 
+#include "../shared/system.hpp"
+
+#include <clang/Basic/Builtins.h>
 #include <clang/Basic/FileManager.h>
+#include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/FrontendActions.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/DependencyDirectivesScanner.h>
+#include <clang/Lex/Preprocessor.h>
 #include <clang/Lex/PreprocessorOptions.h>
 #include <clang/Serialization/ASTReader.h>
 #include <clang/Serialization/ModuleCache.h>
 #include <clang/Tooling/Tooling.h>
 #include <llvm/Support/Compression.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/FileUtilities.h>
+#include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
 #include <algorithm>
@@ -120,6 +127,93 @@ namespace av
         if (arg.starts_with(s))
           return true;
       return arg.starts_with("@") && arg.ends_with(".modmap"); // Only there after a build.
+    }
+
+    // Reads a text like a compiler does, and keeps its words. Also the names of all builtin functions.
+    class ReadWords : public PreprocessorFrontendAction
+    {
+  public:
+      ReadWords(std::string *words, std::vector<std::string> *builtins) : m_words(words), m_builtins(builtins)
+      {
+      }
+
+      void ExecuteAction() override
+      {
+        Preprocessor &pp = getCompilerInstance().getPreprocessor();
+        for (const auto &name : pp.getIdentifierTable())
+          if (const unsigned id = name.second->getBuiltinID(); id != 0 && id < Builtin::FirstTSBuiltin)
+            m_builtins->push_back(name.first().str());
+        pp.EnterMainSourceFile();
+        Token t;
+        for (pp.Lex(t); t.isNot(tok::eof); pp.Lex(t))
+          *m_words += pp.getSpelling(t) + "\n";
+      }
+
+  private:
+      std::string *m_words;
+      std::vector<std::string> *m_builtins;
+    };
+
+    // A module has numbers for the builtin functions, such as __builtin_trap, and not their names. A Linux system can
+    // take some out of its Clang, which gives the others new numbers, and the version still looks the same. So both
+    // compilers are asked which ones they have.
+    auto has_same_builtins(const std::string &compiler) -> bool
+    {
+      const std::vector<std::string> args = {"-std=gnu++20"};
+      std::string ours;
+      std::vector<std::string> names;
+      if (!runToolOnCodeWithArgs(std::make_unique<ReadWords>(&ours, &names), "", args, "empty.cpp"))
+        return false;
+      llvm::sort(names);
+      std::string question;
+      for (size_t i = 0; i < names.size(); ++i)
+        question += "#if __has_builtin(" + names[i] + ")\nhas_" + std::to_string(i) + "\n#endif\n";
+      ours.clear();
+      std::vector<std::string> again;
+      if (names.empty() ||
+          !runToolOnCodeWithArgs(std::make_unique<ReadWords>(&ours, &again), question, args, "all.cpp"))
+        return false;
+
+      const auto program = find_program(compiler);
+      llvm::SmallString<128> in;
+      llvm::SmallString<128> out;
+      if (!program || llvm::sys::fs::createTemporaryFile("auxid-builtins", "cpp", in))
+        return false;
+      const llvm::FileRemover remove_in(in);
+      if (llvm::sys::fs::createTemporaryFile("auxid-builtins", "txt", out))
+        return false;
+      const llvm::FileRemover remove_out(out);
+      {
+        std::error_code failed;
+        llvm::raw_fd_ostream(in, failed) << question;
+      }
+      const std::vector<llvm::StringRef> command = {*program, "-E", "-P", args[0], in};
+      if (llvm::sys::ExecuteAndWait(*program, command, std::nullopt,
+                                    {llvm::StringRef(), llvm::StringRef(out), llvm::StringRef()}) != 0)
+        return false;
+      const auto text = llvm::MemoryBuffer::getFile(out);
+      if (!text)
+        return false;
+      std::string theirs;
+      llvm::SmallVector<llvm::StringRef> lines;
+      (*text)->getBuffer().split(lines, '\n', -1, false);
+      for (const llvm::StringRef line : lines)
+        if (!line.trim().empty())
+          theirs += line.trim().str() + "\n";
+      return ours == theirs;
+    }
+
+    // The compiler of a command, which can have a program such as ccache in front.
+    auto compiler_of(const CommandLineArguments &args) -> std::string
+    {
+      for (const std::string &arg : args)
+      {
+        if (llvm::StringRef(arg).starts_with("-"))
+          break;
+        if (llvm::StringRef(file_name(arg)).contains("clang"))
+          return arg;
+      }
+      return "";
     }
 
     // Why the validator cannot use a compiled module of the build. Empty if it can.
@@ -366,11 +460,13 @@ namespace av
       checked.insert(full_path(f, fs::current_path().string()));
     std::set<size_t> needed;
     std::map<std::string, std::string> looked_at;
+    std::set<std::string> compilers;
     for (const Command &c : s.commands)
       if (checked.count(c.file))
         for (const size_t i : s.needs(c))
         {
           needed.insert(i);
+          compilers.insert(compiler_of(s.commands[i].args));
           const auto given = c.given.find(s.commands[i].name);
           const std::string path = given == c.given.end() ? "" : given->second;
           const auto [at, fresh] = looked_at.try_emplace(path);
@@ -379,6 +475,8 @@ namespace av
           if (s.why.empty())
             s.why = at->second;
         }
+    if (s.why.empty() && !needed.empty() && !llvm::all_of(compilers, has_same_builtins))
+      s.why = "the Clang of the build has other builtin functions";
     if (s.why.empty())
       return;
 
