@@ -109,6 +109,10 @@ def project(name, kind, wanted, because=None, change=None, check=("use.cpp",), c
         out = done.stdout + done.stderr
         line = PROJECT["use.cpp"].split("\n").index("  return p == nullptr ? part() : variant(); // expect") + 1
         ok = done.returncode == wanted and ("modules: " in out) == bool(because) and (because or "") in out
+        # The Clang packages of a Linux system can have other builtin functions than the Clang inside the validator.
+        if not because and sys.platform == "linux" and "because the Clang of the build has other builtin functions" in out:
+            ok = done.returncode == wanted
+            name += ", but this Clang has other builtin functions"
         if wanted == 1:
             ok = ok and out.count(" error: ") == 1 and f"use.cpp:{line}:" in out and "dangling-borrow" in out
         ok = ok and not list(temporary.iterdir()) and before == sorted(p for p in here.rglob("*") if p != temporary)
