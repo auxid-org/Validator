@@ -44,7 +44,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A path of the source tree in the output would mean that it was used.
     code, out = run(here, auxid, "doctor")
-    expect("doctor", str(prefix) in out and str(ROOT) not in out and str(VALIDATOR.parent) not in out, out)
+    others = out.replace(str(prefix), "")  # The package itself may be in the source tree.
+    expect("doctor", others != out and str(ROOT) not in others and str(VALIDATOR.parent) not in others, out)
     code, out = run(here, auxid, "--version")
     expect("version", code == 0 and out.startswith("auxid "), out)
 
