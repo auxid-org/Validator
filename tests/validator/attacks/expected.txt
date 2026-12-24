@@ -150,8 +150,6 @@ neon/caught_moves_cf.cpp:25 use-after-move
 neon/caught_moves_cf.cpp:255 maybe-empty
 neon/caught_moves_cf.cpp:255 use-after-move
 neon/caught_moves_cf.cpp:264 maybe-empty
-neon/caught_moves_cf.cpp:279 invalidated-borrow
-neon/caught_moves_cf.cpp:279 unsequenced
 neon/caught_moves_cf.cpp:288 invalidated-borrow
 neon/caught_moves_cf.cpp:35 maybe-empty
 neon/caught_moves_cf.cpp:35 use-after-move
@@ -213,8 +211,6 @@ neon/r1_followup.cpp:127 uninitialized
 neon/r1_followup.cpp:143 uninitialized
 neon/r1_followup.cpp:163 uninitialized
 neon/r1_followup.cpp:172 invalidated-borrow
-neon/r1_followup.cpp:34 invalidated-borrow
-neon/r1_followup.cpp:34 unsequenced
 neon/r1_followup.cpp:51 unsupported
 neon/r1_followup.cpp:72 banned
 neon/r1_followup.cpp:77 unsupported

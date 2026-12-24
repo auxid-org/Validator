@@ -2783,18 +2783,38 @@ namespace av
         return load(eval(e), e->getExprLoc());
       }
 
-      // In `a.f(b)`, `a->f(b)`, `a(b)`, `a[b]`, `a << b` and `a >> b`, C++ evaluates `a` before `b`.
-      static auto first_is_first(const Expr *call) -> bool
+      enum class Order
       {
+        Open,       // C++ does not say which operand comes first.
+        FirstFirst, // The first one does. The order of the others is open.
+        LastFirst,  // Of two, the second one does.
+      };
+
+      // In `a.f(b)`, `a->f(b)`, `a(b)`, `a[b]`, `a << b` and `a >> b`, C++ evaluates `a` before `b`. In `a = b`,
+      // `a += b` and the like it is the other way around, also if the operator is a function.
+      static auto order_of(const Expr *call) -> Order
+      {
+        if (isa<CXXMemberCallExpr>(call))
+          return Order::FirstFirst;
         const auto *o = dyn_cast<CXXOperatorCallExpr>(call);
-        return isa<CXXMemberCallExpr>(call) ||
-               (o && (o->getOperator() == OO_Call || o->getOperator() == OO_Subscript ||
-                      o->getOperator() == OO_LessLess || o->getOperator() == OO_GreaterGreater));
+        if (!o)
+          return Order::Open;
+        if (o->isAssignmentOp() && o->getNumArgs() == 2)
+          return Order::LastFirst;
+        const auto op = o->getOperator();
+        return op == OO_Call || op == OO_Subscript || op == OO_LessLess || op == OO_GreaterGreater ? Order::FirstFirst
+                                                                                                   : Order::Open;
       }
 
-      // Evaluates operands whose order C++ leaves open. `after_first`: only that of the others.
-      template<typename F> auto unordered(size_t n, const Stmt *at, F &&each, bool after_first = false) -> void
+      // Evaluates operands, and reports it if the result depends on an order that C++ leaves open.
+      template<typename F> auto unordered(size_t n, const Stmt *at, F &&each, Order order = Order::Open) -> void
       {
+        if (order == Order::LastFirst && n == 2)
+        {
+          each(1);
+          each(0);
+          return;
+        }
         std::vector<size_t> starts;
         for (size_t i = 0; i < n; ++i)
         {
@@ -2802,7 +2822,7 @@ namespace av
           each(i);
         }
         starts.push_back(m_log.size());
-        for (size_t i = after_first ? 1 : 0; i < n; ++i)
+        for (size_t i = order == Order::FirstFirst ? 1 : 0; i < n; ++i)
           for (size_t a = starts[i]; a < starts[i + 1]; ++a)
             for (size_t b = starts[i + 1]; b < m_log.size(); ++b)
               if ((m_log[a].write || m_log[b].write) && overlaps(m_log[a].place, m_log[b].place))
@@ -2877,6 +2897,7 @@ namespace av
       auto need_element(const Expr *at, const Root *it, bool full) -> void;
       auto eval_erase(const CXXMemberCallExpr *c, const Root *keep) -> Value;
       auto eval_algorithm(const CallExpr *c, bool alone) -> std::optional<Value>;
+      auto eval_over_view(const CallExpr *c) -> bool;
       auto eval_position(const Expr *e, bool alone) -> Value;
       auto eval_insert(const CXXMemberCallExpr *c) -> Value;
       auto eval_range(const Algorithm &a, size_t step, std::vector<Value> &held) -> void;
@@ -5372,7 +5393,7 @@ namespace av
             else
               values.push_back(std::move(v));
           },
-          first_is_first(at));
+          order_of(at));
 
       if (cls == "vector" && args.size() > 1 && (name == "resize" || name == "assign"))
         forbid_copies(args[1], values[1].value.slots);
@@ -5714,7 +5735,7 @@ namespace av
         if (!isa<StringLiteral>(a->IgnoreParenImpCasts()) && !isa<CXXDefaultArgExpr>(a) &&
             !check_type(a->getType(), loc))
           return out;
-      std::vector<Result> values;
+      std::vector<Result> values(all.size());
       if (!all.empty())
         unordered(
             all.size(), at,
@@ -5724,9 +5745,9 @@ namespace av
                 v = object && i == 0 ? eval_object(object, arrow) : eval(all[i]);
               if (!v.glvalue)
                 v.value = load(v, all[i]->getExprLoc());
-              values.push_back(std::move(v));
+              values[i] = std::move(v);
             },
-            first_is_first(at));
+            order_of(at));
 
       const size_t shift = object ? 1 : 0;
       const auto *method = dyn_cast<CXXMethodDecl>(f);
@@ -6005,7 +6026,7 @@ namespace av
       if (has_self)
         all.push_back(object);
       all.insert(all.end(), args.begin(), args.end());
-      std::vector<Result> values;
+      std::vector<Result> values(all.size());
       if (!all.empty())
         unordered(
             all.size(), at,
@@ -6013,9 +6034,9 @@ namespace av
               Result v = has_self && i == 0 ? eval_object(object, arrow) : eval(all[i]);
               if (!v.glvalue)
                 v.value = load(v, all[i]->getExprLoc());
-              values.push_back(std::move(v));
+              values[i] = std::move(v);
             },
-            first_is_first(at));
+            order_of(at));
 
       // The arguments are ready. Now make the borrows, all at once, and see that they can coexist.
       const int outer_call = m_call;
@@ -6532,16 +6553,16 @@ namespace av
       check_threads(m_unit, f, args, loc);
       std::vector<const Expr *> all = {object};
       all.insert(all.end(), args.begin(), args.end());
-      std::vector<Result> values;
+      std::vector<Result> values(all.size());
       unordered(
           all.size(), at,
           [&](size_t i) {
             Result v = i == 0 ? eval_object(object, arrow) : eval(all[i]);
             if (!v.glvalue)
               v.value = load(v, all[i]->getExprLoc());
-            values.push_back(std::move(v));
+            values[i] = std::move(v);
           },
-          first_is_first(at));
+          order_of(at));
 
       const int outer_call = m_call;
       m_call = m_calls++;
@@ -8317,6 +8338,70 @@ namespace av
       return make_position(*place, through, Position::Some, c->getType(), loc);
     }
 
+    // An algorithm of std::ranges that only looks at the numbers or characters of a view, or of a class with a begin()
+    // and end() that a range-based for could use, and gives a number or yes or no. So no iterator of it gets out.
+    // False if this is something else.
+    auto Checker::eval_over_view(const CallExpr *c) -> bool
+    {
+      static const std::map<std::string, bool> names = {{"all_of", true},   {"any_of", true}, {"none_of", true},
+                                                        {"count_if", true}, {"count", false}, {"contains", false}};
+      const auto *o = dyn_cast<CXXOperatorCallExpr>(c);
+      if (!o || o->getOperator() != OO_Call)
+        return false;
+      const auto name = names.find(object_called(o->getArg(0), "ranges"));
+      const auto args = given_to(c, 1);
+      if (name == names.end() || args.size() != 2)
+        return false;
+      const auto loc = c->getExprLoc();
+      const CXXRecordDecl *r = record_of(args[0]->getType());
+      QualType element;
+      if (is_view(r))
+        element = type_in(r, "value_type");
+      else if (r && r->hasDefinition() && m_unit.profile_of(r) != Profile::System)
+      {
+        size_t found = 0;
+        for (const CXXMethodDecl *m : r->methods())
+        {
+          if (!m->getDeclName().isIdentifier() || (m->getName() != "begin" && m->getName() != "end"))
+            continue;
+          // As in a range-based for: somebody has to vouch that end() belongs to begin().
+          if (!relied_on(m) || !m->getReturnType()->isPointerType() || (m->getName() == "end" && !vouched(m, true)))
+            return false;
+          element = m->getReturnType()->getPointeeType();
+          ++found;
+        }
+        if (found < 2)
+          return false;
+      }
+      if (element.isNull() || !element->isArithmeticType() || !check_type(args[0]->getType(), loc))
+        return false;
+      element = element.getUnqualifiedType();
+      if (name->second)
+      {
+        if (!calls_for_each(args[1], element, 1).empty())
+          return false;
+        const CXXRecordDecl *lambda = record_of(args[1]->getType());
+        if (lambda->isGenericLambda() || mutable_target(lambda->getLambdaCallOperator()->getParamDecl(0)->getType()))
+          return false;
+      }
+      else if (!args[1]->getType().getNonReferenceType()->isArithmeticType())
+        return false;
+      std::vector<Value> held;
+      unordered(2, c, [&](size_t i) { held.push_back(eval_given(args[i])); });
+      if (!m_state.reachable)
+        return true;
+      if (name->second && can_change(all_of(held[1].slots)))
+      {
+        refuse_iterator(c, "'std::" + name->first +
+                               "' cannot be checked here, because the lambda changes something that it "
+                               "captured");
+        return true;
+      }
+      for (const Value &v : held)
+        alive(v, loc);
+      return true;
+    }
+
     // Everything whose value is an iterator. `alone`: it is a statement, so nobody uses the result.
     auto Checker::eval_position(const Expr *e, bool alone) -> Value
     {
@@ -8451,6 +8536,8 @@ namespace av
       const auto *o = dyn_cast<CXXOperatorCallExpr>(c);
       if (algorithm_in(c))
         return eval_algorithm(c, m_alone == e) ? std::optional(out) : std::nullopt;
+      if (eval_over_view(c))
+        return out;
       if (!o || !is_position(c->getArg(0)->getType()))
         return std::nullopt;
 
