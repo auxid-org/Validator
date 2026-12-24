@@ -10,6 +10,7 @@
 auxid_add_tool(auxid-validator
     agent.cpp
     arithmetic.cpp
+    believed.cpp
     borrow.cpp
     callers.cpp
     common.cpp

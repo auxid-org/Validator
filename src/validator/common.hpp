@@ -487,6 +487,17 @@ private:
   auto promised_file(Unit &unit, clang::FileID id) -> PromisedFile *;
   // Finds the borrows that lack a lifetime in files that are not borrow checked.
   auto find_unmarked(Unit &unit) -> void;
+
+  // How the build compiles one file.
+  struct BuildCommand
+  {
+    std::string file; // From shorten().
+    std::vector<std::string> args;
+  };
+
+  // Whether the files of --believe are built with the same checks as `checked`, the files that were given.
+  auto check_believed(Results &results, const Options &options, const std::vector<BuildCommand> &commands,
+                      const std::set<std::string> &checked) -> void;
   // Turns what holds for whole files into reports, once every unit has been read.
   auto summarize(Results &results, const Options &options) -> void;
 } // namespace av

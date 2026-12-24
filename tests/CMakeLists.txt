@@ -23,6 +23,7 @@ set(suites
     validator/modules
     validator/attacks
     validator/hardening
+    validator/believed
     validator/agent
     validator/sanitize
     validator/compliance

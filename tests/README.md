@@ -22,6 +22,7 @@ python3 tests/validator/rules.py out/build/auxid-arm64-darwin/bin/Release/auxid-
 | `agent` | The output for AI agents, that every rule is explained, and what `--since` finds |
 | `rules` | Every report on every line of the test programs, with none missing and none extra |
 | `attacks` | Programs written to get past the checker are all still refused, for the same reasons |
+| `believed` | A library that is believed has to be built with the same checks as the code that uses it |
 | `hardening` | A standard library built without its own checks is an error, for every function that relies on them. With the checks, each such call on an empty object stops the program |
 | `inputs` | Functions that are wrong for some input are found without running them, and right ones are not reported |
 | `hints` | `--hints` finds likely bugs in code without lifetimes, and does not report code that is right |

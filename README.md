@@ -65,7 +65,7 @@ cmake = ["-DMY_OPTION=ON"]
 
 Only `auxid` reads this file. It passes the settings to the other programs as options, so those work without it. A setting that does not exist is an error. The file is [TOML](https://toml.io), of which `auxid` reads what is needed here: tables, texts, lists of texts and comments.
 
-**Only believe what really is checked.** A mistake in a library that is believed is not found here, also not when one of its templates is used with a type of yours. The output says how many files were believed. The validator has the same two settings as `--exclude=PATH` and `--believe=PATH`.
+**Only believe what really is checked.** A mistake in a library that is believed is not found here, also not when one of its templates is used with a type of yours. The output says how many files were believed. It is an error if the project turns on the checks of the standard library or of arithmetic, and the library is built without them, because it may have been checked with them. The validator has the same two settings as `--exclude=PATH` and `--believe=PATH`.
 
 It needs CMake, or a `build.directory` with a `compile_commands.json`.
 

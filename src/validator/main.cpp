@@ -903,6 +903,16 @@ auto main(int argc, const char **argv) -> int
     const char *own = std::getenv("CXX");
     hinted = av::find_hints(results, hint_commands, own && *own ? own : AUXID_CLANG);
   }
+  if (!fixed_flags && !options.believe.empty())
+  {
+    std::vector<av::BuildCommand> commands;
+    for (const CompileCommand &c : parsed->getCompilations().getAllCompileCommands())
+      commands.push_back({av::shorten((fs::path(c.Directory) / c.Filename).string()), c.CommandLine});
+    std::set<std::string> checked;
+    for (const std::string &file : parsed->getSourcePathList())
+      checked.insert(av::shorten(file));
+    av::check_believed(results, options, commands, checked);
+  }
   av::summarize(results, options);
   const std::string not_compared = g_since.getNumOccurrences() == 0 ? "" : av::find_silenced(results, g_since);
   std::stable_sort(results.diagnostics.begin(), results.diagnostics.end(), [](const auto &a, const auto &b) {
