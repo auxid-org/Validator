@@ -47,13 +47,130 @@ auxid add test parser --agent
 
 What they make passes as Strict already. In a project with modules, each file is a part of the module `@NAME@`, so `import @NAME@;` brings in all of them, and one part gets another with `import :parser;`. `auxid.toml` holds the name, author and license of the project.
 
+## The library on one page
+
+All of this is Strict as it stands. It is enough for most programs, so start from it, and look up only what is missing.
+
+```cpp
+namespace @NAME@
+{
+  struct Word
+  {
+    String text;
+    u64 count = 0;
+  };
+
+  // String and StringView: split, trim, find, contains, starts_with, substr, ==, <. A StringView borrows its text.
+  // HashMap and HashSet: insert, contains, erase, size, and a loop, in no order.
+  auto count_words(StringView line, HashMap<String, u64> &counts) -> void
+  {
+    for (const StringView word : line.split(" \t"))
+      if (auto count = counts.get_mut(word)) // Not const, or it cannot be changed.
+        count->get() += 1;
+      else
+        counts.insert(String(word), 1);
+  }
+
+  // Vec is std::vector, and works with the algorithms of std (#include <algorithm>).
+  auto most_frequent(const HashMap<String, u64> &counts) -> Vec<Word>
+  {
+    Vec<Word> words;
+    for (const auto &[text, count] : counts)
+      words.push_back(Word{text, count});
+    std::sort(words.begin(), words.end(), [](const Word &a, const Word &b) -> bool {
+      return a.count != b.count ? a.count > b.count : a.text < b.text;
+    });
+    return words;
+  }
+
+  // What can fail returns a Result. AU_TRY gives the value, or returns the error to the caller. There is no exception.
+  auto print_words() -> Result<void>
+  {
+    HashMap<String, u64> counts;
+    while (const auto line = AU_TRY(io::read_line())) // Without its line break. read_all() gives all of the input.
+      count_words(*line, counts);
+    String out;
+    for (const Word &word : most_frequent(counts))
+      out.append(String::format("{:>5} {}\n", word.count, word.text)); // As in std::format. push_back('c') adds a char.
+    AU_TRY(io::print(out));
+    return io::flush();
+  }
+
+  auto sum_file(StringView path) -> Result<i64>
+  {
+    const String text = AU_TRY(filesystem::read_file(path)); // Also write_file and append_file.
+    i64 sum = 0;
+    for (const StringView line : text.split("\n"))
+      sum = AU_TRY(checked_add(sum, AU_TRY(parse_int<i64>(line.trim()))));
+    if (sum < 0)
+      return fail("the sum is negative"); // `if (result.is_err()) result.unwrap_err().describe()` is its text.
+    return sum;
+  }
+
+  // A class that keeps a view says so. Members, parameters and results say which one they mean.
+  class AU_LIFETIME(a) Reader
+  {
+public:
+    explicit Reader(StringView AU_IN(a) text) : m_text(text)
+    {
+    }
+
+    auto next() -> Option<char>
+    {
+      if (m_at >= m_text.size())
+        return nullopt;
+      return m_text[m_at++];
+    }
+
+    auto rest() const -> StringView AU_IN(a)
+    {
+      return m_text.substr(m_at);
+    }
+
+private:
+    StringView AU_IN(a) m_text;
+    usize m_at = 0;
+  };
+
+  // A tree: std::make_unique<Node>(...) makes a node. For a graph or a list, SlotMap<T> gives keys that stay valid.
+  struct Node
+  {
+    i64 value = 0;
+    std::unique_ptr<Node> left;
+    std::unique_ptr<Node> right;
+  };
+
+  auto add_up(const Node &node) -> i64
+  {
+    i64 sum = node.value;
+    if (node.left)
+      sum += add_up(*node.left);
+    if (node.right)
+      sum += add_up(*node.right);
+    return sum;
+  }
+
+  // Threads share what is in an Arc, and change what is in its Mutex.
+  auto in_threads(u64 count) -> Result<u64>
+  {
+    const auto sum = make_arc<Mutex<u64>>(0);
+    Vec<JThread> threads;
+    for (u64 i = 0; i < count; ++i)
+      threads.push_back(AU_TRY(JThread::create([sum, i]() -> void { *sum->lock() += i; })));
+    for (JThread &thread : threads)
+      thread.join();
+    return *sum->lock();
+  }
+} // namespace @NAME@
+```
+
 ## How to write code here
 
 - `auto name(int x) -> int`, with the return type at the end. No exceptions, no RTTI, no `new` or `delete`, no `<iostream>`. Log with `auxid::get_thread_logger()`. Print with `io::print`, read with `io::read_line`, and get the command line from `env::arguments()`.
 - A member that starts with `m_` is private.
-- Own things by value, in a container or in a smart pointer. Check a smart pointer right before you use it: `if (p)`. Strict code may not follow a raw pointer at all, so ask a `HashMap` or `SlotMap` with `get(key)`, not `find(key)`: `if (const auto name = names.get(id)) use(name->get());`. `get_mut(key)` is for changing the value.
+- Own things by value, in a container or in a smart pointer. Check a smart pointer right before you use it: `if (p)`. Strict code may not follow a raw pointer at all, so ask a `HashMap` or `SlotMap` with `get(key)`, not `find(key)`: `if (const auto name = names.get(id)) use(name->get());`.
 - To keep something to call, such as an event handler, use `Function<auto(StringView)->bool>`, not `std::function`. To own any class derived from `Shape`, use `DynBox<Shape>`.
-- An overflow ends the program. For numbers from outside, use `AU_TRY(checked_mul(count, 16))`, `checked_add`, `checked_cast<u32>(x)` and the like. They return an error.
+- An overflow ends the program. For numbers from outside, use `checked_add`, `checked_mul`, `checked_cast<u32>(x)` and the like. They return an error.
 - A function that takes text takes a `StringView`. A `String` turns into one by itself.
 - Where running out of memory must not end the program, use `try_reserve`, `try_push_back`, `try_append` and `try_insert`. They return an error.
 - If a class or a result keeps a reference or a view, say what it comes from: `AU_LIFETIME(a)` on the class, `AU_IN(a)` on the member, parameter or result.

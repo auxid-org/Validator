@@ -225,6 +225,13 @@ def real_project(d, kind):
     expect(f"{kind}: its tests pass", code == 0 and "100% tests passed" in out, out)
     if "legacy" not in kind:
         source = p / "src/cpp/Real.cpp"
+        # What AGENTS.md shows has to be right.
+        before = source.read_text()
+        page = re.search(r"^## The library on one page$.*?^```cpp\n(.*?)^```$", (p / "AGENTS.md").read_text(), re.S | re.M)[1]
+        source.write_text("module;\n#include <auxid/macros.hpp>\n#include <algorithm>\n#include <memory>\n" + before[before.index("module Real;"):] + "\n" + page)
+        code, out = run(p, "validate", "--agent")
+        expect(f"{kind}: the library on one page", code == 0 and "0 errors, 0 warnings" in out, out)
+        source.write_text(before)
         source.write_text(source.read_text().replace("return static_cast<i64>(value) * 2;",
                                                      "const i32 *p = nullptr;\n    return *p + value;"))
         code, out = run(p / "src", "validate", "--agent", "cpp/Real.cpp")

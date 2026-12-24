@@ -240,8 +240,13 @@ namespace av
     if (!top)
       return why;
     const std::string root = StringRef(*top).trim().str();
+    // Before the first commit, everything is new.
+    std::string from = commit;
+    if (std::string none; commit == "HEAD" && !git({"-C", root, "rev-parse", "--verify", "--quiet", "HEAD"}, none))
+      if (const auto empty = git({"-C", root, "hash-object", "-t", "tree", "--stdin"}, why))
+        from = StringRef(*empty).trim().str();
     const auto diff = git({"-C", root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-                           "--src-prefix=a/", "--dst-prefix=b/", commit, "--"},
+                           "--src-prefix=a/", "--dst-prefix=b/", from, "--"},
                           why);
     const auto fresh = git({"-C", root, "ls-files", "--others", "--exclude-standard"}, why);
     if (!diff || !fresh)

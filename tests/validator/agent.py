@@ -5,6 +5,7 @@ usage: agent.py <auxid-validator>
 """
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -165,6 +166,16 @@ AU_TRUSTED("reads one number") auto read(const int &p) -> int
              other={"CMakeLists.txt": "add_compile_options(-O2)\n"})
     silenced("new file", BEFORE, ("b.cpp", 'new since HEAD: AU_TRUSTED("x")'),
              other={"b.cpp": 'AU_TRUSTED("x") auto z() -> int;\n'})
+    # Before the first commit, everything is new.
+    shutil.move(d / ".git", d / "git-before")
+    git("init", "-q")
+    silenced_first = check(d, "--since=HEAD")
+    expect("no commit yet", 'new since HEAD: AU_TRUSTED("reads one number")' in silenced_first[1] and "INCOMPLETE" not in silenced_first[1], str(silenced_first))
+    git("add", ".")
+    silenced_first = check(d, "--since=HEAD")
+    expect("nothing but added files", 'new since HEAD: AU_TRUSTED("reads one number")' in silenced_first[1], str(silenced_first))
+    shutil.rmtree(d / ".git")
+    shutil.move(d / "git-before", d / ".git")
     code, out, _ = check(d, "--since=nothing")
     expect("unknown commit", code == 2 and "INCOMPLETE" in out and "changes could not be read" in out, out)
     a.write_text(BEFORE.replace("  AU_REQUIRES(n > 0);\n", ""))
