@@ -44,5 +44,8 @@ endforeach()
 # Builds Auxid, twice.
 set_tests_properties(cli PROPERTIES TIMEOUT 900)
 
+# Runs programs hundreds of times, some of them one after the other.
+set_tests_properties(sanitize PROPERTIES TIMEOUT 1200)
+
 # Without a debugger that may run programs.
 set_tests_properties(debug PROPERTIES SKIP_RETURN_CODE 77)
