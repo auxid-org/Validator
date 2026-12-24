@@ -12,6 +12,7 @@
 #include "cases.hpp"
 #include "database.hpp"
 #include "paint.hpp"
+#include "fuzz.hpp"
 #include "profile.hpp"
 #include "places.hpp"
 #include "system.hpp"
@@ -160,6 +161,7 @@ namespace cli
     {
       out << "usage: auxid build [targets] [options]\n"
              "       auxid test [name] [options]\n"
+             "       auxid fuzz [program] [options]\n"
              "       auxid run [program] [options] [-- arguments]\n"
              "       auxid profile [program] [options] [-- arguments]\n\n"
              "All of them compile what has changed. The default is a debug build, and an optimized one for profile.\n\n"
@@ -168,6 +170,11 @@ namespace cli
              "  --target=<system>   for another system, such as arm64-linux. It needs a preset that ends like that\n"
              "  --preset=<name>     this preset of CMake\n"
              "  --agent             one line for each problem, and nothing else that is not needed\n"
+             "Only for fuzz, which changes the inputs of the cases in tests/cases, and looks for crashes and the "
+             "like:\n"
+             "  --against=<command> another program, which has to print the same, such as 'python3 tests/slow.py'\n"
+             "  --seconds=<number>  search this long. The default is 20\n"
+             "  --seed=<number>     other inputs\n"
              "Only for profile:\n"
              "  --memory            where it allocates, and not where it spends its time\n"
              "  --seconds=<number>  end the program after that. Ctrl+C does it too\n"
@@ -184,6 +191,7 @@ namespace cli
       Args names;
       std::string profile; // "time" or "memory". It has a build directory of its own, because it needs other settings.
       ProfileOptions how;
+      FuzzOptions fuzz;
       Args rest; // After --
     };
 
@@ -839,6 +847,13 @@ namespace cli
         if (a.getAsInteger(10, w.how.most) || w.how.most == 0)
           return usage(errs());
       }
+      else if (command == "fuzz" && a.consume_front("--against="))
+        w.fuzz.against = a.str();
+      else if (command == "fuzz" && (a.starts_with("--seconds=") || a.starts_with("--seed=")))
+      {
+        if (a.split('=').second.getAsInteger(10, a.starts_with("--seed=") ? w.fuzz.seed : w.fuzz.seconds))
+          return usage(errs());
+      }
       else if (a.consume_front("--target="))
         w.target = a.str();
       else if (a.consume_front("--preset="))
@@ -858,7 +873,8 @@ namespace cli
       w.profile = w.how.memory ? "memory" : "time";
       w.how.agent = w.agent;
     }
-    const bool runs = command == "run" || command == "profile";
+    w.fuzz.agent = w.agent;
+    const bool runs = command == "run" || command == "profile" || command == "fuzz";
     if ((runs && w.names.size() > 1) || (command == "build" && !w.rest.empty()))
       return usage(errs());
 
@@ -901,6 +917,8 @@ namespace cli
       }
       if (const int code = compile(*p, w, *tree, {fits[0].name}, from); code != 0)
         return code;
+      if (command == "fuzz")
+        return fuzz(fits[0], w.fuzz);
       return command == "run" ? run_program(w, fits[0], from) : profile(*p, fits[0].file, w.rest, w.how, from);
     }
     if (const int code = compile(*p, w, *tree, command == "build" ? w.names : Args(), from); code != 0)

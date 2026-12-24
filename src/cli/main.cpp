@@ -394,6 +394,7 @@ namespace
       "  packages [words]    list the libraries that can be added\n"
       "  build [targets]     compile the project\n"
       "  test [name]         compile it, and run its tests\n"
+      "  fuzz [program]      try many inputs made from the cases, also against another program\n"
       "  run [program]       compile it, and start it. Its arguments come after --\n"
       "  profile [program]   say where it spends its time, or with --memory, its memory\n"
       "  edit <what> <name>  replace a function or rename something, and check the result. Also show, uses, undo\n"
@@ -428,7 +429,7 @@ auto main(int argc, const char **argv) -> int
     return cli::add_files(given);
   if (command == "packages")
     return cli::list_packages(given);
-  if (command == "build" || command == "test" || command == "run" || command == "profile")
+  if (command == "build" || command == "test" || command == "fuzz" || command == "run" || command == "profile")
     return cli::build(command, given);
   if (command == "help" && !given.empty())
     return cli::help(given);

@@ -100,6 +100,34 @@ line 2: not a number
 - `--- program <name>` chooses the program, if the project has several
 - `auxid test adds` only runs what has `adds` in its name, or in the name of its file
 
+## Fuzzing
+
+```bash
+auxid fuzz --against="python3 tests/reference.py"
+```
+
+changes the inputs of the [cases](#cases) for 20 seconds, runs the program and another one on each, and shows where they disagree. What it shows is the smallest input that it could find for each difference, written as a case:
+
+```
+problem 1: demo and the program to compare with disagree
+  demo: exit code 0, line 1 is "0"
+  the other: exit code 1, line 1 is "line 1: not a number"
+If the task says that the other is right, this is a case for tests/cases:
+=== found by fuzz 1
+--- in escaped
+-\
+--- out
+line 1: not a number
+--- exit 1
+```
+
+- The other program can be anything that takes the same arguments and input: a script, an older version, or the program that is being replaced. A new one should be as simple as possible and follow the words of the task, however slow it is. It is worth nothing if it repeats the idea of the program, because then both have the same mistake. So let somebody write it who has not seen the program, such as another agent that only gets the task
+- Which of the two is right, only the task says. Both can be wrong
+- It tries numbers such as `-0`, `+1` and 9223372036854775808, words that are too long, missing and doubled words and lines, tabs, `\r`, no line break at the end, and parts that repeat 100000 times. It starts from the cases, so the more different things they do, the more it finds
+- Without `--against`, it finds crashes, runs that do not end within 10 seconds, and output that is not the same in two runs, as from the order of a `HashMap`
+- `--seconds=<number>` searches longer, and `--seed=<number>` tries other inputs. The same seed starts with the same inputs
+- The exit code is 1 if something was found
+
 ## Why is it slow?
 
 ```bash

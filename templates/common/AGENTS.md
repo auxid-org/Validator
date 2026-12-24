@@ -41,6 +41,14 @@ auxid validate --agent --since=HEAD
 auxid test --agent
 ```
 
+At the end, look for what the cases do not cover. Write a second program, such as `tests/reference.py`, from the task alone: as simple as possible, by the definitions in the task, however slow, and not with the idea of the first one. If you can start another agent, let it write that from the text of the task. Then:
+
+```bash
+auxid fuzz --agent --against="python3 tests/reference.py"
+```
+
+It changes the inputs of the cases and shows the smallest one on which the two disagree, as a case. Read the task again to see which one is right, and add it to the cases. Without `--against`, it finds crashes, endless loops and output that changes.
+
 Before you write something that a library could do, look for one with `auxid packages <words>`.
 
 `auxid build --agent` only compiles, `auxid test parser --agent` runs the tests with `parser` in their name, and `auxid run -- <arguments>` starts the program. They print the problems and nothing else. Add `--release` for an optimized build.

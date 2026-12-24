@@ -31,19 +31,6 @@ namespace cli
     // In seconds. A program that waits for more input than there is ends sooner, because the input ends.
     constexpr unsigned LONGEST = 10;
 
-    struct Case
-    {
-      std::string place; // file:line
-      std::string name;
-      std::string program;
-      std::vector<std::string> args;
-      std::vector<std::pair<std::string, std::string>> files;
-      std::string in;
-      std::optional<std::string> out;
-      std::optional<std::string> err;
-      std::optional<int> exit;
-    };
-
     // \n \r \t \0 \\ \xHH, and \{text*20} for the text 20 times. False if there is something else.
     auto unescape(StringRef text, std::string &out) -> bool
     {
@@ -198,24 +185,6 @@ namespace cli
       return cases;
     }
 
-    // One line of what was printed, short and without anything invisible.
-    auto shown(StringRef line, size_t from) -> std::string
-    {
-      constexpr size_t MOST = 100;
-      from = from > MOST / 2 ? from - MOST / 2 : 0;
-      std::string out = from > 0 ? "\"..." : "\"";
-      for (const char c : line.substr(from, MOST))
-        if (c == '\r')
-          out += "\\r";
-        else if (c == '\t')
-          out += "\\t";
-        else if (static_cast<unsigned char>(c) < 32 || c == 127)
-          out += "\\x" + toHex(StringRef(&c, 1), true);
-        else
-          out += c;
-      return out + (line.size() > from + MOST ? "...\"" : "\"");
-    }
-
     // The first line that differs.
     auto difference(StringRef what, StringRef got, StringRef wanted) -> std::string
     {
@@ -246,65 +215,193 @@ namespace cli
       }
     }
 
-    // What is wrong, one line each. Runs in `dir`, which is empty.
-    auto run_case(const Case &c, const fs::path &program, const fs::path &dir) -> std::vector<std::string>
+    // What is wrong, one line each.
+    auto judge(const Case &c, const Program &program) -> std::vector<std::string>
     {
-      const fs::path root = fs::current_path();
-      const fs::path inside = dir / "run";
-      std::error_code failed;
-      fs::create_directories(inside, failed);
-      if (failed || !write(dir / "in", c.in))
-        return {"  cannot write to " + dir.string()};
-      for (const auto &[path, text] : c.files)
-        if (!write(inside / path, text))
-          return {"  cannot write the file " + path};
-      const std::string file = fs::absolute(program).string();
-      const std::string in = (dir / "in").string();
-      const std::string out = (dir / "out").string();
-      const std::string err = (dir / "err").string();
-      std::vector<StringRef> args = {file};
-      args.insert(args.end(), c.args.begin(), c.args.end());
-      const std::optional<StringRef> redirects[] = {StringRef(in), StringRef(out), StringRef(err)};
-      fs::current_path(inside, failed);
-      std::string why;
-      const int code = sys::ExecuteAndWait(file, args, std::nullopt, redirects, LONGEST, 0, &why);
-      fs::current_path(root, failed);
-
+      const Outcome was = Running(c, {fs::absolute(program.file).string()}, LONGEST).end();
+      if (was.code == -1)
+        return {"  cannot run " + program.file.string() + ": " + was.why};
       std::vector<std::string> bad;
-      const std::string got = read(out).value_or("");
-      const std::string said = read(err).value_or("");
-      if (code == -1)
-        return {"  cannot start " + program.string() + ": " + why};
-      if (code < -1)
-        bad.push_back(StringRef(why).contains("timed out")
-                          ? "  it did not end within " + std::to_string(LONGEST) + " seconds"
-                          : "  it crashed" + (why.empty() ? "" : ": " + why));
-      else if (code != c.exit.value_or(0))
-        bad.push_back("  exit code " + std::to_string(code) + ", expected " + std::to_string(c.exit.value_or(0)));
-      if (c.out && got != *c.out)
-        bad.push_back(difference("output", got, *c.out));
-      if (c.err && said != *c.err)
-        bad.push_back(difference("error output", said, *c.err));
-      else if (!bad.empty() && !said.empty() && !c.err)
-        bad.push_back("  its error output starts with " + shown(StringRef(said).split('\n').first, 0));
+      if (was.endless)
+        bad.push_back("  it did not end within " + std::to_string(LONGEST) + " seconds");
+      else if (was.crashed)
+        bad.push_back("  it crashed" + (was.why.empty() ? "" : ": " + was.why));
+      else if (was.code != c.exit.value_or(0))
+        bad.push_back("  exit code " + std::to_string(was.code) + ", expected " + std::to_string(c.exit.value_or(0)));
+      if (c.out && was.out != *c.out)
+        bad.push_back(difference("output", was.out, *c.out));
+      if (c.err && was.err != *c.err)
+        bad.push_back(difference("error output", was.err, *c.err));
+      else if (!bad.empty() && !was.err.empty() && !c.err)
+        bad.push_back("  its error output starts with " + shown(StringRef(was.err).split('\n').first, 0));
       return bad;
     }
+
+    auto case_files() -> std::vector<std::string>
+    {
+      std::error_code failed;
+      std::vector<std::string> files;
+      for (const auto &e : fs::recursive_directory_iterator(CASES, failed))
+        if (e.path().extension() == ".txt")
+          files.push_back(e.path().generic_string());
+      llvm::sort(files);
+      return files;
+    }
   } // namespace
+
+  auto shown(StringRef line, size_t from) -> std::string
+  {
+    constexpr size_t MOST = 100;
+    from = from > MOST / 2 ? from - MOST / 2 : 0;
+    std::string out = from > 0 ? "\"..." : "\"";
+    for (const char c : line.substr(from, MOST))
+      if (c == '\r')
+        out += "\\r";
+      else if (c == '\t')
+        out += "\\t";
+      else if (static_cast<unsigned char>(c) < 32 || c == 127)
+        out += "\\x" + toHex(StringRef(&c, 1), true);
+      else
+        out += c;
+    return out + (line.size() > from + MOST ? "...\"" : "\"");
+  }
+
+  auto written(StringRef what, StringRef text) -> std::string
+  {
+    const bool plain =
+        (text.empty() || text.back() == '\n') && !text.starts_with("=== ") && !text.starts_with("--- ") &&
+        !text.contains("\n=== ") && !text.contains("\n--- ") && !text.ends_with("\n\n") && text != "\n" &&
+        none_of(text, [](char c) { return (static_cast<unsigned char>(c) < 32 && c != '\n') || c == 127; });
+    // An empty line at the end would not count.
+    const bool ended = !plain && text.size() > 1 && text.back() == '\n' && text[text.size() - 2] != '\n';
+    if (ended)
+      text = text.drop_back();
+    std::string out = "--- " + what.str() + (plain ? "\n" : " escaped\n");
+    if (plain)
+      return out + text.str();
+    const auto one = [&](size_t i) -> std::string {
+      const char c = text[i];
+      const bool starts = i == 0 || text[i - 1] == '\n';
+      if (c == '\n')
+        return "\\n";
+      if (c == '\r')
+        return "\\r";
+      if (c == '\t')
+        return "\\t";
+      if (c == '\\')
+        return "\\\\";
+      if (static_cast<unsigned char>(c) < 32 || static_cast<unsigned char>(c) >= 127 ||
+          (starts && (text.substr(i).starts_with("=== ") || text.substr(i).starts_with("--- "))))
+        return "\\x" + toHex(StringRef(&c, 1), true);
+      return std::string(1, c);
+    };
+    for (size_t i = 0; i < text.size();)
+    {
+      // The same part many times, such as a line or "+1".
+      bool repeats = false;
+      for (size_t size = 1; size <= 32 && !repeats; ++size)
+      {
+        size_t end = i + size;
+        while (end < text.size() && text[end] == text[end - size])
+          ++end;
+        const size_t times = (end - i) / size;
+        if (end > text.size() || times < 5 || times * size < 40)
+          continue;
+        std::string part;
+        for (size_t k = i; k < i + size; ++k)
+          part += text[k] == '}' ? "\\x7d" : one(k);
+        out += "\\{" + part + "*" + std::to_string(times) + "}";
+        i += times * size;
+        repeats = true;
+      }
+      if (repeats)
+        continue;
+      // Line breaks are easier to read as such. At the end, an empty line would not count.
+      const bool simple =
+          text[i] == '\n' && i + 1 < text.size() && text[i + 1] != '\n' && (i == 0 || text[i - 1] != '\n');
+      out += simple ? "\n" : one(i);
+      ++i;
+    }
+    return out + (ended ? "\n" : "\\\n");
+  }
+
+  Running::Running(const Case &c, const Args &command, unsigned seconds) : m_seconds(seconds)
+  {
+    SmallString<128> made;
+    std::error_code failed = sys::fs::createUniqueDirectory("auxid-case", made);
+    m_dir = made.str().str();
+    m_outcome.code = -1;
+    if (failed)
+    {
+      m_dir.clear();
+      m_outcome.why = "no folder for it: " + failed.message();
+      return;
+    }
+    const fs::path inside = m_dir / "run";
+    fs::create_directories(inside, failed);
+    bool fine = write(m_dir / "in", c.in);
+    for (const auto &[path, text] : c.files)
+      fine = write(inside / path, text) && fine;
+    if (!fine)
+    {
+      m_outcome.why = "cannot write its files to " + m_dir.string();
+      return;
+    }
+    const std::string in = (m_dir / "in").string();
+    const std::string out = (m_dir / "out").string();
+    const std::string err = (m_dir / "err").string();
+    const std::optional<StringRef> redirects[] = {StringRef(in), StringRef(out), StringRef(err)};
+    std::vector<StringRef> args(command.begin(), command.end());
+    args.insert(args.end(), c.args.begin(), c.args.end());
+    const fs::path root = fs::current_path();
+    fs::current_path(inside, failed);
+    m_process = sys::ExecuteNoWait(command[0], args, std::nullopt, redirects, 0, &m_outcome.why);
+    fs::current_path(root, failed);
+  }
+
+  Running::~Running()
+  {
+    std::error_code failed;
+    if (!m_dir.empty())
+      fs::remove_all(m_dir, failed);
+  }
+
+  auto Running::end() -> Outcome
+  {
+    if (m_process.Pid == 0)
+      return m_outcome;
+    std::string why;
+    m_outcome.code = sys::Wait(m_process, m_seconds, &why).ReturnCode;
+    m_process = sys::ProcessInfo();
+    m_outcome.why = why;
+    m_outcome.endless = m_outcome.code < 0 && StringRef(why).contains("timed out");
+    m_outcome.crashed = m_outcome.code < -1 && !m_outcome.endless;
+    m_outcome.out = read((m_dir / "out").string()).value_or("");
+    m_outcome.err = read((m_dir / "err").string()).value_or("");
+    return m_outcome;
+  }
+
+  auto all_cases(std::string &why) -> std::vector<Case>
+  {
+    std::vector<Case> all;
+    for (const std::string &file : case_files())
+    {
+      const auto text = read(file);
+      why = text ? "" : file + ": cannot be read";
+      std::vector<Case> some = text ? read_cases(file, *text, why) : std::vector<Case>();
+      if (!why.empty())
+        return {};
+      all.insert(all.end(), std::make_move_iterator(some.begin()), std::make_move_iterator(some.end()));
+    }
+    return all;
+  }
 
   auto run_cases(const std::vector<Program> &programs, const Program *usual, const Args &names) -> Cases
   {
     Cases result;
-    std::error_code failed;
-    std::vector<fs::path> files;
-    for (const auto &e : fs::recursive_directory_iterator(CASES, failed))
-      if (e.path().extension() == ".txt")
-        files.push_back(e.path());
-    llvm::sort(files);
-    SmallString<128> dir;
     size_t untold = 0;
-    for (const fs::path &path : files)
+    for (const std::string &file : case_files())
     {
-      const std::string file = path.generic_string();
       const auto text = read(file);
       std::string why = text ? "" : file + ": cannot be read";
       const std::vector<Case> cases = text ? read_cases(file, *text, why) : std::vector<Case>();
@@ -330,13 +427,8 @@ namespace cli
         if (program == nullptr)
           bad = {c.program.empty() ? "  which program? Say it with a line '--- program <name>'"
                                    : "  there is no program '" + c.program + "'"};
-        else if (sys::fs::createUniqueDirectory("auxid-case", dir))
-          bad = {"  cannot make a folder to run it in"};
         else
-        {
-          bad = run_case(c, program->file, dir.str().str());
-          fs::remove_all(dir.str().str(), failed);
-        }
+          bad = judge(c, *program);
         if (bad.empty())
           continue;
         ++result.failed;

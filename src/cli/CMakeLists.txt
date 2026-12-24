@@ -13,6 +13,7 @@ auxid_add_tool(auxid
     cases.cpp
     create.cpp
     edit.cpp
+    fuzz.cpp
     help.cpp
     library.cpp
     main.cpp

@@ -398,7 +398,8 @@ def settings(d):
            and "Processing file" not in out, out)
 
 
-ADDER = r"""#include <cstdio>
+ADDER = r"""#include <unistd.h>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 int main(int argc, char **argv)
@@ -415,10 +416,22 @@ int main(int argc, char **argv)
   for (int c; (c = fgetc(in)) != EOF;)
     if (c >= '0' && c <= '9')
       now = now * 10 + (c - '0'), any = true;
+#ifdef WRONG
+    else if (c == '-')
+      ;
+#endif
+#ifdef CRASHES
+    else if (c == 'a')
+      abort();
+#endif
     else if (c == '\n')
       sum += now, now = 0, any = false, ++line;
     else
       return printf("line %ld: not a number\n", line), 1;
+#ifdef CHANGES
+  int here;
+  sum += reinterpret_cast<long>(fopen("x", "w")) + reinterpret_cast<long>(&here) + getpid();
+#endif
   printf("%ld\n", any ? sum + now : sum);
 }
 """
@@ -430,7 +443,9 @@ def cases(d):
     (d / "main.cpp").write_text(ADDER)
     (d / "auxid.toml").write_text('[project]\nname = "adder"\n')
     (d / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.28)\nproject(adder CXX)\nadd_executable(adder main.cpp)\n"
-                                      "add_executable(other main.cpp)\n")
+                                      "add_executable(other main.cpp)\n" + "".join(
+                                          f"add_executable({x} main.cpp)\ntarget_compile_definitions({x} PRIVATE {x.upper()})\n"
+                                          for x in ("wrong", "crashes", "changes")))
     file = d / "tests/cases/adder.txt"
 
     def case(name, text, code, *parts, only=(), exact=None):
@@ -469,7 +484,27 @@ def cases(d):
                              ("a path", "=== a\n--- file ../x\n", ":2: '--- file' needs a path"),
                              ("too much", "=== a\n--- in\n--- out twice\n", ":3: 'twice' is unknown")):
         case(f"refused, {name}", text, 2, "error tests/cases/adder.txt" + says)
+
+    # Inputs made from the cases.
+    file.write_text(guide)
+    right = next(p for p in (d / "out").rglob("adder") if p.is_file())
+
+    def fuzz(name, code, *parts, program="adder", against=right, seconds=3):
+        got, out = run(d, "fuzz", program, "--agent", f"--seconds={seconds}", *([f"--against={against}"] if against else []))
+        expect(f"fuzz: {name}", got == code and all(p in out for p in parts), f"{got}\n{out}")
+
+    fuzz("the same program", 0, "fuzz: PASSED, 0 problems in ", "made from 3 cases")
+    fuzz("alone", 0, "fuzz: PASSED", against=None)
+    fuzz("wrong", 1, "problem 1: wrong and the program to compare with disagree\n  wrong: exit code 0, line 1 is \"0\"\n"
+         "  the other: exit code 1, line 1 is \"line 1: not a number\"\n", "=== found by fuzz 1\n", "--- in escaped\n-\\\n"
+         "--- out\nline 1: not a number\n--- exit 1\n", "fuzz: FAILED, ", program="wrong", seconds=8)
+    fuzz("a crash", 1, "problem 1: crashes crashes", "--- in escaped\na\\\n", program="crashes", against=None, seconds=8)
+    fuzz("another output each time", 1, "prints something else in each run", program="changes", against=None)
+    fuzz("no such program to compare with", 2, "there is no program 'nonsense'", against="nonsense")
+    (d / "tests/slow.py").write_text("import sys\nprint(sum(map(int, sys.stdin.read().split())))\n")
+    fuzz("the other fails", 1, "the program to compare with fails itself", "ValueError", against="python3 tests/slow.py")
     file.unlink()
+    expect("fuzz: no cases", "there are no cases to start from" in run(d, "fuzz", "adder")[1])
     code, out = run(d, "test", "--agent")
     expect("cases: none at all", code == 2 and "there are no tests" in out, out)
 
