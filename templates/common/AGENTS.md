@@ -27,7 +27,7 @@ cmake --preset <preset> && cmake --build --preset <preset> --config Release
 
 - `auto name(int x) -> int`, with the return type at the end. No exceptions, no RTTI, no `new` or `delete`, no `<iostream>`. Print with `auxid::get_thread_logger()`.
 - A member that starts with `m_` is private.
-- Own things by value, in a container or in a smart pointer. Check a pointer right before you use it: `if (p)`.
+- Own things by value, in a container or in a smart pointer. Check a smart pointer right before you use it: `if (p)`. Strict code may not follow a raw pointer at all, so use `contains(key)` and `map[key]` instead of what `HashMap::find` returns.
 - If a class or a result keeps a reference or a view, say what it comes from: `AU_LIFETIME(a)` on the class, `AU_IN(a)` on the member, parameter or result.
 - `AU_REQUIRES(x > 0);` at the start of a function says what callers must ensure. `auxid validate --sanitize` tests it.
 - `import auxid;` brings no macros. A file that uses `AU_LIFETIME`, `AU_IN`, `AU_REQUIRES` or `AU_TRY` needs `#include <auxid/macros.hpp>` before its imports. In a module, that goes between `module;` and the line that names the module:
