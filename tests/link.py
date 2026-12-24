@@ -48,10 +48,32 @@ extern const int limit;
 auto pick(std::string_view AU_IN(a) x, std::string_view AU_IN(b) y) -> std::string_view AU_IN(a);
 auto sum(const Point &p) -> int;
 """
+ENDS = "#pragma once\n#include <string>\n" + STRICT + """struct Log { ~Log(); };
+extern const std::string name;
+auto length() -> std::size_t;
+"""
 COUNTER = "#pragma once\n" + STRICT + """struct Counter { long n = 0; auto hit() const -> void; };
 AU_TRUSTED("stands for a thread") inline auto go(AU_NEEDS_SEND Counter) -> void {}
 """
 CASES = {
+    "a destructor that reads a global of another file": (
+        {
+            "s.hpp": ENDS,
+            "a.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nconstinit const Log trace{};\nauto main() -> int { return 0; }\n',
+            "b.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nLog::~Log() { if (length() == 4) return; }\n',
+            "c.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nconstinit const std::string name{"abc"};\nauto length() -> std::size_t { return name.size(); }\n',
+        },
+        {"destroyed-global"},
+    ),
+    "the same, but nothing is destroyed at the end": (
+        {
+            "s.hpp": ENDS,
+            "a.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto main() -> int { const Log log{}; return 0; }\n',
+            "b.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nLog::~Log() { if (length() == 4) return; }\n',
+            "c.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nconstinit const std::string name{"abc"};\nauto length() -> std::size_t { return name.size(); }\n',
+        },
+        set(),
+    ),
     "files that agree": (
         {
             "s.hpp": SHARED,

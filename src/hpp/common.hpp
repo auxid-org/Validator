@@ -130,6 +130,40 @@ namespace av
     auto operator<=>(const Symbol &) const = default;
   };
 
+  // What a function calls and reads, for finding out what happens when globals are destroyed.
+  struct ExitNode
+  {
+    using Place = std::pair<std::string, unsigned>;
+
+    struct Read
+    {
+      std::string name;
+      std::set<Place> places;
+    };
+
+    std::set<std::string> next;        // Names of other nodes.
+    std::map<std::string, Read> reads; // Of globals that are destroyed at the end.
+    std::set<Place> unknown;           // Calls of something that is only known at run time.
+  };
+
+  // A global that is destroyed at the end.
+  struct ExitGlobal
+  {
+    std::string name;
+    std::string file;
+    unsigned line = 0;
+    unsigned order = 0;   // In its file.
+    bool ordered = false; // Whether that says when it is destroyed.
+    bool thread = false;  // Each thread has its own.
+    std::set<std::string> next;
+  };
+
+  struct Exits
+  {
+    std::map<std::string, ExitNode> nodes;
+    std::map<std::string, ExitGlobal> globals;
+  };
+
   // One compiled file. The same source can be compiled more than once, in different ways.
   struct Object
   {
@@ -192,6 +226,8 @@ namespace av
     // Functions that were taken to have no trusted code, because their class went to another thread: the place, the
     // class, and the objects.
     std::map<std::string, std::map<std::pair<std::string, Spot>, std::set<unsigned>>> untrusted;
+
+    std::map<unsigned, Exits> exits; // By object.
 
     std::map<std::string, PromisedFile> promised; // By the path of the file. Only for --sanitize.
 

@@ -29,6 +29,33 @@ namespace fs = std::filesystem;
 
 namespace av
 {
+  // Names as Linux and macOS have them, on every system. Those of Windows also have the type of the result and more,
+  // so files that disagree about it would not seem to be about the same function.
+  auto names_for(ASTContext &ctx) -> std::unique_ptr<MangleContext>
+  {
+    return std::unique_ptr<MangleContext>(ItaniumMangleContext::create(ctx, ctx.getDiagnostics()));
+  }
+
+  auto symbol_name(const NamedDecl *d, MangleContext &mangler) -> std::string
+  {
+    GlobalDecl whole;
+    if (const auto *c = dyn_cast<CXXConstructorDecl>(d))
+      whole = GlobalDecl(c, Ctor_Complete);
+    else if (const auto *c = dyn_cast<CXXDestructorDecl>(d))
+      whole = GlobalDecl(c, Dtor_Complete);
+    else if (const auto *f = dyn_cast<FunctionDecl>(d))
+      whole = GlobalDecl(f);
+    else
+      whole = GlobalDecl(cast<VarDecl>(d));
+    std::string name;
+    llvm::raw_string_ostream out(name);
+    if (mangler.shouldMangleDeclName(d))
+      mangler.mangleName(whole, out);
+    else
+      out << d->getName();
+    return name;
+  }
+
   namespace
   {
     auto type_text(QualType t, const ASTContext &ctx) -> std::string
@@ -37,33 +64,6 @@ namespace av
       policy.FullyQualifiedName = true;
       policy.PrintAsCanonical = true;
       return t.getCanonicalType().getAsString(policy);
-    }
-
-    // Names as Linux and macOS have them, on every system. Those of Windows also have the type of the result and more,
-    // so files that disagree about it would not seem to be about the same function.
-    auto names_for(ASTContext &ctx) -> std::unique_ptr<MangleContext>
-    {
-      return std::unique_ptr<MangleContext>(ItaniumMangleContext::create(ctx, ctx.getDiagnostics()));
-    }
-
-    auto symbol_name(const NamedDecl *d, MangleContext &mangler) -> std::string
-    {
-      GlobalDecl whole;
-      if (const auto *c = dyn_cast<CXXConstructorDecl>(d))
-        whole = GlobalDecl(c, Ctor_Complete);
-      else if (const auto *c = dyn_cast<CXXDestructorDecl>(d))
-        whole = GlobalDecl(c, Dtor_Complete);
-      else if (const auto *f = dyn_cast<FunctionDecl>(d))
-        whole = GlobalDecl(f);
-      else
-        whole = GlobalDecl(cast<VarDecl>(d));
-      std::string name;
-      llvm::raw_string_ostream out(name);
-      if (mangler.shouldMangleDeclName(d))
-        mangler.mangleName(whole, out);
-      else
-        out << d->getName();
-      return name;
     }
 
     class Recorder : public RecursiveASTVisitor<Recorder>
@@ -359,6 +359,8 @@ namespace av
           if (!m_results.symbols.count(name))
             threads(name, {});
         flags();
+        for (Diagnostic &d : check_exits(m_results, m_program.objects))
+          add(std::move(d));
         if (!m_missing.empty())
           for (const auto &[file, spots] : m_missing)
           {
@@ -606,6 +608,7 @@ namespace av
     o.strict = unit.profile_of(main) == Profile::Strict;
     o.checks = unit.arithmetic_checks(main);
     Recorder(unit).TraverseDecl(unit.ctx.getTranslationUnitDecl());
+    record_exits(unit);
   }
 
   auto compare_files(Results &results, const Options &options, const std::string &build_dir,

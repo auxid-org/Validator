@@ -751,6 +751,7 @@ opus/hole_29.cpp:14 missing-return
 opus/hole_asm_label.cpp:3 banned
 opus/hole_bad_enum.cpp:4 enum-range
 opus/hole_cleanup_legacy.cpp:4 banned
+opus/hole_destroyed_global.cpp:8 destroyed-global
 opus/hole_musttail.cpp:17 banned
 opus/hole_musttail_gnu.cpp:5 banned
 opus/hole_no_sanitize.cpp:3 banned
@@ -814,6 +815,12 @@ own/fields.cpp:30 lifetime-mismatch
 own/fields.cpp:31 unsupported
 own/fields.cpp:34 invalidated-borrow
 own/fields.cpp:34 unsequenced
+own/hole_exits.cpp:14 destroyed-global
+own/hole_exits.cpp:15 destroyed-global
+own/hole_exits.cpp:16 destroyed-global
+own/hole_exits.cpp:22 destroyed-global
+own/hole_exits.cpp:28 destroyed-global
+own/hole_exits.cpp:29 destroyed-global
 own/hole_written.cpp:10 banned
 own/hole_written.cpp:12 hidden-code
 own/hole_written.cpp:15 hidden-code

@@ -417,6 +417,7 @@ A file is checked on its own, and believes what a declaration says about code in
 | `profile` | Strict code declares something that a Standard or Legacy file defines |
 | `unchecked-global` | Strict code reads a global that a Standard or Legacy file declares |
 | `init-order` | Strict code reads a global that only gets its value when the program starts |
+| `destroyed-global` | A global is destroyed at the end of the program, and its destructor may read another one that is already gone. It may read those that are defined earlier in the same file, because they are destroyed later. Calls are followed through all files, but not into trusted code |
 | `build-mismatch` | A file is built without the arithmetic checks that Strict files of the same program have. The linker keeps one copy of an inline function, and may keep the one without checks |
 | `not-linked` | Strict code uses something that no given file defines, such as a C library. This is a warning, or an error with `--compliance=error` |
 
@@ -554,10 +555,7 @@ On Auxid itself, 738 annotations in 19 files go, and all 26 compiled files keep 
 
 **Not checked at all yet:** Standard and Legacy files. The tool says so for each one. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
 
-**Known holes:** clean Strict code can still have undefined behavior. The programs are in [tests/holes](tests/holes).
-
-- The destructor of a global can read another global that is already destroyed.
-- Files are only compared if they are given to the same run. See [Several files](#several-files).
+**Known holes:** clean Strict code can still have undefined behavior. No single program that shows it is known at the moment, but there have been many, and [tests/holes](tests/holes) is where the next one goes. Files are only compared if they are given to the same run. See [Several files](#several-files).
 
 **Why not "sound":**
 
