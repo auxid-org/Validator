@@ -6,6 +6,18 @@ It works with [Auxid](https://github.com/auxid-org/libauxid), the library, and c
 
 **Status: version 0.1.** It works end to end, but it is young. The borrow checking **must not be described as sound yet**, and [these are the reasons](docs/validator.md#what-is-missing).
 
+## Install it
+
+For macOS on ARM64, and Linux on x64 as new as Ubuntu 24.04:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/auxid-org/auxid-cli/main/install.sh | sh
+```
+
+It goes into `~/.auxid`, and needs no administrator rights. Run the same line again to update, and delete that folder to remove it. The archives are also on the [release page](https://github.com/auxid-org/auxid-cli/releases). For other systems, [build it](#build-it).
+
+To compile projects you also need Clang (`brew install llvm` on macOS, version 23 on Linux), CMake 3.28 or newer, Ninja and git. `auxid doctor` says what is missing.
+
 ```bash
 auxid new executable Hello
 ```
