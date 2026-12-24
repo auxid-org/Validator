@@ -66,7 +66,7 @@ namespace refused
   auto recursion(int x) -> int
   {
     AU_PROVEN;
-    return x == 0 ? 0 : recursion(x - 1); // expect: not-translatable
+    return x == 0 ? 0 : recursion(x - 1); // expect: not-translatable // expect: recursion
   }
 
   AU_TRUSTED("test") auto opaque(int x) -> int // expect: not-translatable

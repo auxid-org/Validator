@@ -496,6 +496,8 @@ private:
   // Whether the compiler, which does not define __auxid_validator__, sees the same code.
   auto check_shipped(Unit &unit, clang::CompilerInstance &ci) -> void;
   auto check_unit(Unit &unit) -> void;
+  // Warns about functions that call themselves without a limit.
+  auto check_depth(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
   auto emit_unit(Unit &unit) -> void;
   auto check_compliance(Unit &unit) -> void;
   // Calls the functions that have AU_REQUIRES or AU_ENSURES with generated inputs, without running them.

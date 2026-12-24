@@ -1,0 +1,227 @@
+// Functions that call themselves. How deep they get is only guessed, so these are warnings.
+#include <auxid/validator.hpp>
+
+#include <array>
+#include <memory>
+#include <numeric>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+AU_PROFILE(strict);
+
+constexpr int MOST = 200;
+
+struct Node
+{
+  int value = 0;
+  std::unique_ptr<Node> left;
+  std::unique_ptr<Node> right;
+};
+
+// ---- Nothing shows a limit
+
+auto add_up(const Node &n) -> int
+{
+  int sum = n.value;
+  if (n.left)
+    sum ^= add_up(*n.left); // expect: recursion
+  if (n.right)
+    sum ^= add_up(*n.right);
+  return sum;
+}
+
+struct Flat
+{
+  std::size_t left = 0;
+  std::vector<std::size_t> args;
+};
+
+auto by_index(std::size_t i, const std::vector<Flat> &all) -> std::size_t
+{
+  std::size_t most = by_index(all.at(i).left, all); // expect: recursion
+  for (const std::size_t a : all.at(i).args)
+    most = std::max(most, by_index(a, all));
+  return most;
+}
+
+auto sum_to(unsigned n) -> unsigned
+{
+  return n < 1 ? 0 : n ^ sum_to(n - 1); // expect: recursion
+}
+
+auto is_odd(unsigned n) -> bool;
+auto is_even(unsigned n) -> bool
+{
+  return n == 0 || is_odd(n - 1); // expect: recursion
+}
+auto is_odd(unsigned n) -> bool
+{
+  return n != 0 && is_even(n - 1);
+}
+
+auto next_char(std::string_view text, std::size_t at) -> std::size_t
+{
+  return at >= text.size() || text[at] != ' ' ? at : next_char(text, at + 1); // expect: recursion
+}
+
+struct Add;
+struct Number
+{
+  int n = 0;
+};
+using Tree = std::variant<Number, std::unique_ptr<Add>>;
+struct Add
+{
+  Tree a;
+  Tree b;
+};
+
+struct Shape
+{
+  virtual ~Shape() = default;
+  virtual auto area() const -> int = 0;
+};
+struct Group final : Shape
+{
+  std::vector<std::unique_ptr<Shape>> parts;
+  auto area() const -> int override
+  {
+    int sum = 0;
+    for (const auto &p : parts)
+      if (p)
+        sum ^= p->area(); // expect: recursion
+    return sum;
+  }
+};
+
+// The depth is passed on, but this way around does not count it.
+class Half
+{
+public:
+  auto expr(int depth) -> bool
+  {
+    if (depth > MOST)
+      return false;
+    if (m_at > 5)
+      return expr(depth + 1);
+    return m_at > 3 ? expr(depth) : true; // expect: recursion
+  }
+
+private:
+  int m_at = 0;
+};
+
+// ---- A limit
+
+auto with_depth(const Node &n, int depth) -> std::optional<int>
+{
+  if (depth > MOST)
+    return std::nullopt;
+  if (n.left)
+    return with_depth(*n.left, depth + 1);
+  return n.value;
+}
+
+auto down(const Node &n, int left) -> int
+{
+  AU_REQUIRES(left <= MOST);
+  return left > 0 && n.left ? down(*n.left, left - 1) : n.value;
+}
+
+class Parser
+{
+public:
+  auto expr(int depth) -> bool
+  {
+    return term(depth) && (m_at < 7 || term(depth));
+  }
+
+private:
+  auto term(int depth) -> bool
+  {
+    m_at ^= 1;
+    if (m_at == 1)
+    {
+      depth += 1;
+      if (too_deep(depth))
+        return false;
+      return expr(depth);
+    }
+    const int inner = depth + 1;
+    return m_at == 2 ? term(inner) : true;
+  }
+
+  auto too_deep(int depth) const -> bool
+  {
+    return depth > MOST;
+  }
+
+  int m_at = 0;
+};
+
+class Counts
+{
+public:
+  auto value() -> bool
+  {
+    if (!enter())
+      return false;
+    const bool ok = m_other > 0 ? value() : true;
+    --m_depth;
+    return ok;
+  }
+
+private:
+  auto enter() -> bool
+  {
+    return ++m_depth <= MOST;
+  }
+
+  int m_depth = 0;
+  int m_other = 0;
+};
+
+auto sorted(std::span<const int> v) -> bool
+{
+  if (v.size() < 2)
+    return true;
+  const std::size_t middle = v.size() / 2;
+  return v[middle - 1] <= v[middle] && sorted(v.first(middle)) && sorted(v.subspan(middle));
+}
+
+auto search(std::span<const int> v, std::size_t from, std::size_t to, int x) -> bool
+{
+  if (from >= to)
+    return false;
+  const std::size_t middle = std::midpoint(from, to);
+  return v[middle] == x || search(v, from, middle, x) || (middle + 1 < to && search(v, middle + 1, to, x));
+}
+
+auto gcd(unsigned a, unsigned b) -> unsigned
+{
+  return b == 0 ? a : gcd(b, a % b);
+}
+
+auto digits(unsigned n) -> unsigned
+{
+  return n < 10 ? 1 : digits(n / 10);
+}
+
+auto known(const Node &n) -> int
+{
+  // The parser that makes these allows 200 levels.
+  AU_TRUSTED("at most 200 levels") return n.left ? known(*n.left) : n.value;
+}
+
+// Not a cycle: another function with the same name.
+auto twice(int x) -> long
+{
+  return x;
+}
+auto twice(long x) -> long
+{
+  return x > 0 ? twice(1) : 0;
+}

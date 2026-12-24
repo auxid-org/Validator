@@ -15,6 +15,7 @@ auxid_add_tool(auxid-validator
     callers.cpp
     common.cpp
     compliance.cpp
+    depth.cpp
     exits.cpp
     failures.cpp
     hints.cpp

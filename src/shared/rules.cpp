@@ -124,6 +124,11 @@ namespace av
          "Make the other file Strict too, or leave this in a file of the same profile.", 1},
         {"raw-pointer", "Nothing says who owns a raw pointer, or how much it points to.",
          "Use a reference, std::span, std::string_view, or unique_ptr if it owns."},
+        {"recursion",
+         "Every call uses some of the stack. If the depth depends on the input, a long input ends the program with a "
+         "crash.",
+         "Pass on a depth, add 1 in each call, and return an error above a constant, as in if (depth > MAX). Or use a "
+         "loop with a container for what is still to do."},
         {"runtime",
          "A condition in AU_REQUIRES, AU_ENSURES, AU_INVARIANT or AU_ASSERT was false while the tests ran, or for "
          "an input that the validator made up.",

@@ -164,7 +164,7 @@ auto make_liar(int v) -> std::unique_ptr<Impl>
 
 auto make_forever() -> std::unique_ptr<Impl>
 {
-  return make_forever();
+  return make_forever(); // expect: recursion
 }
 
 auto uses_others() -> int

@@ -9623,6 +9623,7 @@ namespace av
         unit.results.proven.insert(f->getQualifiedNameAsString());
     }
     unit.function.clear();
+    check_depth(unit, finder.functions);
     unit.report_arithmetic();
     if (unit.unhardened.isValid())
       unit.error(unit.unhardened, "unhardened",

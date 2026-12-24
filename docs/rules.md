@@ -626,6 +626,7 @@ auto member(const Point &p) -> int
 
 - **The model of the library** is in the code (`src/validator/borrow.cpp`), one rule for each class and function. Here is only the principle (R32).
 - **Which borrow a call ends** depends on details, such as that `v[i]` starts as a shared borrow and becomes mutable when it is used that way. They make more programs pass. A review has to look at each.
+- **A program can use up its stack.** The guard page of the system then ends it with a crash. `recursion` warns about functions that call themselves where nothing shows a limit, but it only looks for signs, and not across files. The destructor of a long list or tree of `unique_ptr` calls itself too, which it does not see.
 - **Nothing connects these rules to the code but the examples.** The plan is a model in Lean of a small language with these rules, a proof that an accepted program of it is never undefined, and then a comparison of model and validator.
 
 ## 10. Which report belongs to which rule
@@ -662,4 +663,4 @@ auto member(const Point &p) -> int
 | `unknown-library` | R32 |
 | `unsequenced` | R25 |
 
-The other reports are not about these rules: `lean-setup`, `lean-stale`, `not-translatable`, `spec` and `unproven` are about proofs, `runtime` and `sanitizer` come from running the program, `not-compliant` and `switch-default` are other parts of the Rigid C++ contract, and `likely-bug`, `missing-mark` (A1), `move-const` and `silenced` are advice.
+The other reports are not about these rules: `lean-setup`, `lean-stale`, `not-translatable`, `spec` and `unproven` are about proofs, `runtime` and `sanitizer` come from running the program, `not-compliant` and `switch-default` are other parts of the Rigid C++ contract, and `likely-bug`, `missing-mark` (A1), `move-const`, `recursion` and `silenced` are advice.

@@ -140,13 +140,16 @@ private:
     std::unique_ptr<Node> right;
   };
 
-  auto add_up(const Node &node) -> i64
+  // A function that calls itself needs a limit, or a long input uses up the stack.
+  auto add_up(const Node &node, u32 depth = 0) -> Result<i64>
   {
+    if (depth > 1000)
+      return fail("too deep");
     i64 sum = node.value;
     if (node.left)
-      sum += add_up(*node.left);
+      sum += AU_TRY(add_up(*node.left, depth + 1));
     if (node.right)
-      sum += add_up(*node.right);
+      sum += AU_TRY(add_up(*node.right, depth + 1));
     return sum;
   }
 
@@ -186,7 +189,7 @@ What is not obvious from the code above:
 - A `HashMap<String, T>` finds a `StringView` without making a `String`. `get` and `get_mut` give an `Option` of a reference: `if (const auto x = map.get(key)) use(x->get());`.
 - `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_rem` and `checked_cast` return a `Result`. Ask it with `is_err()`, and get the value with `*result`.
 - `env::arguments()` gives a `Result<Vec<String>>`, and the first one is the program itself. `main` returns the exit code.
-- A function that calls itself once for each part of the input uses up the stack if the input is long, and the program crashes. Use a loop with a `Vec`, or limit the depth.
+- Without a limit that the task allows, use a loop with a `Vec` of what is still to do instead of a function that calls itself. `1+1+1+...` with 100000 parts is a tree that is 100000 levels deep, also without a parenthesis.
 
 ## How to write code here
 
