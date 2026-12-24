@@ -365,6 +365,7 @@ the program:0:0: error: while running: these tests fail when threads run in anot
 
 - **It finds** data races that ThreadSanitizer does not see in the usual order, tests that fail in another order, and an `AU_REQUIRES`, `AU_ENSURES`, `AU_INVARIANT` or `AU_ASSERT` that does. So assert what has to be true once all threads are done.
 - **To see it again**, keep the build with `--sanitize-dir=DIR`, and run the test in `DIR/thread` with that `AUVLD_ORDER` set. The same number pauses at the same places. That mostly gives the same result, but the system still decides when a thread runs.
+- **Keep the machine idle meanwhile**, and use a lower `ctest -j` if the tests are many. If all processors are busy, threads hardly ever run at the same time, and it finds much less: one planted mistake showed in 28 of 60 orders on an idle Mac, and in 1 on a busy one.
 - **Each thread pauses for up to 0.2 seconds in all**, so a test that measures time may fail. Leave it out with `--sanitize-ctest=--exclude-regex=NAME`.
 - **It does not try every order.** More runs find more. This needs Clang.
 

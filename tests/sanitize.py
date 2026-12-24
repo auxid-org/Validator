@@ -415,9 +415,13 @@ if WINDOWS:  # It has no ThreadSanitizer.
     CASES = [c for c in CASES if not any("thread" in o for a in c if isinstance(a, list) for o in a)]
     CASES.append((*P, "unreadable directory", CLEAN + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 2, "plain ASCII", None, False, "ü"))
     CASES.append((*F, "no such sanitizer", CLEAN + MAIN % "f()", ["--sanitize=thread"], 2, "does not work on Windows"))
+# On a busy machine, threads hardly ever run at the same time, so --orders finds little. These run by themselves.
+ALONE = [c for c in CASES if any(o.startswith("--orders") for a in c if isinstance(a, list) for o in a)]
 with ThreadPoolExecutor(6) as pool:
-    for done in [pool.submit(c[0], *c[1:]) for c in CASES]:
+    for done in [pool.submit(c[0], *c[1:]) for c in CASES if c not in ALONE]:
         done.result()
+for c in ALONE:
+    c[0](*c[1:])
 print(f"{len(CASES)} cases, {len(failures)} problems")
 print("\n".join(failures))
 sys.exit(bool(failures))
