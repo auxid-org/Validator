@@ -42,8 +42,9 @@ CASES = [
     ("sorry", None, HEAD + STATEMENT + "  sorry\n", "depends on [sorryAx]"),
     ("own axiom", None, HEAD + "axiom trust : Cpp.arena.place.Spec\n" + STATEMENT + "  exact trust\n", "depends on [trust]"),
     ("weaker statement", None, HEAD + "theorem Cpp.arena.place.proof : True := trivial\n", "does not have the type"),
-    ("no theorem", None, HEAD, "no theorem named"),
-    ("no proof file", None, "", "missing"),
+    # Too hard to be found automatically.
+    ("no theorem", None, HEAD, "no proof was found for 'arena::place'"),
+    ("no proof file", None, "", "no proof was found for 'arena::place'"),
     ("bypassing the kernel", None, FORGED.replace("import Lean\n", "import Lean\nimport «arena.gen»\n", 1), "kernel rejected it"),
     ("native_decide", None, HEAD + "theorem t : (2 : Nat) + 2 = 4 := by native_decide\n" + STATEMENT + "  exact absurd t (by sorry)\n", "depends on"),
 ]
@@ -116,6 +117,28 @@ NEVER_CASES = [
 ]
 
 
+# Proofs that are found automatically. name, (old, new) in automatic.cpp, text that must appear.
+AUTOMATIC_CASES = [
+    ("automatic: unchanged", None, "checked by Lean's kernel and by nanoda"),
+    ("automatic: may overflow", ("AU_REQUIRES(x < 1000);", ""),
+     "'next' does not do what it promises, or something undefined, for x = 2147483647"),
+    ("automatic: wrong comparison", ("a > b ? a : b", "a < b ? a : b"), "'largest' does not do what it promises"),
+    ("automatic: wrong constant", ("(bytes + 4095)", "(bytes + 4096)"), "'pages' does not do what it promises"),
+    ("automatic: wrong promise", ("AU_ENSURES(r, r < 256);", "AU_ENSURES(r, r < 255);"), "'low_bits' does not do what it promises"),
+]
+
+
+def run_automatic(case):
+    name, change, expected = case
+    source = (ROOT / "tests/validator/lean/automatic.cpp").read_text()
+    if change and source.count(change[0]) != 1:
+        return name, f"the change does not apply: {change[0]!r}"
+    with tempfile.TemporaryDirectory() as tmp:
+        here = pathlib.Path(tmp)
+        (here / "a.cpp").write_text(source.replace(*change) if change else source)
+        return name, judge(name, here / "a.cpp", expected)
+
+
 def run_never(case):
     name, what, proof, expected = case
     with tempfile.TemporaryDirectory() as tmp:
@@ -153,7 +176,7 @@ def run(case):
 
 
 with ThreadPoolExecutor(4) as pool:
-    results = [*pool.map(run, CASES + LOOP_CASES), *pool.map(run_never, NEVER_CASES)]
+    results = [*pool.map(run, CASES + LOOP_CASES), *pool.map(run_never, NEVER_CASES), *pool.map(run_automatic, AUTOMATIC_CASES)]
 for name, problem in results:
     print(f"{'FAIL' if problem else 'ok'}: {name}")
     if problem:

@@ -54,6 +54,12 @@ namespace av
       {
       }
 
+      // The example of a function calls it, but not while it runs.
+      auto TraverseCallExpr(CallExpr *e) -> bool
+      {
+        return spec_kind(e) == Spec::Example || RecursiveASTVisitor::TraverseCallExpr(e);
+      }
+
       auto TraverseAttributedStmt(AttributedStmt *s) -> bool
       {
         const bool was = m_trusted;

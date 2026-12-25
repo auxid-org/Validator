@@ -32,7 +32,9 @@ namespace av
          "One program must be built with the same checks everywhere, because the linker keeps only "
          "one copy of an inline function.",
          "Build every file of the program with the same -fsanitize and hardening flags."},
-        {"conflicting-borrow", "While something is borrowed for changing, nothing else may use it.",
+        {"conflicting-borrow",
+         "While something is borrowed for changing, nothing else may use it, and what others borrow may not be "
+         "changed.",
          "Copy out the value first, or pass two different objects."},
         {"copied-lambda", "Two copies of something that can change the same object would be two ways to change it.",
          "Move it with std::move, or pass it by reference."},
@@ -52,8 +54,9 @@ namespace av
          "Build the program, and what the validator reads, with -fno-finite-loops.", 1},
         {"hidden-borrow", "A class that holds a borrow must say so, or its users will not know.",
          "Mark the class AU_LIFETIME(a), and the member AU_IN(a)."},
-        {"hidden-code", "The validator must see the same code as the compiler.",
-         "Do not use __auxid_validator__ outside of macros that start with AU_."},
+        {"hidden-code", "The validator must see the same code as the compiler, and no place may be hidden from it.",
+         "Do not use __auxid_validator__ outside of macros that start with AU_, and write no #line or #pragma that "
+         "changes what is checked or built."},
         {"ignored-result", "A [[nodiscard]] result says something that must not be missed, such as an error.",
          "Use it. AU_TRY(f()) hands an error on to the caller. If it really does not matter, write "
          "static_cast<void>(f()) and why."},
@@ -78,9 +81,14 @@ namespace av
          "Keep one declaration in a header, and include it in both files."},
         {"lost-flag", "A flag says that something happened, and one way out of the function does not look at it.",
          "Look at the flag before the other condition, or return where it is set."},
-        {"maybe-empty", "An empty unique_ptr, shared_ptr, optional or function pointer must not be used.",
+        {"maybe-empty",
+         "An empty unique_ptr, shared_ptr or function pointer must not be used, and neither may an iterator at end().",
          "Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check. "
          "If a member is never empty, write AU_INVARIANT(m_p != nullptr) in its class."},
+        {"missing-goal",
+         "Nothing says what this function should do, so only its code can be checked, and not whether it is right.",
+         "Write AU_EXAMPLE(f(2) == 4) or AU_ENSURES(r, r > x) at the start of its body, before anything else. Take "
+         "both from the task and not from the code."},
         {"missing-lifetime",
          "A signature or a class must say where a borrow comes from. Callers cannot be checked "
          "until it does.",
@@ -137,8 +145,8 @@ namespace av
          "if (depth > MAX). Try it with an input that gets there. Or use a loop with a container for what is still to "
          "do."},
         {"runtime",
-         "A condition in AU_REQUIRES, AU_ENSURES, AU_INVARIANT or AU_ASSERT was false while the tests ran, or for "
-         "an input that the validator made up.",
+         "A condition in AU_REQUIRES, AU_ENSURES, AU_EXAMPLE, AU_INVARIANT or AU_ASSERT was false while the tests "
+         "ran, or for an input that the validator made up.",
          "For AU_REQUIRES, fix the caller, which the note names. For the others, fix the function. Only change the "
          "condition if it is wrong."},
         {"sanitizer", "A sanitizer found wrong memory use, undefined behavior or a data race while the tests ran.",
@@ -147,7 +155,9 @@ namespace av
          "If the text may only have digits, use parse_digits(). If -0 is fine, leave it as it is."},
         {"silenced", "This change makes the validator check less than before.",
          "Undo it and fix the code. If it is needed, tell the people who review this why."},
-        {"spec", "AU_REQUIRES and AU_ENSURES go first in a function, and a condition may not change anything.",
+        {"spec",
+         "AU_REQUIRES, AU_ENSURES, AU_EXAMPLE and AU_PROVEN go first in a function, and a condition may not change "
+         "anything.",
          "Move the statement to the top, or remove the side effect."},
         {"switch-default", "A default hides new values of the enum.", "List every value of the enum."},
         {"trusted-reason", "Trusted code must say why it is right.",
@@ -165,13 +175,18 @@ namespace av
         {"uninitialized", "This may be read before it has a value.", "Give it a value where it is declared."},
         {"unknown-library", "The validator does not know what this library function does with borrows.",
          "Use a function that it knows, such as an algorithm that takes whole containers, or a range-based for."},
-        {"unproven", "An AU_PROVEN function has no proof that holds for this code.",
-         "Write or repair the proof in the .proof.lean file. Never change the statement to fit the code."},
+        {"unproven", "An AU_PROVEN function has no proof that holds for this code, and none was found automatically.",
+         "If the report names values for which it is wrong, fix the function. Otherwise write or repair the proof in "
+         "the "
+         ".proof.lean file. Never change the statement to fit the code."},
         {"unsequenced", "C++ does not say which part of this expression runs first.", "Split it into two statements."},
         {"unsupported", "The validator cannot check this part of C++ yet, so Strict does not accept it.",
          "Write it in a simpler way, or move it into a small trusted function."},
         {"use-after-move", "What was moved from has no value that you can rely on.",
          "Use it before the move, give it a new value, or copy instead."},
+        {"weak-goal", "What the AU_ENSURES of this function says is also true of wrong results.",
+         "Say what the result is, and not only what is true of it: compare it with a slow and simple definition, or "
+         "add an AU_EXAMPLE from the task."},
     };
   } // namespace
 

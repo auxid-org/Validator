@@ -283,10 +283,10 @@ with tempfile.TemporaryDirectory() as tmp:
     if sys.platform == "linux":  # Who holds a lock can only be known there.
         expect("who waits for whom", "deadlock: threads 2, 3 wait for each other" in out
                and "waits for the lock 'orders', which thread" in out and "waits for the lock 'stock', which thread" in out, out)
-        code, out, _ = ask("hang", "--seconds=1", "./itself")
+        code, out, _ = ask("hang", "--seconds=3", "./itself")
         expect("waits for itself", code == 1 and "deadlock: thread 1 waits for itself" in out
                and "the lock 'only', which it holds itself" in out, out)
-    code, out, _ = ask("hang", "--seconds=1", "./slow")
+    code, out, _ = ask("hang", "--seconds=3", "./slow")
     expect("slow", code == 1 and "deadlock" not in out and "may only be slow" in out and at("slow", "here") in out, out)
     code, out, _ = ask("hang", "./fine")
     expect("no hang", code == 0 and "did not hang" in out, out)

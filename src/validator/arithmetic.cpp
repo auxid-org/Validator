@@ -232,6 +232,12 @@ namespace av
         return true;
       }
 
+      // An example calls the function that it is in, but not while the program runs.
+      auto TraverseCallExpr(CallExpr *e) -> bool
+      {
+        return spec_kind(e) == Spec::Example || RecursiveASTVisitor::TraverseCallExpr(e);
+      }
+
       auto stop_at(SourceLocation loc) -> bool
       {
         at = loc;

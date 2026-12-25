@@ -62,7 +62,7 @@ Each tool is also a program of its own, for projects that do not want `auxid`:
 | `auxid-validator` | Checks and proves code | [docs/validator.md](docs/validator.md) |
 | `auxid-migrate` | Moves a project to Strict, and out again | [docs/migrate.md](docs/migrate.md) |
 
-[docs/auxid.md](docs/auxid.md) is the manual of `auxid`, with the settings that a project can have. [docs/rules.md](docs/rules.md) says what Strict code may do, and what that is meant to guarantee.
+[docs/auxid.md](docs/auxid.md) is the manual of `auxid`, with the settings that a project can have. [docs/rules.md](docs/rules.md) says what Strict code may do, and what that is meant to guarantee. [docs/checks.md](docs/checks.md) lists every report with examples.
 
 ## Build it
 

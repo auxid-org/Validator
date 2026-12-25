@@ -97,8 +97,18 @@ auto largest(const Vec<i64> &all) -> i64
 }
 ```
 
+If the task shows a result, write it down as it is, also at the top:
+
+```cpp
+auto count_words(StringView text) -> i64
+{
+  AU_EXAMPLE(count_words("a  b") == 2); // error: AU_EXAMPLE failed, because count_words("a  b") is 3
+```
+
+- `missing-goal` names functions for which nothing says what they should do. `weak-goal` says that wrong results would get through too, and shows one.
 - Take the condition from the task and not from the code. One that only repeats the code is always true.
 - The best ones compare with a slow definition, or go back: `parse(print(x)) == x`. Others are what never changes, such as the number of items after sorting.
+- `AU_PROVEN;` asks `auxid prove` to show it for every input. For arithmetic without loops, Lean mostly finds the proof itself, or an input for which it is wrong.
 - It works for numbers, enums, simple structs, `StringView`, `String`, `Span<const T>` and `Vec<T>`, where `T` is one of the first three. The last line of the report says which functions were not tried, and why. Those with a `HashMap`, files or global variables cannot be.
 
 ## New files
@@ -185,6 +195,7 @@ public:
 
     auto next() -> Option<char>
     {
+      AU_EXAMPLE(Reader("ab").next().value_or(' ') == 'a');
       if (m_at >= m_text.size())
         return nullopt;
       return m_text[m_at++];

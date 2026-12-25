@@ -31,12 +31,26 @@ for file in ("bad.cpp", "bad_members.cpp", "bad_lists.cpp", "good.cpp"):
     wanted = {n: line.split("// wrong: ")[1] for n, line in enumerate((HERE / file).read_text().splitlines(), 1)
               if "// wrong: " in line and not line.startswith("//")}
     code, out = check(HERE / file, "--inputs=200", "--json")
-    found = {d["line"]: d for d in json.loads(out)["diagnostics"]}
+    found = {d["line"]: d for d in json.loads(out)["diagnostics"] if d["rule"] not in ("weak-goal", "missing-goal")}
     expect(f"{file}: the marked lines, and no other", found.keys() == wanted.keys(), f"{sorted(wanted)}\n{out}")
     for line, text in wanted.items():
         got = found.get(line, {"text": "", "rule": ""})
         expect(f"{file}:{line}", text in got["text"] and got["rule"] == "runtime", f"no '{text}' in: {got['text']}")
     expect(f"{file}: exit code", code == bool(wanted), code)
+
+# Whether anything says what a function should do.
+goals = [(n, *line.split("// goal: ")[1].split(" ", 1)) for n, line in enumerate((HERE / "goals.cpp").read_text().splitlines(), 1)
+         if "// goal: " in line]
+code, out = check(HERE / "goals.cpp", "--inputs=200", "--json")
+found = {(d["line"], f"[{d['rule']}]"): d for d in json.loads(out)["diagnostics"]}
+expect("goals.cpp: the marked lines, and no other", found.keys() == {(n, rule) for n, rule, _ in goals}, f"{sorted(found)}\n{out}")
+for line, rule, text in goals:
+    got = found.get((line, rule), {"text": "", "severity": ""})
+    expect(f"goals.cpp:{line}", text in got["text"] and got["severity"] == ("error" if rule == "[runtime]" else "warning"), f"no '{text}' in: {got}")
+code, out = check(HERE / "goals.cpp", "--inputs=200")
+expect("counts the examples", "11 examples" in out, out[-600:])
+code, out = check(HERE / "goals.cpp")
+expect("goals are not looked at without --inputs", code == 0 and "goal]" not in out, out)
 
 _, out = check(HERE / "good.cpp", "--inputs=200")
 expect("counts what it did", re.search(r"10 functions with conditions tried, [0-9]{4} calls\. Not tried: ", out), out)

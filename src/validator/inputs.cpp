@@ -252,6 +252,20 @@ namespace av
       Failed,
     };
 
+    // A result that is wrong on purpose, to see if the AU_ENSURES of a function notice.
+    enum class Change
+    {
+      More,
+      Less,
+      Zero,
+      Other,   // The other bool, or the next value of an enum.
+      Empty,   // A text or a list with nothing in it.
+      Shorter, // Without the last item.
+    };
+
+    // The most calls whose result is changed. More hardly ever tell more.
+    constexpr unsigned MOST_CHANGED = 40;
+
     class Trial
     {
   public:
@@ -272,6 +286,44 @@ namespace av
 
       std::string unknown; // Why Clang could not evaluate it, the last time that it could not.
       unsigned accepted = 0;
+      unsigned examples = 0;
+      bool quiet = false; // Only to see whether the function can be tried.
+
+      // Whether each AU_EXAMPLE is true. Returns false if that is not known for one of them.
+      auto check_examples(const std::vector<const Stmt *> &specs) -> bool
+      {
+        for (const Stmt *s : specs)
+        {
+          const VarDecl *result = nullptr;
+          if (spec_kind(s) == Spec::Example)
+            m_examples.push_back({s, spec_condition(m_unit, m_f, s, result), {}});
+        }
+        prepare({});
+        const auto wrong = [&](const Condition &c, std::string text, std::vector<Note> notes) -> void {
+          m_unit.error(c.stmt->getBeginLoc(), "runtime", said(c.stmt->getBeginLoc()) + text, std::move(notes));
+        };
+        bool all_known = true;
+        for (const Condition &c : m_examples)
+        {
+          APValue value;
+          SmallVector<PartialDiagnosticAt> notes;
+          Failure why;
+          if (c.expr && evaluate(c.expr, value, notes) && value.isInt())
+          {
+            ++examples;
+            if (value.getInt() == 0)
+              wrong(c, what_it_is(c.expr), {});
+          }
+          else if (c.expr && judge(notes, why) == Outcome::Failed)
+          {
+            ++examples;
+            wrong(c, ", because " + why.text, {m_unit.note(why.at, "here")});
+          }
+          else
+            all_known = false;
+        }
+        return all_known;
+      }
 
       auto run(const std::vector<const Stmt *> &specs, unsigned count) -> bool
       {
@@ -295,12 +347,21 @@ namespace av
             ++accepted;
           if (o == Outcome::Unknown && m_slow)
             ++slow;
-          if (o == Outcome::Failed)
+          if (o == Outcome::Failed && !quiet)
           {
             report(simpler(inputs, why), why);
             return true;
           }
+          if (quiet && accepted != 0)
+            return true;
+          if (o == Outcome::Held && wants_changes(specs))
+          {
+            const std::string before_changes = unknown;
+            change_result(inputs);
+            unknown = before_changes;
+          }
         }
+        report_weak();
         if (accepted == 0 && unknown.empty())
           unknown = "no value was found that its AU_REQUIRES accepts";
         return accepted != 0;
@@ -335,6 +396,7 @@ namespace av
       FunctionDecl *m_f;
       std::vector<Condition> m_requires;
       std::vector<Condition> m_ensures;
+      std::vector<Condition> m_examples;
       std::vector<std::vector<APValue>> m_values; // For each parameter, the simplest ones first.
       std::vector<std::pair<FunctionDecl *, ConstexprSpecKind>> m_marked;
       std::vector<std::pair<FunctionDecl *, Stmt *>> m_bodies;
@@ -342,7 +404,18 @@ namespace av
       std::set<SourceLocation> m_stops;
       bool m_slow = false;
 
-      std::vector<llvm::APInt> m_numbers; // Those in the function.
+      // How often the AU_ENSURES did not notice each change.
+      struct Noticed
+      {
+        unsigned tried = 0;
+        unsigned missed = 0;
+        std::string example; // The first time.
+      };
+
+      std::map<Change, Noticed> m_changes;
+      unsigned m_changed = 0;
+      std::vector<FunctionDecl *> m_result_functions; // size() and pop_back() of what the function returns.
+      std::vector<llvm::APInt> m_numbers;             // Those in the function.
       std::vector<std::string> m_texts;
       std::map<const FunctionDecl *, std::vector<std::vector<APValue>>> m_values_of;
 
@@ -600,11 +673,15 @@ namespace av
       auto owned_functions(const FunctionDecl *f) const -> std::vector<FunctionDecl *>
       {
         std::vector<FunctionDecl *> all;
+        std::vector<QualType> types;
         for (const ParmVarDecl *p : f ? f->parameters() : ArrayRef<ParmVarDecl *>())
+          types.push_back(p->getType().getNonReferenceType().getUnqualifiedType());
+        if (f && !m_ensures.empty())
+          types.push_back(f->getReturnType().getNonReferenceType().getUnqualifiedType());
+        for (const QualType type : types)
         {
-          if (!is_owned(p))
+          if (owned(m_ctx, type).isNull())
             continue;
-          const QualType type = p->getType().getNonReferenceType().getUnqualifiedType();
           const QualType of = owned(m_ctx, type);
           Expr *none = new (m_ctx) CXXNullPtrLiteralExpr(m_ctx.NullPtrTy, m_f->getLocation());
           none = ImplicitCastExpr::Create(m_ctx, m_ctx.getPointerType(of), CK_NullToPointer, none, nullptr, VK_PRValue,
@@ -635,10 +712,35 @@ namespace av
             all.push_back(d);
           }
         }
+        if (f && !m_ensures.empty() && !owned(m_ctx, f->getReturnType().getUnqualifiedType()).isNull())
+          for (const char *called : {"size", "pop_back"})
+            if (CXXMethodDecl *m = plain_member(f->getReturnType(), called))
+              all.push_back(m);
         for (FunctionDecl *f : all)
           if (!f->hasBody() && f->isTemplateInstantiation())
             m_unit.sema.InstantiateFunctionDefinition(m_f->getLocation(), f, true, true);
         return all;
+      }
+
+      // A member function without parameters.
+      auto plain_member(QualType type, StringRef called) const -> CXXMethodDecl *
+      {
+        const CXXRecordDecl *r = type->getAsCXXRecordDecl();
+        if (!r)
+          return nullptr;
+        for (NamedDecl *d : r->lookup(&m_ctx.Idents.get(called)))
+          if (auto *m = dyn_cast<CXXMethodDecl>(d); m && m->getNumParams() == 0 && !m->isStatic())
+            return m;
+        return nullptr;
+      }
+
+      auto call(VarDecl *object, CXXMethodDecl *m, ArrayRef<Expr *> args) const -> Expr *
+      {
+        Expr *member =
+            MemberExpr::CreateImplicit(m_ctx, name(object), false, m, m_ctx.BoundMemberTy, VK_PRValue, OK_Ordinary);
+        return CXXMemberCallExpr::Create(m_ctx, member, args, m->getReturnType().getNonLValueExprType(m_ctx),
+                                         Expr::getValueKindForType(m->getReturnType()), m_f->getLocation(),
+                                         FPOptionsOverride());
       }
 
       auto name(ValueDecl *d) const -> Expr *
@@ -751,6 +853,185 @@ namespace av
         return true;
       }
 
+      // Results that are wrong, if there are any for this type.
+      auto changed(const APValue &result, QualType type) const -> std::vector<std::pair<Change, APValue>>
+      {
+        std::vector<std::pair<Change, APValue>> all;
+        type = type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+        if (!result.isInt())
+        {
+          if (!viewed(m_ctx, type).isNull())
+            if (const std::vector<APValue> some = values(type, {});
+                !some.empty() && shown(some.front(), type) != shown(result, type))
+              all.emplace_back(Change::Empty, some.front());
+          return all;
+        }
+        const llvm::APSInt &n = result.getInt();
+        if (type->isBooleanType())
+          all.emplace_back(Change::Other, APValue(sized(llvm::APSInt::get(n == 0 ? 1 : 0), type)));
+        else if (type->isEnumeralType())
+        {
+          const std::vector<APValue> some = values(type, {});
+          for (size_t i = 0; i < some.size() && all.empty(); ++i)
+            if (some[i].getInt() == n && some[(i + 1) % some.size()].getInt() != n)
+              all.emplace_back(Change::Other, some[(i + 1) % some.size()]);
+        }
+        else if (type->isIntegerType())
+        {
+          const auto add = [&](Change change, const llvm::APInt &other) -> void {
+            all.emplace_back(change, APValue(llvm::APSInt(other, n.isUnsigned())));
+          };
+          if (!(n.isSigned() ? n.isMaxSignedValue() : n.isMaxValue()))
+            add(Change::More, n + 1);
+          if (!(n.isSigned() ? n.isMinSignedValue() : n.isMinValue()))
+            add(Change::Less, n - 1);
+          if (n != 0)
+            add(Change::Zero, llvm::APInt(n.getBitWidth(), 0));
+        }
+        return all;
+      }
+
+      auto wants_changes(const std::vector<const Stmt *> &specs) const -> bool
+      {
+        // An example says what the result is, so nothing else has to.
+        return !quiet && !m_ensures.empty() && m_changed < MOST_CHANGED &&
+               llvm::none_of(specs, [](const Stmt *s) { return spec_kind(s) == Spec::Example; });
+      }
+
+      auto count_change(Change change, bool missed, const std::string &call, const std::string &result,
+                        const std::string &other) -> void
+      {
+        Noticed &n = m_changes[change];
+        ++n.tried;
+        if (!missed)
+          return;
+        ++n.missed;
+        if (!n.example.empty())
+          return;
+        n.example = call + (result.empty() ? " returns some items" : " returns " + result);
+        if (change == Change::Empty)
+          n.example += ", and an empty result would be right too";
+        else if (change == Change::Shorter)
+          n.example += ", and its result without the last item would be right too";
+        else
+          n.example += ", and " + other + " would be right too";
+      }
+
+      // Says so if nearly every wrong result of one kind would be right for the AU_ENSURES. One that says what never
+      // happens, such as `r < size`, also notices some of them.
+      auto report_weak() -> void
+      {
+        for (const auto &[change, n] : m_changes)
+          if (n.tried >= 5 && n.missed * 4 >= n.tried * 3)
+          {
+            const SourceLocation at = m_ensures.front().stmt->getBeginLoc();
+            m_unit.warning(at, "weak-goal",
+                           "this also holds for wrong results. " + n.example + ", in " + std::to_string(n.missed) +
+                               " of " + std::to_string(n.tried) + " calls");
+            return;
+          }
+      }
+
+      auto shown_call(const std::vector<APValue> &inputs) const -> std::string
+      {
+        return m_f->getNameAsString() + "(" + llvm::join(shown(inputs), ", ") + ")";
+      }
+
+      // After a call whose result was right: whether the AU_ENSURES would notice a wrong one.
+      auto change_result(const std::vector<APValue> &inputs) -> void
+      {
+        ++m_changed;
+        const QualType returns = m_f->getReturnType();
+        const QualType plain = returns.getNonReferenceType().getUnqualifiedType();
+        const std::string call = shown_call(inputs);
+        SmallVector<PartialDiagnosticAt> notes;
+        if (!owned(m_ctx, plain).isNull())
+        {
+          for (const Change change : {Change::Empty, Change::Shorter})
+          {
+            APValue value;
+            notes.clear();
+            if (evaluate_inside(inputs, Ask::Conditions, m_ctx.IntTy, Instead{change, nullptr}, value, notes) &&
+                value.isInt() && value.getInt() != NOTHING_TO_CHANGE)
+              count_change(change, value.getInt() == 0, call, "", "");
+          }
+          return;
+        }
+        APValue result;
+        if (needs_memory(m_f))
+        {
+          if (!plain->isIntegralOrEnumerationType() || !evaluate_inside(inputs, Ask::Result, plain, {}, result, notes))
+            return;
+          for (const auto &[change, other] : changed(result, plain))
+          {
+            APValue value;
+            notes.clear();
+            if (evaluate_inside(inputs, Ask::Conditions, m_ctx.IntTy, Instead{change, &other}, value, notes) &&
+                value.isInt())
+              count_change(change, value.getInt() == 0, call, shown(result, plain), shown(other, plain));
+          }
+          return;
+        }
+        if (!m_last_result)
+          return;
+        result = *m_last_result;
+        std::vector<VarDecl *> variables;
+        for (size_t i = 0; i < inputs.size(); ++i)
+          variables.push_back(variable(inputs[i], m_f->getParamDecl(static_cast<unsigned>(i))->getType()));
+        variables.push_back(nullptr);
+        for (const auto &[change, other] : changed(result, plain))
+        {
+          variables.back() = variable(other, returns);
+          bool known = true;
+          bool right = true;
+          for (const Condition &c : m_ensures)
+          {
+            const auto kept = holds(c, variables);
+            known = known && kept.has_value();
+            right = right && kept.value_or(false);
+          }
+          if (known || !right)
+            count_change(change, right, call, shown(result, plain), shown(other, plain));
+        }
+      }
+
+      // ", because f(2) is 5" for `f(2) == 4`, if the left side is a number or the like.
+      auto what_it_is(const Expr *condition) const -> std::string
+      {
+        const Expr *e = condition;
+        while (true)
+        {
+          const Expr *inner = e->IgnoreParenImpCasts();
+          if (const auto *c = dyn_cast<FullExpr>(inner))
+            inner = c->getSubExpr();
+          else if (const auto *c = dyn_cast<ExplicitCastExpr>(inner))
+            inner = c->getSubExpr();
+          if (inner == e)
+            break;
+          e = inner;
+        }
+        const auto *compared = dyn_cast<BinaryOperator>(e);
+        if (!compared || !compared->isComparisonOp())
+          return "";
+        const Expr *left = compared->getLHS();
+        const QualType type = left->IgnoreParenImpCasts()->getType().getNonReferenceType().getUnqualifiedType();
+        APValue value;
+        SmallVector<PartialDiagnosticAt> notes;
+        if (!left->getType()->isIntegralOrEnumerationType() || !evaluate(left, value, notes) || !value.isInt())
+          return "";
+        const StringRef text =
+            Lexer::getSourceText(spelled(left->getSourceRange()), m_ctx.getSourceManager(), m_ctx.getLangOpts());
+        const APValue plain(sized(value.getInt(), type));
+        return ", because " + (text.empty() ? "it" : text.str()) + " is " + shown(plain, type);
+      }
+
+      // The place of something in the arguments of a macro, where it was written.
+      auto spelled(SourceRange range) const -> CharSourceRange
+      {
+        const auto &sm = m_ctx.getSourceManager();
+        return CharSourceRange::getTokenRange(sm.getSpellingLoc(range.getBegin()), sm.getSpellingLoc(range.getEnd()));
+      }
+
       auto prepare(const std::vector<FunctionDecl *> &others) -> void
       {
         Reached reached;
@@ -759,16 +1040,17 @@ namespace av
         for (const FunctionDecl *f : owned_functions(m_f))
           reached.add(f);
         reached.unit = &m_unit;
-        for (const auto *all : {&m_requires, &m_ensures})
+        for (const auto *all : {&m_requires, &m_ensures, &m_examples})
           for (const Condition &c : *all)
-            reached.TraverseStmt(const_cast<Expr *>(c.expr));
+            if (c.expr)
+              reached.TraverseStmt(const_cast<Expr *>(c.expr));
         reached.run(m_f);
         m_float_divisions = std::move(reached.float_divisions);
         m_stops = std::move(reached.stops);
         for (const FunctionDecl *f : reached.seen)
         {
           auto *changed = const_cast<FunctionDecl *>(f);
-          if (is_macro_helper(f) && f->getNumParams() == 1 && f->getNameAsString() != "ensures_")
+          if (is_macro_helper(f) && (f->getNameAsString() == "requires_" || f->getNameAsString() == "assert_"))
             check_when_called(changed);
           if (!f->isConstexpr())
           {
@@ -1039,6 +1321,7 @@ namespace av
       auto attempt(const std::vector<APValue> &inputs, Failure &why) -> Outcome
       {
         m_slow = false;
+        m_last_result.reset();
         const CXXRecordDecl *returned = m_f->getReturnType()->getAsCXXRecordDecl();
         if (needs_memory(m_f) || (returned && !returned->hasTrivialDestructor()))
           return attempt_inside(inputs, why);
@@ -1089,6 +1372,7 @@ namespace av
             return Outcome::Failed;
           }
         }
+        m_last_result = std::move(result);
         return Outcome::Held;
       }
 
@@ -1115,69 +1399,10 @@ namespace av
       // in one: `const T input(...); auto r = f(input); if (!(r > 0)) return 1; return 0;`.
       auto attempt_inside(const std::vector<APValue> &inputs, Failure &why) -> Outcome
       {
-        const SourceLocation loc = m_f->getLocation();
         const QualType returns = m_f->getReturnType();
-        const auto run = [&](bool only_result, QualType type, APValue &value,
-                             SmallVectorImpl<PartialDiagnosticAt> &notes) -> bool {
-          const QualType signature = m_ctx.getFunctionType(type, {}, FunctionProtoType::ExtProtoInfo());
-          auto *f = FunctionDecl::Create(m_ctx, m_ctx.getTranslationUnitDecl(), loc, loc,
-                                         DeclarationName(&m_ctx.Idents.get("au_trial")), signature, nullptr, SC_Static);
-          std::vector<Stmt *> body;
-          std::vector<VarDecl *> variables;
-          std::vector<Expr *> args;
-          for (size_t i = 0; i < inputs.size(); ++i)
-          {
-            args.push_back(pass(f, body, inputs[i], m_f->getParamDecl(static_cast<unsigned>(i)), variables));
-            if (!args.back())
-              return false;
-          }
-          Expr *function =
-              ImplicitCastExpr::Create(m_ctx, m_ctx.getPointerType(m_f->getType()), CK_FunctionToPointerDecay,
-                                       name(m_f), nullptr, VK_PRValue, FPOptionsOverride());
-          Expr *called = CallExpr::Create(m_ctx, function, args, returns.getNonLValueExprType(m_ctx),
-                                          Expr::getValueKindForType(returns), loc, FPOptionsOverride());
-          std::vector<std::pair<DeclRefExpr *, ValueDecl *>> names;
-          if (only_result)
-          {
-            if (called->isGLValue())
-              called = ImplicitCastExpr::Create(m_ctx, type, CK_LValueToRValue, called, nullptr, VK_PRValue,
-                                                FPOptionsOverride());
-            body.push_back(ReturnStmt::Create(m_ctx, loc, called, nullptr));
-          }
-          else
-          {
-            if (m_ensures.empty())
-              body.push_back(called);
-            else
-            {
-              variables.push_back(local(f, "r", returns, called));
-              body.push_back(declare(variables.back()));
-            }
-            for (size_t i = 0; i < m_ensures.size(); ++i)
-            {
-              for (const auto &[use, which] : m_ensures[i].uses)
-              {
-                names.emplace_back(use, use->getDecl());
-                use->setDecl(variables[which]);
-              }
-              body.push_back(unless(const_cast<Expr *>(m_ensures[i].expr), static_cast<unsigned>(i + 1)));
-            }
-            body.push_back(ReturnStmt::Create(m_ctx, loc, number(0), nullptr));
-          }
-          f->setBody(CompoundStmt::Create(m_ctx, body, FPOptionsOverride(), loc, loc));
-          f->setConstexprKind(ConstexprSpecKind::Constexpr);
-          Expr *pointer = ImplicitCastExpr::Create(m_ctx, m_ctx.getPointerType(signature), CK_FunctionToPointerDecay,
-                                                   name(f), nullptr, VK_PRValue, FPOptionsOverride());
-          const bool done =
-              evaluate(CallExpr::Create(m_ctx, pointer, {}, type, VK_PRValue, loc, FPOptionsOverride()), value, notes);
-          for (auto n = names.rbegin(); n != names.rend(); ++n)
-            n->first->setDecl(n->second);
-          return done;
-        };
-
         APValue value;
         SmallVector<PartialDiagnosticAt> notes;
-        if (!run(false, m_ctx.IntTy, value, notes) || !value.isInt())
+        if (!evaluate_inside(inputs, Ask::Conditions, m_ctx.IntTy, {}, value, notes) || !value.isInt())
           return judge(notes, why);
         const auto code = static_cast<unsigned>(value.getInt().getZExtValue());
         if (code == 0)
@@ -1185,9 +1410,113 @@ namespace av
         const SourceLocation at = m_ensures[code - 1].stmt->getBeginLoc();
         why = {at, said(at), "", {}};
         const QualType plain = returns.getNonReferenceType().getUnqualifiedType();
-        if (plain->isIntegralOrEnumerationType() && run(true, plain, value, notes))
+        if (plain->isIntegralOrEnumerationType() && evaluate_inside(inputs, Ask::Result, plain, {}, value, notes))
           why.result = shown(value, plain);
         return Outcome::Failed;
+      }
+
+      enum class Ask
+      {
+        Conditions, // 0 if all of them are true, or the number of the first one that is not.
+        Result,
+      };
+
+      // What takes the place of the result, or happens to it.
+      struct Instead
+      {
+        Change change = Change::Empty;
+        const APValue *value = nullptr; // For a number or the like.
+      };
+
+      static constexpr unsigned NOTHING_TO_CHANGE = 999;
+      std::optional<APValue> m_last_result; // Of attempt(), if it was right.
+
+      auto evaluate_inside(const std::vector<APValue> &inputs, Ask ask, QualType type, std::optional<Instead> instead,
+                           APValue &value, SmallVectorImpl<PartialDiagnosticAt> &notes) -> bool
+      {
+        const bool only_result = ask == Ask::Result;
+        const SourceLocation loc = m_f->getLocation();
+        const QualType returns = m_f->getReturnType();
+        const QualType signature = m_ctx.getFunctionType(type, {}, FunctionProtoType::ExtProtoInfo());
+        auto *f = FunctionDecl::Create(m_ctx, m_ctx.getTranslationUnitDecl(), loc, loc,
+                                       DeclarationName(&m_ctx.Idents.get("au_trial")), signature, nullptr, SC_Static);
+        std::vector<Stmt *> body;
+        std::vector<VarDecl *> variables;
+        std::vector<Expr *> args;
+        for (size_t i = 0; i < inputs.size(); ++i)
+        {
+          args.push_back(pass(f, body, inputs[i], m_f->getParamDecl(static_cast<unsigned>(i)), variables));
+          if (!args.back())
+            return false;
+        }
+        Expr *function =
+            ImplicitCastExpr::Create(m_ctx, m_ctx.getPointerType(m_f->getType()), CK_FunctionToPointerDecay, name(m_f),
+                                     nullptr, VK_PRValue, FPOptionsOverride());
+        Expr *called = CallExpr::Create(m_ctx, function, args, returns.getNonLValueExprType(m_ctx),
+                                        Expr::getValueKindForType(returns), loc, FPOptionsOverride());
+        std::vector<std::pair<DeclRefExpr *, ValueDecl *>> names;
+        if (only_result)
+        {
+          if (called->isGLValue())
+            called = ImplicitCastExpr::Create(m_ctx, type, CK_LValueToRValue, called, nullptr, VK_PRValue,
+                                              FPOptionsOverride());
+          body.push_back(ReturnStmt::Create(m_ctx, loc, called, nullptr));
+        }
+        else
+        {
+          if (m_ensures.empty())
+            body.push_back(called);
+          else if (instead && !instead->value)
+          {
+            // `T all = f(input); if (!all.size()) return 999; all.pop_back();`, or `const T r;` after it.
+            const QualType plain = returns.getUnqualifiedType();
+            CXXMethodDecl *size = plain_member(plain, "size");
+            CXXMethodDecl *shorten = plain_member(plain, "pop_back");
+            const std::vector<APValue> some = values(plain.getCanonicalType(), {});
+            Expr *nothing = some.empty() ? nullptr : make_owned(some.front(), plain);
+            if (!size || !shorten || !nothing)
+              return false;
+            VarDecl *all = local(f, "all", plain, called);
+            body.push_back(declare(all));
+            Expr *filled = ImplicitCastExpr::Create(m_ctx, m_ctx.BoolTy, CK_IntegralToBoolean, call(all, size, {}),
+                                                    nullptr, VK_PRValue, FPOptionsOverride());
+            body.push_back(unless(filled, NOTHING_TO_CHANGE));
+            variables.push_back(all);
+            if (instead->change == Change::Shorter)
+              body.push_back(call(all, shorten, {}));
+            else
+            {
+              variables.back() = local(f, "r", plain, nothing);
+              body.push_back(declare(variables.back()));
+            }
+          }
+          else if (instead)
+            variables.push_back(variable(*instead->value, returns));
+          else
+          {
+            variables.push_back(local(f, "r", returns, called));
+            body.push_back(declare(variables.back()));
+          }
+          for (size_t i = 0; i < m_ensures.size(); ++i)
+          {
+            for (const auto &[use, which] : m_ensures[i].uses)
+            {
+              names.emplace_back(use, use->getDecl());
+              use->setDecl(variables[which]);
+            }
+            body.push_back(unless(const_cast<Expr *>(m_ensures[i].expr), static_cast<unsigned>(i + 1)));
+          }
+          body.push_back(ReturnStmt::Create(m_ctx, loc, number(0), nullptr));
+        }
+        f->setBody(CompoundStmt::Create(m_ctx, body, FPOptionsOverride(), loc, loc));
+        f->setConstexprKind(ConstexprSpecKind::Constexpr);
+        Expr *pointer = ImplicitCastExpr::Create(m_ctx, m_ctx.getPointerType(signature), CK_FunctionToPointerDecay,
+                                                 name(f), nullptr, VK_PRValue, FPOptionsOverride());
+        const bool done =
+            evaluate(CallExpr::Create(m_ctx, pointer, {}, type, VK_PRValue, loc, FPOptionsOverride()), value, notes);
+        for (auto n = names.rbegin(); n != names.rend(); ++n)
+          n->first->setDecl(n->second);
+        return done;
       }
 
       auto text_of(const PartialDiagnosticAt &n) const -> std::string
@@ -1382,10 +1711,18 @@ namespace av
           if (o == Outcome::Unknown && m_slow)
             ++slow;
           // The mistake of another function must not hide one in this function.
-          if (o == Outcome::Failed && m_unit.results.tried_errors.count(place_of(why)) != 0)
+          if (o == Outcome::Failed && !quiet && m_unit.results.tried_errors.count(place_of(why)) != 0)
             continue;
           if (o == Outcome::Held || o == Outcome::Failed)
             ++accepted;
+          if (quiet && accepted != 0)
+            return true;
+          if (o == Outcome::Held && wants_changes(specs))
+          {
+            const std::string before_changes = unknown;
+            change_result(plan);
+            unknown = before_changes;
+          }
           if (o != Outcome::Failed)
             continue;
           make_simpler(plan, why);
@@ -1394,6 +1731,7 @@ namespace av
           if (plan.back().f == m_f)
             return true;
         }
+        report_weak();
         if (accepted == 0 && unknown.empty())
           unknown = "no value was found that its AU_REQUIRES accepts";
         return accepted != 0;
@@ -1561,18 +1899,28 @@ namespace av
         return all;
       }
 
-      auto call(VarDecl *object, CXXMethodDecl *m, ArrayRef<Expr *> args) const -> Expr *
+      auto change_result(const std::vector<Operation> &plan) -> void
       {
-        Expr *member =
-            MemberExpr::CreateImplicit(m_ctx, name(object), false, m, m_ctx.BoundMemberTy, VK_PRValue, OK_Ordinary);
-        return CXXMemberCallExpr::Create(m_ctx, member, args, m->getReturnType().getNonLValueExprType(m_ctx),
-                                         Expr::getValueKindForType(m->getReturnType()), m_f->getLocation(),
-                                         FPOptionsOverride());
+        const QualType plain = m_f->getReturnType().getNonReferenceType().getUnqualifiedType();
+        APValue result;
+        SmallVector<PartialDiagnosticAt> notes;
+        ++m_changed;
+        if (!plain->isIntegralOrEnumerationType() || !evaluate_plan(plan, true, result, notes))
+          return;
+        for (const auto &[change, other] : changed(result, plain))
+        {
+          APValue value;
+          notes.clear();
+          if (evaluate_plan(plan, false, value, notes, &other) && value.isInt())
+            count_change(change, value.getInt() == 0, shown(plan), Trial::shown(result, plain),
+                         Trial::shown(other, plain));
+        }
       }
 
       // Evaluates all of `plan`. With `only_result`, the value is what the last call returns, and nothing is checked.
+      // `instead` takes the place of what the last call returns.
       auto evaluate_plan(const std::vector<Operation> &plan, bool only_result, APValue &value,
-                         SmallVectorImpl<PartialDiagnosticAt> &notes) -> bool
+                         SmallVectorImpl<PartialDiagnosticAt> &notes, const APValue *instead = nullptr) -> bool
       {
         const SourceLocation loc = m_f->getLocation();
         const QualType returns =
@@ -1620,7 +1968,12 @@ namespace av
               body.push_back(ReturnStmt::Create(m_ctx, loc, called, nullptr));
               break;
             }
-            if (last && complete && !m_ensures.empty())
+            if (last && complete && instead)
+            {
+              body.push_back(called);
+              result = variable(*instead, o.f->getReturnType());
+            }
+            else if (last && complete && !m_ensures.empty())
             {
               result = local(f, "r", o.f->getReturnType(), called);
               body.push_back(declare(result));
@@ -1766,7 +2119,20 @@ namespace av
       {
       }
 
-      std::vector<std::pair<FunctionDecl *, std::vector<const Stmt *>>> found;
+      using Functions = std::vector<std::pair<FunctionDecl *, std::vector<const Stmt *>>>;
+
+      Functions found;
+      Functions with_examples;
+      Functions without_goal;
+
+      // Whether a condition calls it, also through others. Then it is there to say what another function does.
+      auto is_mentioned(const FunctionDecl *f) -> bool
+      {
+        for (size_t i = 0; i < m_mentioned.all.size(); ++i) // Which gets longer here.
+          if (const FunctionDecl *body = m_mentioned.all[i]->getDefinition(); body && is_ours(m_unit, body))
+            m_mentioned.TraverseStmt(body->getBody());
+        return m_mentioned.seen.count(f->getCanonicalDecl()) != 0;
+      }
 
       auto shouldVisitTemplateInstantiations() const -> bool
       {
@@ -1787,14 +2153,24 @@ namespace av
           return true;
         std::vector<const Stmt *> specs;
         bool wanted = false;
+        bool has_goal = false;
+        bool has_example = false;
         for (const Stmt *s : body->body())
         {
           const Spec kind = spec_kind(s);
           if (kind == Spec::None)
             break;
           wanted = wanted || kind == Spec::Requires || kind == Spec::Ensures;
+          has_goal = has_goal || kind == Spec::Ensures || kind == Spec::Example;
+          has_example = has_example || kind == Spec::Example;
+          if (kind != Spec::Proven)
+            mention(f, s);
           specs.push_back(s);
         }
+        if (has_example)
+          with_examples.emplace_back(f, specs);
+        if (!has_goal && should_say_more(f, body))
+          without_goal.emplace_back(f, specs);
         // Every public function that can change an object has to keep its AU_INVARIANT.
         if (const auto *m = dyn_cast<CXXMethodDecl>(f);
             m && !f->isImplicit() && !f->isDefaulted() && keeps_invariant(m))
@@ -1805,7 +2181,63 @@ namespace av
       }
 
   private:
+      struct Mentioned : RecursiveASTVisitor<Mentioned>
+      {
+        std::set<const FunctionDecl *> seen;
+        std::vector<const FunctionDecl *> all;
+
+        auto VisitCallExpr(CallExpr *e) -> bool
+        {
+          if (const FunctionDecl *f = e->getDirectCallee(); f && seen.insert(f->getCanonicalDecl()).second)
+            all.push_back(f);
+          return true;
+        }
+      };
+
+      auto mention(const FunctionDecl *f, const Stmt *s) -> void
+      {
+        // The type of the result has to be known, or nothing says which function is called.
+        const VarDecl *result = nullptr;
+        const Expr *known = spec_kind(s) == Spec::Ensures && !f->getReturnType()->isVoidType()
+                                ? spec_condition(m_unit, f, s, result)
+                                : nullptr;
+        m_mentioned.TraverseStmt(known ? const_cast<Expr *>(known) : const_cast<Stmt *>(s));
+      }
+
+      // Loops and decisions.
+      struct Decides : RecursiveASTVisitor<Decides>
+      {
+        bool only_loops = false;
+        bool found = false;
+
+        auto VisitStmt(Stmt *s) -> bool
+        {
+          found = found || isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt>(s) ||
+                  (!only_loops && isa<IfStmt, SwitchStmt, ConditionalOperator>(s));
+          return !found;
+        }
+      };
+
       Unit &m_unit;
+      Mentioned m_mentioned;
+
+      // A function that works something out, whose name rarely says all of it. In a function that only its own file can
+      // call, that takes a loop: small helpers would only make this longer.
+      auto should_say_more(const FunctionDecl *f, const CompoundStmt *body) const -> bool
+      {
+        if (m_unit.profile_of(f) != Profile::Strict || f->isTemplateInstantiation() || f->isMain() || f->isImplicit() ||
+            f->isDefaulted() || f->isOverloadedOperator() || f->getReturnType()->isVoidType() || trusted_reason(f) ||
+            caller_promise(f) || is_invariant(f))
+          return false;
+        if (const auto *m = dyn_cast<CXXMethodDecl>(f);
+            m && (m->getParent()->isLambda() || isa<CXXConstructorDecl, CXXConversionDecl, CXXDestructorDecl>(m) ||
+                  m->getAccess() != AS_public))
+          return false;
+        Decides decides;
+        decides.only_loops = !f->isExternallyVisible();
+        decides.TraverseStmt(const_cast<CompoundStmt *>(body));
+        return decides.found;
+      }
     };
   } // namespace
 
@@ -1876,14 +2308,63 @@ namespace av
       t.name = f->getQualifiedNameAsString();
       unit.results.tried[name] = std::move(t);
     }
+
+    for (const auto &[f, specs] : finder.with_examples)
+    {
+      std::string name = unit.position(f->getLocation()) + " example of ";
+      llvm::raw_string_ostream(name) << f->getQualifiedNameAsString() << " " << f->getType().getAsString();
+      if (!unit.results.tried.emplace(name, Tried()).second)
+        continue;
+      Tried t;
+      t.name = f->getQualifiedNameAsString();
+      Trial trial(unit, f);
+      if (!trial.check_examples(specs))
+        t.problem = "its AU_EXAMPLE: " + trial.unknown;
+      t.examples = trial.examples;
+      unit.results.tried[name] = std::move(t);
+    }
+
+    // One warning for each file, because most programs have several of these.
+    std::map<FileID, std::vector<const FunctionDecl *>> silent;
+    const auto &sm = unit.ctx.getSourceManager();
+    for (const auto &[f, specs] : finder.without_goal)
+    {
+      if (finder.is_mentioned(f))
+        continue;
+      const auto can_be_tried = [&](auto trial) -> bool {
+        trial.quiet = true;
+        return trial.run(specs, 4);
+      };
+      if (auto *m = dyn_cast<CXXMethodDecl>(f);
+          m && !m->isStatic() ? can_be_tried(MemberTrial(unit, m)) : can_be_tried(Trial(unit, f)))
+        silent[sm.getFileID(sm.getExpansionLoc(f->getLocation()))].push_back(f);
+    }
+    for (const auto &[file, all] : silent)
+    {
+      std::string names;
+      for (size_t i = 0; i < std::min<size_t>(all.size(), 6); ++i)
+        names += (i == 0 ? "" : ", ") + all[i]->getNameAsString() + " (line " +
+                 std::to_string(sm.getExpansionLineNumber(all[i]->getLocation())) + ")";
+      if (all.size() > 6)
+        names += " and " + std::to_string(all.size() - 6) + " more";
+      unit.warning(all.front()->getLocation(), "missing-goal",
+                   (all.size() == 1 ? "nothing says what this function should do: "
+                                    : "nothing says what these functions should do: ") +
+                       names + ". Give each an AU_ENSURES or an AU_EXAMPLE from the task");
+    }
   }
 
   auto tried_summary(const Results &results) -> std::string
   {
     size_t calls = 0;
     size_t functions = 0;
+    size_t examples = 0;
     std::vector<std::string> not_tried;
     for (const auto &[place, t] : results.tried)
+    {
+      examples += t.examples;
+      if (t.examples != 0 && t.problem.empty())
+        continue;
       if (t.problem.empty())
       {
         ++functions;
@@ -1891,10 +2372,13 @@ namespace av
       }
       else
         not_tried.push_back(t.name + " (" + t.problem + ")");
+    }
     if (results.tried.empty())
       return "";
     std::string out = "generated inputs: " + std::to_string(functions) + (functions == 1 ? " function" : " functions") +
                       " with conditions tried, " + std::to_string(calls) + (calls == 1 ? " call" : " calls");
+    if (examples != 0)
+      out += ", " + std::to_string(examples) + (examples == 1 ? " example" : " examples");
     if (!not_tried.empty())
     {
       out += ". Not tried: ";

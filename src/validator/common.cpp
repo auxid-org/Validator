@@ -417,6 +417,8 @@ namespace av
       return Spec::Assert;
     if (name == "au::validator::ensures_")
       return Spec::Ensures;
+    if (name == "au::validator::example_")
+      return Spec::Example;
     if (name == "au::validator::proven_")
       return Spec::Proven;
     return Spec::None;
@@ -437,7 +439,7 @@ namespace av
     const auto *lambda = dyn_cast<LambdaExpr>(spec_call(s)->getArg(0)->IgnoreImplicit());
     if (!lambda)
       return nullptr;
-    if (spec_kind(s) == Spec::Requires || spec_kind(s) == Spec::Assert)
+    if (spec_kind(s) == Spec::Requires || spec_kind(s) == Spec::Assert || spec_kind(s) == Spec::Example)
       return returned_expr(lambda->getCallOperator());
 
     // AU_ENSURES takes the result as `const auto &`. Now that the function's return type is known,

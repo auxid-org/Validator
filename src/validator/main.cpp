@@ -103,8 +103,9 @@ static llvm::cl::opt<std::string> g_sanitize_dir(
     llvm::cl::cat(g_category));
 static llvm::cl::opt<unsigned> g_inputs(
     "inputs",
-    llvm::cl::desc("Try each function that has AU_REQUIRES or AU_ENSURES with this many generated inputs, "
-                   "without running it. The default is 200 with --sanitize, and otherwise 0"),
+    llvm::cl::desc(
+        "Try each function that has AU_REQUIRES, AU_ENSURES, AU_EXAMPLE or an AU_INVARIANT to keep with this "
+        "many generated inputs, without running it. The default is 200 with --sanitize, and otherwise 0"),
     llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_hints("hints",
                                    llvm::cl::desc("Also let Clang look for likely bugs, in files of every profile. "
@@ -552,7 +553,7 @@ public:
   }
 
   auto run(const std::string &program, std::vector<std::string> args, const std::string &lean_path,
-           std::optional<StringRef> output = std::nullopt) -> int
+           std::optional<StringRef> output = std::nullopt, unsigned seconds = 0) -> int
   {
     const auto found = av::find_program(program);
     if (!found)
@@ -564,7 +565,7 @@ public:
     args.insert(args.begin(), program);
     std::vector<StringRef> refs(args.begin(), args.end());
     llvm::outs().flush();
-    return llvm::sys::ExecuteAndWait(*found, refs, std::nullopt, {std::nullopt, output, std::nullopt});
+    return llvm::sys::ExecuteAndWait(*found, refs, std::nullopt, {std::nullopt, output, std::nullopt}, seconds);
   }
 
   // Checks the proofs with nanoda, a kernel written independently of Lean's, so that a bug in one is not enough
@@ -593,6 +594,48 @@ public:
     std::string text;
     llvm::raw_string_ostream(text) << config;
     return write(dir + "/nanoda.json", text) && run(bin + "nanoda_bin" + av::EXE, {dir + "/nanoda.json"}, dir) == 0;
+  }
+
+  // Lets Lean look for a proof of `name`, and compiles it into a module of its own. `why` says why there is none.
+  auto prove_alone(const std::string &name, const std::string &base, bool by_hand, size_t number,
+                   const std::string &pin, const std::string &dir, std::string &why) -> bool
+  {
+    constexpr unsigned SECONDS = 60; // Hardly ever needed, but the computer may be busy.
+    const std::string module = base + ".auto" + std::to_string(number);
+    const std::string file = dir + "/" + module + ".lean";
+    // Emptied first. A run that is stopped would leave the answer for another function in it.
+    const std::string said = dir + "/said";
+    if (!write(said, ""))
+    {
+      why = "nothing could be written to " + dir;
+      return false;
+    }
+    std::string text = "import AuxidAuto\nimport \u00ab" + base + ".gen\u00bb\n";
+    if (by_hand)
+      text += "import \u00ab" + base + ".proof\u00bb\n";
+    // The last line fails if there is no proof, and then there is no module.
+    text +=
+        "auxid_prove " + name + (g_bv ? " bv_decide" : "") + "\nexample : " + name + ".Spec := " + name + ".proof\n";
+    const bool proven =
+        write(file, text) && run("lean", {pin, "--root=" + dir, "-o", dir + "/" + module + ".olean", file}, dir,
+                                 StringRef(said), SECONDS) == 0;
+    if (proven)
+      return true;
+    std::string shown = StringRef(name).substr(StringRef(name).starts_with("Cpp.") ? 4 : 0).str();
+    for (size_t at = 0; (at = shown.find('.', at)) != std::string::npos; at += 2)
+      shown.replace(at, 1, "::");
+    const std::string answer = read(said).value_or("");
+    const auto [first, rest] = StringRef(answer).split('\n');
+    if (first.starts_with("wrong for "))
+      why = "'" + shown + "' does not do what it promises, or something undefined, " + first.drop_front(6).str();
+    else
+    {
+      why = "no proof was found for '" + shown + "'. Write the theorem " + name +
+            ".proof in the .proof.lean file, or " + "make its conditions simpler";
+      if (first == "true for bv_decide")
+        why += ". It is true according to bv_decide, which trusts compiled code. --allow-bv-decide accepts that";
+    }
+    return false;
   }
 
   // Compiles the generated definitions and the proofs, then checks the proofs from outside.
@@ -630,15 +673,6 @@ public:
         ok = ok && good;
       };
 
-      if (!fs::exists(stem + ".proof.lean"))
-      {
-        llvm::outs() << stem << ".proof.lean: error: missing. These need a proof:";
-        for (const auto &n : names)
-          llvm::outs() << " " << n;
-        llvm::outs() << " [unproven]\n";
-        finish(false);
-        continue;
-      }
       const std::string here = fs::absolute(stem).parent_path().string();
       const auto compile = [&](const std::string &from, const std::string &module, const std::string &file) {
         return run("lean", {pin, "--root=" + from, "-o", olean(module), file}, out) == 0;
@@ -650,19 +684,59 @@ public:
         finish(false);
         continue;
       }
-      if (!compile(here, base + ".proof", stem + ".proof.lean"))
+      const std::optional<std::string> by_hand = read(stem + ".proof.lean");
+      if (by_hand && !compile(here, base + ".proof", stem + ".proof.lean"))
       {
         llvm::outs() << stem << ".proof.lean: error: the proof does not hold for this code [unproven]\n";
         finish(false);
         continue;
       }
-      std::vector<std::string> args = {pin,           "--run",         lean + "/AuxidCheck.lean",
-                                       base + ".gen", base + ".proof", g_bv ? "true" : "false"};
+      // What nobody proved by hand, unless the proof file has it under a shorter name.
+      std::vector<std::string> modules = {base + ".gen"};
+      if (by_hand)
+        modules.push_back(base + ".proof");
+      bool found = true;
+      bool ready = false;
+      for (const auto &n : names)
+      {
+        if (by_hand && StringRef(*by_hand).contains(n + ".proof"))
+          continue;
+        if (!std::exchange(ready, true) && !compile(lean, "AuxidAuto", lean + "/AuxidAuto.lean"))
+          break;
+        std::string why;
+        if (!prove_alone(n, base, by_hand.has_value(), modules.size(), pin, out, why))
+        {
+          llvm::outs() << source << ": error: " << why << " [unproven]\n";
+          found = false;
+        }
+        else
+          modules.push_back(base + ".auto" + std::to_string(modules.size()));
+      }
+      if (!found)
+      {
+        finish(false);
+        continue;
+      }
+      // One module that has all of them.
+      std::string everything;
+      for (const auto &m : modules)
+        everything += "import \u00ab" + m + "\u00bb\n";
+      const std::string all = base + ".all";
+      if (!write(out + "/all.lean", everything) || !compile(out, all, out + "/all.lean"))
+      {
+        finish(false);
+        continue;
+      }
+      modules.push_back(all);
+      std::vector<std::string> args = {pin,           "--run", lean + "/AuxidCheck.lean",
+                                       base + ".gen", all,     g_bv ? "true" : "false"};
       args.insert(args.end(), names.begin(), names.end());
       const bool audited = run("lean", args, out) == 0;
       // Lean's own checker runs every proof through the kernel again, in case a proof file bypassed it.
-      const bool replayed =
-          run("leanchecker", {pin, "\u00ab" + base + ".gen\u00bb", "\u00ab" + base + ".proof\u00bb"}, out) == 0;
+      std::vector<std::string> replay = {pin};
+      for (const auto &m : modules)
+        replay.push_back("\u00ab" + m + "\u00bb");
+      const bool replayed = run("leanchecker", replay, out) == 0;
       if (!replayed)
         llvm::outs() << stem << ".proof.lean: error: Lean's kernel rejected it [unproven]\n";
       // bv_decide adds an axiom of its own, which nanoda is not told to permit.
@@ -676,7 +750,7 @@ public:
       }
       if (audited && replayed && !g_bv)
       {
-        crossed = cross_check("\u00ab" + base + ".proof\u00bb", theorems, pin, out);
+        crossed = cross_check("\u00ab" + all + "\u00bb", theorems, pin, out);
         llvm::outs() << (crossed
                              ? "checked by Lean's kernel and by nanoda\n"
                              : stem + ".proof.lean: error: the second kernel, nanoda, did not accept it [unproven]\n");
@@ -1051,7 +1125,11 @@ auto main(int argc, const char **argv) -> int
   {
     const unsigned errors = results.errors();
     llvm::outs() << (ok ? av::paint(av::Color::Green, "PASSED") : av::paint(av::Color::Red, "FAILED")) << ": "
-                 << results.checked.size() << " Strict functions checked, " << errors << " errors\n";
+                 << results.checked.size() << " Strict functions checked, " << errors << " errors"
+                 << (ok || errors != 0    ? ""
+                     : command == "prove" ? ", but not everything is proven"
+                                          : ", but the Lean files are not up to date")
+                 << "\n";
     if (!believed.empty())
       llvm::outs() << believed << "\n";
     if (const std::string built = modules.summary(); !built.empty())

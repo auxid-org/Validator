@@ -382,15 +382,18 @@ namespace av
           if (a->getAnnotation() == "au::needs_send" || a->getAnnotation() == "au::needs_sync")
             needs.marks.insert({i, a->getAnnotation() == "au::needs_sync"});
     };
-    const FunctionDecl *written = pattern_of(f);
-    look(written, -1);
-    for (unsigned i = 0; i < f->getNumParams(); ++i)
-      if (const auto w = written_index(written, f, i))
-        look(written->getParamDecl(*w), static_cast<int>(i));
-      else
-        for (const ParmVarDecl *p : written->parameters())
-          if (p->isParameterPack())
-            look(p, static_cast<int>(i));
+    // Every declaration counts, because a caller may only see the one without the mark.
+    for (const FunctionDecl *written : pattern_of(f)->redecls())
+    {
+      look(written, -1);
+      for (unsigned i = 0; i < f->getNumParams(); ++i)
+        if (const auto w = written_index(written, f, i))
+          look(written->getParamDecl(*w), static_cast<int>(i));
+        else
+          for (const ParmVarDecl *p : written->parameters())
+            if (p->isParameterPack())
+              look(p, static_cast<int>(i));
+    }
     return needs;
   }
 

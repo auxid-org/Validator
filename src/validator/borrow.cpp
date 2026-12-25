@@ -7450,7 +7450,7 @@ namespace av
     auto Checker::visit_spec(const Stmt *s) -> void
     {
       const VarDecl *result = nullptr;
-      if (spec_kind(s) == Spec::Proven)
+      if (spec_kind(s) == Spec::Proven || spec_kind(s) == Spec::Example) // An example is no part of the function.
         return;
       const Expr *condition = spec_condition(m_unit, m_f, s, result);
       if (!condition)
@@ -9568,8 +9568,29 @@ namespace av
         return true; // Reported where it is used, except in specifications.
       }
 
+      // Remembers trusted code for the report, and asks for a reason.
+      auto note_trusted(const NamedDecl *d, const std::string &reason) -> void
+      {
+        if (reason.empty())
+          m_unit.error(d->getLocation(), "trusted-reason",
+                       "trusted code must say why: AU_TRUSTED(\"reason\"), or a SAFETY: comment right above AU_UNSAFE");
+        m_unit.results.trusted.push_back({m_unit.position(d->getLocation()), d->getQualifiedNameAsString(), reason});
+      }
+
+      // The definition is compared with the first declaration when it is checked. This is for all others.
+      auto compare_declared(const FunctionDecl *f) -> void
+      {
+        const FunctionDecl *first = f->getCanonicalDecl();
+        if (f != first && !f->isImplicit() && !f->isDependentContext() && !f->isTemplateInstantiation() &&
+            m_unit.profile_of(f) == Profile::Strict && signature_of(f, f).text() != signature_of(first, f).text())
+          m_unit.error(f->getLocation(), "annotation-mismatch", "the lifetimes here differ from the first declaration",
+                       {m_unit.note(first->getLocation(), "it is declared here")});
+      }
+
       auto VisitFunctionDecl(FunctionDecl *f) -> bool
       {
+        if (!f->doesThisDeclarationHaveABody())
+          compare_declared(f);
         if (f->isImplicit() || !f->doesThisDeclarationHaveABody() || is_macro_helper(f))
           return true;
         const Profile p = m_unit.profile_of(f);
@@ -9641,6 +9662,9 @@ namespace av
       // Globals and static locals are initialized outside any function check, so only constants are allowed.
       auto VisitVarDecl(VarDecl *v) -> bool
       {
+        if (const auto reason = v->hasGlobalStorage() ? trusted_reason(v) : std::nullopt;
+            reason && v->isFirstDecl() && m_unit.profile_of(v) == Profile::Strict)
+          note_trusted(v, *reason);
         const Expr *init = v->hasGlobalStorage() && !v->getType()->isDependentType() ? v->getInit() : nullptr;
         if (!init || init->isValueDependent() || m_unit.profile_of(v) != Profile::Strict || trusted_reason(v) ||
             (v->getDeclContext()->isFunctionOrMethod() && trusted_reason(cast<Decl>(v->getDeclContext()))))
@@ -9657,6 +9681,9 @@ namespace av
       {
         if (!r->isImplicit())
           check_thread_marks(m_unit, r);
+        if (const auto reason = trusted_reason(r); reason && r->isThisDeclarationADefinition() && pattern_of(r) == r &&
+                                                   m_unit.profile_of(r) == Profile::Strict)
+          note_trusted(r, *reason);
         if (r->isThisDeclarationADefinition() && !r->isImplicit() && !r->isLambda() &&
             m_unit.profile_of(r) == Profile::Trusted && !trusted_reason(r) && lifetimes_of(r).empty())
           for (const FieldDecl *f : r->fields())

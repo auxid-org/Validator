@@ -110,6 +110,8 @@ with tempfile.TemporaryDirectory() as d:
     code, out, _ = lean(PROVEN + STALE, "emit-lean")
     expect("errors come first", code == 1 and "Lean files: NOT DONE" in out, out)
     code, out, _ = lean(PROVEN, "prove")
+    expect("proven automatically", code == 0 and "validator: PASSED" in out and "proofs: ok" in out, out)
+    code, out, _ = lean(PROVEN.replace("return n;", "return 5;"), "prove")
     expect("no proof", code == 1 and "validator: FAILED" in out and "proofs: FAILED" in out and "PASSED" not in out, out)
 
     # ---- What a change does to the checks.
@@ -164,6 +166,10 @@ AU_TRUSTED("reads one number") auto read(const int &p) -> int
              ("a.cpp", "new since HEAD: AU_PROFILE(legacy)"), ("a.cpp", "gone since HEAD: AU_PROFILE(strict)"))
     silenced("build flag", BEFORE, ("CMakeLists.txt", "gone since HEAD: -fsanitize=undefined"),
              other={"CMakeLists.txt": "add_compile_options(-O2)\n"})
+    silenced("flags that check less", BEFORE, ("CMakeLists.txt", "gone since HEAD: -fsanitize=undefined"),
+             ("CMakeLists.txt", "new since HEAD: -fno-sanitize=undefined"), ("CMakeLists.txt", "new since HEAD: -ffast-math"),
+             other={"CMakeLists.txt": "add_compile_options(-fno-sanitize=undefined -ffast-math)\n"})
+    silenced("sortable", BEFORE + 'struct AU_SORTABLE("yes") Z { int a; };\n', ("a.cpp", 'new since HEAD: AU_SORTABLE("yes")'))
     silenced("new file", BEFORE, ("b.cpp", 'new since HEAD: AU_TRUSTED("x")'),
              other={"b.cpp": 'AU_TRUSTED("x") auto z() -> int;\n'})
     # Before the first commit, everything is new.

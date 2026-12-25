@@ -207,6 +207,7 @@ namespace av
     std::string name;
     std::string problem; // Why that was not possible, if it was not.
     unsigned calls = 0;
+    unsigned examples = 0;
   };
 
   // Everything one run finds, over all translation units.
@@ -395,6 +396,7 @@ private:
     Requires,
     Assert, // Anywhere in a function, unlike the others.
     Ensures,
+    Example,
     Proven,
   };
 

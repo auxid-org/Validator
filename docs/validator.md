@@ -4,13 +4,13 @@
 
 **It works end to end, but its borrow checking must not be described as sound yet.** [What is missing](#what-is-missing) says why.
 
-Most of the time you use it through `auxid`, which finds the compiler flags by itself: `auxid validate`, `auxid prove`, `auxid report` and `auxid explain`. This page is about what it checks, and about running it directly.
+[checks.md](checks.md) lists every report with examples. Most of the time you use it through `auxid`, which finds the compiler flags by itself: `auxid validate`, `auxid prove`, `auxid report` and `auxid explain`. This page is about what it checks, and about running it directly.
 
 | Command | Does |
 |---------|------|
 | `check` | Checks every file against its profile |
 | `emit-lean` | Also writes `name.gen.lean` next to `name.cpp`. With `--verify`, fails if it is out of date instead |
-| `prove` | Also runs Lean on `name.proof.lean` and checks the proofs |
+| `prove` | Also looks for the [proofs](#proofs-without-writing-them) that Lean finds by itself, and checks these and the ones in `name.proof.lean` |
 | `report` | Also lists trusted code with its reasons, the library functions trusted by their type alone, and what needs a proof |
 | `explain` | Says what each rule wants, and how such code is usually fixed: `auxid-validator explain maybe-empty` |
 
@@ -37,6 +37,28 @@ public:
 
 - [examples/arena](../examples/arena): a block from an arena fits in the buffer, is aligned, and has the size that was asked for.
 - [examples/isqrt](../examples/isqrt): a binary search finds the right integer square root of every 32-bit number, and always finishes.
+
+## Proofs without writing them
+
+`--inputs` tries some calls. `AU_PROVEN` asks for all of them, and for simple arithmetic nobody has to write the proof:
+
+```cpp
+auto pages(unsigned bytes) -> unsigned
+{
+  AU_PROVEN;
+  AU_REQUIRES(bytes <= 1'000'000'000);
+  AU_ENSURES(r, r * 4096 >= bytes && r * 4096 - bytes < 4096);
+  return (bytes + 4095) / 4096;
+}
+```
+
+`auxid prove` lets Lean look for a proof of each `AU_PROVEN` function that has none in `name.proof.lean`. It takes a few seconds for each function, and at most a minute. There are three answers:
+
+- **Proven.** The proof is [checked](#how-proofs-are-checked) like one that you wrote.
+- **Wrong**, with values that show it: `'next' does not do what it promises, or something undefined, for x = 2147483647`. Overflow counts, because a function that overflows returns nothing.
+- **No proof was found.** Then it can still be right. Simpler conditions help, and so does a function of its own for each step. Otherwise write the theorem `NAME.proof` yourself. If only `bv_decide` found it, the report says so, and `--allow-bv-decide` accepts that.
+
+It works best without loops, for comparisons, `+`, `-`, a product or division by a constant, and `&`, `|` and shifts. Loops need a proof by hand.
 
 ## How proofs are checked
 
@@ -321,7 +343,7 @@ It is checked when a public function that can change the object returns, and aft
 
 ### Inputs that the validator makes up
 
-A test only checks the calls that it makes. `--inputs=200` makes up to 200 calls for each function that has an `AU_REQUIRES` or `AU_ENSURES`, or that has to keep an `AU_INVARIANT`, with values that its `AU_REQUIRES` accepts. `auxid validate` and `--sanitize` do this too, unless you pass `--inputs=0`:
+A test only checks the calls that it makes. `--inputs=200` makes up to 200 calls for each function that has an `AU_REQUIRES`, `AU_ENSURES` or `AU_EXAMPLE`, or that has to keep an `AU_INVARIANT`, with values that its `AU_REQUIRES` accepts. `auxid validate` and `--sanitize` do this too, unless you pass `--inputs=0`:
 
 ```
 src/math.cpp:12:3: error: AU_ENSURES failed: r > x, because f(7) returns 7 [runtime]
@@ -376,6 +398,26 @@ the program:0:0: error: while running: these tests fail when threads run in anot
 - **An `AU_INVARIANT` is not checked** after `const`, `static` and `&&` functions, after friends and functions of derived classes, or when somebody changes a public field.
 - **A class that locks a mutex in its functions** needs the `AU_INVARIANT` in the class that the mutex protects. The check runs when the function has already unlocked it, so it would be a data race.
 - **Some functions are left out, with a warning:** those that delete their object, whose `AU_INVARIANT` cannot be checked any more, those without a trailing return type, and those whose `AU_ENSURES` uses a parameter that cannot be copied, such as a `unique_ptr`. If the program cannot be built with these checks, it is built without them, and the summary says so.
+
+### Whether anything says what a function should do
+
+A function that keeps every rule can still compute the wrong thing. Only you can say what it should compute, in a condition or an example from the task:
+
+```cpp
+auto percent(int x) -> int
+{
+  AU_ENSURES(r, r >= 0 && r <= 100);
+  AU_EXAMPLE(percent(5) == 5);
+  return x < 0 ? 0 : x > 100 ? 100 : x;
+}
+```
+
+`AU_EXAMPLE` goes at the top of the function, is nothing in the program, and is evaluated with `--inputs`: `AU_EXAMPLE failed: percent(5) == 5, because percent(5) is 4 [runtime]`. The function needs a trailing return type that names the type. With `--inputs`, two warnings come for Strict code:
+
+- **`missing-goal`**: nothing says what these functions should do. It names those that decide something or have a loop, and could be tried. Within a file, only those with a loop count. One that another condition uses needs none.
+- **`weak-goal`**: the `AU_ENSURES` also hold for wrong results. The validator changes the result, for example to one more or to an empty list, and looks whether a condition notices: `this also holds for wrong results. percent(1) returns 1, and 0 would be right too, in 30 of 40 calls`. An `AU_EXAMPLE` in the function turns this off. Sometimes any of several results is right, and then the warning is wrong.
+
+Neither can tell whether the condition is what you want.
 
 ## Arithmetic
 
@@ -472,7 +514,8 @@ plan.cpp:99:17: warning: 'bad' is set here, but it can be that nobody looks at i
 
 - **`likely-bug`** comes from the checks of clang-tidy, which are built in. About 50 of them are used: conditions that are always the same, arguments that seem to be swapped, `a < b < c`, a division of integers that is used as a `double`, a loop counter that is too small, and more. Those that were mostly wrong, or that Strict already decides, are left out.
 - **`lost-flag`**, only in Strict code: a `bool` is set to say that something happened, and the function is then certain to leave before it is read. In the example, a line whose first word is wrong has no words yet, so it was taken for an empty one.
-- **Others** are `recursion`, `signed-digits` and `mixed-range`. `auxid explain <rule>` says more about each.
+- **Others**, only in Strict code, are `recursion`, `signed-digits` and `mixed-range`. [checks.md](checks.md#advice) says more about each.
+- **A comment `// NOLINT(misc-redundant-expression)`** silences a check of clang-tidy in that line.
 
 In 63 programs that AI agents wrote, `likely-bug` and `lost-flag` gave three reports: a mistake that no test had found, and twice a condition that made no difference.
 
@@ -499,7 +542,7 @@ validator: FAILED, 2 errors, 0 warnings, 14 Strict functions checked
 src/text.cpp:18:13,22:13 error maybe-empty: 'p' may be empty, and the library may not notice. Check it first, as in if (p)
 
 rules:
-maybe-empty (2): An empty unique_ptr, shared_ptr, optional or function pointer must not be used. Fix: Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check.
+maybe-empty (2): An empty unique_ptr, shared_ptr or function pointer must not be used, and neither may an iterator at end(). Fix: Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check.
 ```
 
 - **The verdict** is the line that starts with `validator:`. `INCOMPLETE` means that something could not be checked, so there may be more. It also counts the files that were not borrow checked. With `prove`, what Lean prints comes before it.
@@ -507,11 +550,11 @@ maybe-empty (2): An empty unique_ptr, shared_ptr, optional or function pointer m
 - **Every rule once**, with what it wants and the usual fix.
 - **Exit codes**, also without `--agent`: 0 passed, 1 found errors, 2 could not check.
 
-An agent, like anyone in a hurry, may silence a report instead of fixing the code. `--since=COMMIT` compares with a git commit and warns (`silenced`) about new trusted code, `AU_SEND`, `AU_SYNC`, `AU_SORTABLE` and `AU_IN(static)`, about lifetimes, requirements and profiles that were removed or changed, and about sanitizer and hardening flags that are gone. Such a change can be right, so these are only warnings, for whoever reviews it. It reads the text of the change, so it does not see everything, such as trusted code inside a macro with a name of your own.
+An agent, like anyone in a hurry, may silence a report instead of fixing the code. `--since=COMMIT` compares with a git commit and warns (`silenced`) about new trusted code, `AU_SEND`, `AU_SYNC`, `AU_SORTABLE` and `AU_IN(static)`, about lifetimes, requirements and profiles that were removed or changed, about sanitizer and hardening flags that are gone, and about new flags such as `-fno-sanitize` and `-ffast-math`. Such a change can be right, so these are only warnings, for whoever reviews it. It reads the text of the change, so it does not see everything, such as trusted code inside a macro with a name of your own.
 
 ## What is missing
 
-**Strict, not supported yet, and reported as an error:** iterators other than [these](#iterators), virtual base classes, classes with a mutable reference to something that holds borrows itself, a `std::span<T>` of non-const `T` inside another library type or as the result of a lambda, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
+**Strict, not supported yet, and reported as an error:** `goto`, `volatile`, local rvalue references, iterators other than [these](#iterators), virtual base classes, classes with a mutable reference to something that holds borrows itself, a `std::span<T>` of non-const `T` inside another library type or as the result of a lambda, structured bindings of anything but a `std::pair` or a class with public members of its own (so not of arrays and tuples), pointers to members, variadic functions, and the library functions in the third group [above](#the-standard-library).
 
 **Not checked:** Standard and Legacy files. The tool says so for each one, and `--hints` finds [likely bugs](#likely-bugs) in them. Several contract rules are also not checked, such as layers, and `const` on variables that never change.
 
