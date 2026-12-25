@@ -29,7 +29,7 @@ names	needsValue	operator*	operator->
 names	hiddenRule	unreachable	assume_aligned	bit_ceil	gcd	lcm	saturate_div	div_sat	div	ldiv	lldiv	imaxdiv	launder	apply	invoke	invoke_r	visit	get_if	lock	try_lock	call_once	is_sorted	accumulate	advance	construct_at	set_terminate	set_new_handler	setlocale	global	release	swap_ranges	sync_with_stdio
 names	uncheckedElement	operator[]	front	back	pop_front	pop_back	operator*	operator->
 names	looksUp	operator[]	front	back	top
-names	convertsNothing	get	swap	size	empty	to_string	operator()	operator[]
+names	convertsNothing	holds_alternative	get	swap	size	empty	to_string	operator()	operator[]
 names	writesStream	flush	put
 names	readsStream	get	peek	ignore	unget	putback	gcount
 names	streamState	good	bad	eof	fail	operator bool	operator!	clear	setstate

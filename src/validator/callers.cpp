@@ -621,12 +621,48 @@ namespace av
            is_char_pointer(f->getReturnType());
   }
 
+  // Whether `e` is what a range-based for gets from a list or a constant array of literals, as in
+  // `for (const std::string_view word : {"yes", "no"})`. So `e` is `*__begin`.
+  static auto is_from_literals(const Expr *e) -> bool
+  {
+    const auto hidden = [](const Expr *x) -> const VarDecl * {
+      const auto *r = dyn_cast<DeclRefExpr>(x->IgnoreParenImpCasts());
+      const auto *v = r ? dyn_cast<VarDecl>(r->getDecl()) : nullptr;
+      return v && v->isImplicit() && v->hasInit() ? v : nullptr;
+    };
+    const auto *star = dyn_cast<UnaryOperator>(e);
+    const VarDecl *begin = star && star->getOpcode() == UO_Deref ? hidden(star->getSubExpr()) : nullptr;
+    if (!begin)
+      return false;
+    const Expr *from = begin->getInit()->IgnoreParenImpCasts();
+    if (const auto *c = dyn_cast<CXXMemberCallExpr>(from))
+      from = c->getImplicitObjectArgument();
+    const VarDecl *range = hidden(from);
+    if (!range)
+      return false;
+    const Expr *all = range->getInit()->IgnoreImplicit()->IgnoreParenImpCasts();
+    if (const auto *r = dyn_cast<DeclRefExpr>(all))
+    {
+      const auto *v = dyn_cast<VarDecl>(r->getDecl());
+      const ASTContext &ctx = r->getDecl()->getASTContext();
+      if (!v || !v->getType()->isArrayType() || !ctx.getBaseElementType(v->getType()).isConstQualified() ||
+          !v->hasInit())
+        return false;
+      all = v->getInit()->IgnoreImplicit();
+    }
+    else if (const auto *l = dyn_cast<CXXStdInitializerListExpr>(all))
+      all = l->getSubExpr()->IgnoreImplicit();
+    const auto *list = dyn_cast<InitListExpr>(all);
+    return list && !list->hasArrayFiller() && list->getNumInits() != 0 &&
+           llvm::all_of(list->inits(), [](const Expr *x) { return isa<StringLiteral>(x->IgnoreParenImpCasts()); });
+  }
+
   auto is_terminated(const Expr *e) -> bool
   {
     if (const auto *d = dyn_cast<CXXDefaultArgExpr>(e))
       e = d->getExpr();
     e = e->IgnoreParenImpCasts();
-    if (isa<StringLiteral, PredefinedExpr>(e))
+    if (isa<StringLiteral, PredefinedExpr>(e) || is_from_literals(e))
       return true;
     if (const auto *c = dyn_cast<ConditionalOperator>(e))
       return is_terminated(c->getTrueExpr()) && is_terminated(c->getFalseExpr());
