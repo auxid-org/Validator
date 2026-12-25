@@ -59,18 +59,29 @@ namespace cli
       return static_cast<size_t>(i < a.size() ? a[i].getAsInteger().value_or(0) : 0);
     }
 
-    // The tool of the same LLVM as the compiler, because the format of the counts changes between versions.
-    auto beside(const std::string &compiler, const std::string &tool) -> std::string
+    // The path of a tool that is called like the compiler: clang++-23 has llvm-cov-23. Empty for another compiler.
+    auto with_name(const std::string &compiler, const std::string &tool) -> std::string
     {
       for (const char *name : {"clang++", "clang"})
         if (const size_t at = compiler.rfind(name); at != std::string::npos)
-          if (const std::string x = compiler.substr(0, at) + tool + compiler.substr(at + StringRef(name).size());
-              av::find_program(x))
-            return x;
-      // The compiler is often a link into LLVM's own directory, and the tools have none.
+          return compiler.substr(0, at) + tool + compiler.substr(at + StringRef(name).size());
+      return {};
+    }
+
+    // The tool of the same LLVM as the compiler, because the format of the counts changes between versions.
+    auto beside(const std::string &compiler, const std::string &tool) -> std::string
+    {
+      // The compiler is often a link into LLVM's own directory. Next to the link can be tools of another version.
       std::error_code failed;
-      const std::string x = (fs::canonical(compiler, failed).parent_path() / tool).string();
-      return !failed && av::find_program(x) ? x : tool;
+      const fs::path real = fs::canonical(compiler, failed);
+      std::vector<std::string> places;
+      if (!failed)
+        places = {with_name(real.string(), tool), (real.parent_path() / tool).string()};
+      places.push_back(with_name(compiler, tool));
+      for (const std::string &x : places)
+        if (!x.empty() && av::find_program(x))
+          return x;
+      return tool;
     }
 
     // The lines that are new since a commit, for each file. A file that Git does not know is new as a whole, and has

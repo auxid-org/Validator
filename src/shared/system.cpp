@@ -133,7 +133,7 @@ namespace av
   auto find_program(const std::string &program) -> std::optional<std::string>
   {
     if (llvm::sys::path::has_parent_path(program))
-      return program;
+      return llvm::sys::fs::can_execute(program) ? std::optional(program) : std::nullopt;
     const auto found = llvm::sys::findProgramByName(program);
     return found ? std::optional(*found) : std::nullopt;
   }

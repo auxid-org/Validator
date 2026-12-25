@@ -40,7 +40,6 @@ jobs:
           wget https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh 23
-          sudo apt-get install -y llvm-23
           sudo ln -sf /usr/bin/clang-23   /usr/bin/clang
           sudo ln -sf /usr/bin/clang++-23 /usr/bin/clang++
           clang --version

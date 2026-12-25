@@ -682,6 +682,23 @@ untested: 5 places
     code, out = run(d, "test", "--untested=--output=x")
     expect("untested with an option for Git", code == 2 and "does not know a commit" in out, out)
 
+    # The compiler can be a link, with tools of another version next to it, as in /usr/bin of Ubuntu.
+    cache = next(d.glob("out/**/CMakeCache.txt")).read_text()
+    real = pathlib.Path(re.search(r"CMAKE_CXX_COMPILER:\w+=(.+)", cache)[1])
+    links = d / "links"
+    links.mkdir()
+    (links / "clang++").symlink_to(real)
+    for tool in ("llvm-profdata", "llvm-cov"):
+        (links / tool).write_text("#!/bin/sh\necho error: another version\nexit 1\n")
+        (links / tool).chmod(0o755)
+    shutil.rmtree(d / "out")
+    with (d / "auxid.toml").open("a") as f:
+        f.write(f'\n[build]\ncmake = ["-DCMAKE_CXX_COMPILER={links}/clang++"]\n')
+    code, out = run(d, "test", "--untested", "--agent")
+    expect("untested with a linked compiler", code == 0 and "untested: " in out, out)
+    used = next(d.glob("out/**/CMakeCache.txt")).read_text()
+    expect("the linked compiler was used", "links/clang++" in used, re.findall("CMAKE_CXX_COMPILER:.*", used))
+
 
 def cases(d):
     """Runs of a program with what it should print, in a project that has no other tests."""
