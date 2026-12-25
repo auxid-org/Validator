@@ -93,7 +93,7 @@ BUILDS = [
 
 # Whether the program needs -fno-finite-loops. Without it, an endless loop may be removed, with the code after it.
 LOOPS = [
-    ("while", "auto f(unsigned x) -> int { while (true) { x += 2; } }", True),
+    ("while", "auto f(unsigned x) -> int { while (true) { x += x; } }", True),
     ("do", "auto f(unsigned x) -> unsigned { do { x += 2; } while (x != 1); return x; }", True),
     ("for", "auto f(unsigned x) -> unsigned { for (; x != 1; x += 2) {} return x; }", True),
     ("in a lambda", "auto f(unsigned x) -> unsigned { return [](unsigned y) -> unsigned { while (y != 1) y += 2; return y; }(x); }", True),

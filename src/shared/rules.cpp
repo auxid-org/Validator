@@ -79,6 +79,9 @@ namespace av
          "[[clang::suppress]] on the statement silences names with a dot, such as core.DivideZero."},
         {"link-mismatch", "Something is declared differently in two files of one program, which is undefined.",
          "Keep one declaration in a header, and include it in both files."},
+        {"lost-change", "This changes a copy, and nobody reads that copy afterwards, so the change is lost.",
+         "To change the original, take a reference: auto &item = items[i], for (auto &x : items), or a parameter "
+         "Item &item. If the copy is meant, return or use it. If neither, remove the change."},
         {"lost-flag", "A flag says that something happened, and one way out of the function does not look at it.",
          "Look at the flag before the other condition, or return where it is set."},
         {"maybe-empty",

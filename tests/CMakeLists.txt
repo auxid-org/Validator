@@ -55,7 +55,7 @@ foreach(path IN LISTS suites)
 endforeach()
 
 # Builds Auxid, twice.
-set_tests_properties(cli PROPERTIES TIMEOUT 900)
+set_tests_properties(cli proofs PROPERTIES TIMEOUT 900)
 
 # Runs programs hundreds of times, some of them one after the other.
 set_tests_properties(sanitize PROPERTIES TIMEOUT 1200)

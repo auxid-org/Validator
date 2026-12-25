@@ -72,6 +72,7 @@ A file without `AU_PROFILE` is Legacy. `--profile=strict` changes that default. 
 | [`lifetime-mismatch`](#lifetime-mismatch) | error | Strict | R11, R13 |
 | [`likely-bug`](#likely-bug) | warning | Every file | |
 | [`link-mismatch`](#link-mismatch) | error | Comparison | R36 |
+| [`lost-change`](#lost-change) | error | Strict | |
 | [`lost-flag`](#lost-flag) | warning | Strict | |
 | [`maybe-empty`](#maybe-empty) | error | Strict | R19, R22 |
 | [`missing-case`](#missing-case) | error | Strict | R24 |
@@ -836,6 +837,34 @@ auto half_or_nothing(int n) -> std::optional<int>
 ```
 
 **Fix:** return a `std::optional`, an enum, or a class that says what went wrong. **Rule:** R34.
+
+### lost-change
+
+**Reported when** a copy is changed and nobody reads it. Most often a `&` is missing, and the original was meant. A copy is a parameter by value, or a variable that is copied from something that is still there. rustc refuses the most common form, because there a value moves instead.
+
+```cpp
+struct Item
+{
+  std::string name;
+  int count = 0;
+};
+
+auto reset(std::vector<Item> &items) -> void
+{
+  for (auto item : items)
+    item.count = 0; // refused: lost-change
+}
+
+auto reset_all(std::vector<Item> &items) -> void
+{
+  for (auto &item : items)
+    item.count = 0;
+}
+```
+
+**Not reported:** a type that may lead to something outside, such as a pointer, a view, or a class with a destructor of its own, and a call of a member function that somebody wrote, because it may do more than change the object.
+
+**Fix:** take a reference. If the copy is meant, return or use it. If neither, remove the change.
 
 ### missing-case
 

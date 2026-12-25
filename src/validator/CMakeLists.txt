@@ -16,6 +16,7 @@ auxid_add_tool(auxid-validator
     chain.cpp
     common.cpp
     compliance.cpp
+    copies.cpp
     depth.cpp
     digits.cpp
     exits.cpp

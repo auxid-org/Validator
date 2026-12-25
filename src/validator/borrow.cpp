@@ -9880,6 +9880,7 @@ namespace av
     check_digits(unit, finder.functions);
     check_ranges(unit, finder.functions);
     check_flags(unit, finder.functions);
+    check_copies(unit, finder.functions);
     unit.report_arithmetic();
     if (unit.unhardened.isValid())
       unit.error(unit.unhardened, "unhardened",

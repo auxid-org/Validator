@@ -511,6 +511,8 @@ private:
   auto check_chains(Unit &unit, llvm::ArrayRef<const clang::CXXRecordDecl *> classes) -> void;
   // Warns about a flag that is set, and that nobody looks at in a case where the function is sure to leave earlier.
   auto check_flags(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
+  // Reports a copy that is changed, and that nobody reads.
+  auto check_copies(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
   // Runs those of Clang's own checks that look for wrong logic, on every file of the project.
   auto check_logic(Unit &unit) -> void;
   auto emit_unit(Unit &unit) -> void;
