@@ -190,6 +190,8 @@ namespace av
         if (n.empty())
         {
           // From C, or another library. Only what is plain data shows all there is to know.
+          if (is_only_numbers(r))
+            return "";
           if (!r->isCLike() || r->isUnion())
             return name + " is from a library that says nothing about threads";
           return members(r, name, sync);

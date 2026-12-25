@@ -303,7 +303,8 @@ public:
     auto warning(clang::SourceLocation loc, std::string rule, std::string text) -> void;
     // Notes that the program relies on `f` to stop it when it is called wrongly. Reported once per file.
     auto need_hardening(const clang::FunctionDecl *f, clang::SourceLocation loc) -> void;
-    clang::SourceLocation unhardened; // The first call to one that does not.
+    std::set<const clang::CXXRecordDecl *> foreign_types; // Classes of other libraries that Strict code here holds.
+    clang::SourceLocation unhardened;                     // The first call to one that does not.
 
     // The same for arithmetic that C++ leaves undefined: in `e` itself, or in what a library function does.
     auto need_arithmetic(const clang::Expr *e) -> void;
@@ -463,6 +464,8 @@ private:
   auto type_arguments(const clang::CXXRecordDecl *r) -> std::vector<clang::QualType>;
   // A library class that Strict code can use, because its type shows everything it holds.
   auto is_known_library(const clang::CXXRecordDecl *r) -> bool;
+  // A class of another library that is nothing but numbers.
+  auto is_only_numbers(const clang::CXXRecordDecl *r) -> bool;
 
   // What a function needs of its parameters, and of its object (-1): true for AU_NEEDS_SYNC, false for AU_NEEDS_SEND.
   struct Needs

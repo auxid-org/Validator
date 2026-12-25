@@ -548,6 +548,8 @@ auto sends() -> void
 
 **R30. Strict code only relies on Strict and Trusted files.** A function of another file is only called if somebody checked it or vouches for it. The same goes for the operators, constructors and destructors that a call runs without naming them.
 
+A class of another library is only used if it is nothing but numbers, all the way down: no pointer, reference or union, nothing `mutable`, and no code that runs when it is made without arguments, copied or destroyed. Strict code can hold it and use its public members. Its constructors with arguments are functions like any other, except for a `constexpr` variable, where the compiler works out the value and refuses undefined behavior.
+
 **R31. Trusted code says why it is right**, in a text that is not empty. If it is only right when its caller keeps a promise, it is marked, and Strict code cannot call it.
 
 ```cpp

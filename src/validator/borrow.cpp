@@ -277,6 +277,43 @@ namespace av
       return t.getNonReferenceType()->isFunctionPointerType();
     }
 
+    // True for a class of another library, such as a vector of three floats, that is nothing but numbers. Its bytes
+    // are all there is to it: no pointer that could dangle, and no code that runs when it is copied or destroyed.
+    // Strict code can hold and copy it, and use its public members. Its functions and constructors stay foreign.
+    auto is_foreign_numbers(const CXXRecordDecl *r, unsigned depth = 0) -> bool
+    {
+      if (!r || !r->hasDefinition() || depth > 16)
+        return false;
+      r = r->getDefinition();
+      if (in_std(r) || r->isDependentType() || r->isInvalidDecl() || r->isUnion() || r->isLambda() ||
+          r->isPolymorphic() || r->hasAttr<PackedAttr>() || !lifetimes_of(r).empty() ||
+          !r->getASTContext().getSourceManager().isInSystemHeader(r->getLocation()))
+        return false;
+      // Its own copy could do anything, and its own default constructor could leave numbers unset. The compiler calls
+      // both where nobody wrote a call.
+      if (!r->isTriviallyCopyable() || (r->hasDefaultConstructor() && !r->hasTrivialDefaultConstructor()))
+        return false;
+      for (const CXXMethodDecl *m : r->methods())
+        if (const auto op = m->getOverloadedOperator();
+            op == OO_New || op == OO_Array_New || op == OO_Delete || op == OO_Array_Delete || op == OO_Amp)
+          return false;
+      const auto numbers = [&](QualType t) {
+        t = t.getCanonicalType();
+        if (t.isVolatileQualified())
+          return false;
+        while (const auto *a = r->getASTContext().getAsConstantArrayType(t))
+          t = a->getElementType().getCanonicalType();
+        if (t->isAtomicType() || t->isVectorType())
+          return false;
+        return t->isArithmeticType() || t->isEnumeralType() || is_foreign_numbers(record_of(t), depth + 1);
+      };
+      return llvm::all_of(r->bases(),
+                          [&](const CXXBaseSpecifier &b) { return !b.isVirtual() && numbers(b.getType()); }) &&
+             llvm::all_of(r->fields(), [&](const FieldDecl *f) {
+               return !f->isMutable() && !f->hasAttr<PackedAttr>() && numbers(f->getType());
+             });
+    }
+
     // The library classes that Strict code can use.
     auto is_known(const CXXRecordDecl *r) -> bool
     {
@@ -3279,7 +3316,9 @@ namespace av
         if (is_exception(r))
           return bad("exception",
                      "'" + r->getQualifiedNameAsString() + "' is made to be thrown, and Strict code may not throw");
-        if (!is_known(r))
+        if (is_foreign_numbers(r))
+          m_unit.foreign_types.insert(r->getDefinition());
+        else if (!is_known(r))
           return bad("unknown-library", "'" + r->getQualifiedNameAsString() +
                                             "' is not in the validator's model of the standard library" +
                                             (!in_std(r)                      ? ""
@@ -9735,7 +9774,7 @@ namespace av
           for (const TemplateArgument &arg : s->getTemplateArgs().asArray())
             if (arg.getKind() == TemplateArgument::Type)
               if (const CXXRecordDecl *of = record_of(arg.getAsType());
-                  of && m_unit.profile_of(of) == Profile::System && !is_known(of))
+                  of && m_unit.profile_of(of) == Profile::System && !is_known(of) && !is_foreign_numbers(of))
                 return;
         Checker(m_unit, nullptr, m_lambdas).check_field_type(m_unit.ctx.getCanonicalTagType(r), loc);
         const auto slots = slots_of(m_unit.ctx.getCanonicalTagType(r));
@@ -9861,7 +9900,11 @@ namespace av
     for (const CXXRecordDecl *r : finder.classes)
       finder.check_class(r);
     for (const VarDecl *v : finder.constants)
-      if (v->hasConstantInitialization())
+      // The compiler itself works out a constexpr value, and refuses undefined behavior and unset numbers in it. So
+      // here a constructor of another library can be used.
+      if (v->isConstexpr() && is_foreign_numbers(record_of(v->getType())))
+        unit.foreign_types.insert(record_of(v->getType()));
+      else if (v->hasConstantInitialization())
         Checker(unit, nullptr, lambdas).run_constant(v->getInit(), v->getType(), false);
     for (const FunctionDecl *f : finder.functions)
     {
@@ -9941,6 +9984,11 @@ namespace av
   auto is_known_library(const CXXRecordDecl *r) -> bool
   {
     return is_known(r) && !is_stream(r);
+  }
+
+  auto is_only_numbers(const CXXRecordDecl *r) -> bool
+  {
+    return is_foreign_numbers(r);
   }
 
   auto find_unmarked(Unit &unit) -> void

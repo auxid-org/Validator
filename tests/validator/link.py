@@ -120,6 +120,22 @@ CASES = {
         },
         {"link-mismatch"},
     ),
+    "a class of another library that a macro changes": (
+        {
+            "s.hpp": "#pragma once\n#pragma GCC system_header\nstruct S {\n#ifdef BIG\n  int b;\n#endif\n  int a; };\n",
+            "a.cpp": '#define BIG\n#include "s.hpp"\n' + STRICT + "auto main() -> int { const S s{}; return s.b; }\n",
+            "b.cpp": '#include "s.hpp"\n' + STRICT + "auto other() -> int { const S s{}; return s.a; }\n",
+        },
+        {"link-mismatch"},
+    ),
+    "a class of another library whose functions a macro changes": (
+        {
+            "s.hpp": "#pragma once\n#pragma GCC system_header\nstruct S { int a;\n#ifdef BIG\n  auto f() -> int { return a; }\n#endif\n};\n",
+            "a.cpp": '#define BIG\n#include "s.hpp"\n' + STRICT + "auto main() -> int { const S s{}; return s.a; }\n",
+            "b.cpp": '#include "s.hpp"\n' + STRICT + "auto other() -> int { const S s{}; return s.a; }\n",
+        },
+        set(),
+    ),
     "an enum with other values": (
         {
             "a.cpp": STRICT + "enum class E { A, B };\nauto main() -> int { return static_cast<int>(E::B); }\n",

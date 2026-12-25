@@ -145,28 +145,10 @@ namespace av
         if (!r->isThisDeclarationADefinition() || r->isImplicit() || r->isLambda() || r->isDependentContext() ||
             r->isInvalidDecl() || !r->isExternallyVisible() || !r->getIdentifier())
           return true;
-        const QualType t = m_unit.ctx.getCanonicalTagType(r);
-        Symbol s = symbol(r, Symbol::Class, r->getQualifiedNameAsString());
-        const ASTRecordLayout &layout = m_unit.ctx.getASTRecordLayout(r);
-        s.type = std::to_string(layout.getSize().getQuantity()) + " bytes, aligned to " +
-                 std::to_string(layout.getAlignment().getQuantity());
-        s.type_id = s.type;
-        for (const CXXBaseSpecifier &b : r->bases())
-        {
-          s.type +=
-              std::string("; ") + (b.isVirtual() ? "virtual " : "") + "base " + type_text(b.getType(), m_unit.ctx);
-          s.type_id += (b.isVirtual() ? ";virtual " : ";") + name_of(b.getType());
-        }
-        for (const FieldDecl *f : r->fields())
-        {
-          s.type += "; " + type_text(f->getType(), m_unit.ctx) + " " + f->getNameAsString();
-          s.type_id += ";" + f->getNameAsString() + " " + name_of(f->getType()) + " " +
-                       std::to_string(layout.getFieldOffset(f->getFieldIndex()));
-        }
+        Symbol s = class_symbol(r);
         s.lifetimes = lifetimes_text(r);
         s.hash = pattern_of(r)->getODRHash();
-        s.defined = s.shared = true;
-        add(name_of(t), std::move(s));
+        add(name_of(m_unit.ctx.getCanonicalTagType(r)), std::move(s));
         return true;
       }
 
@@ -185,10 +167,50 @@ namespace av
         return true;
       }
 
+      // Strict relies on the members of such a class, so every file has to see the same ones. Its functions may differ.
+      auto foreign(const CXXRecordDecl *r) -> void
+      {
+        if (!r || !r->hasDefinition() || !m_foreign.insert(r->getDefinition()).second || !r->isExternallyVisible() ||
+            !r->getIdentifier())
+          return;
+        r = r->getDefinition();
+        Symbol s = class_symbol(r);
+        s.profile = Profile::Trusted;
+        add(name_of(m_unit.ctx.getCanonicalTagType(r)), std::move(s));
+        for (const CXXBaseSpecifier &b : r->bases())
+          foreign(b.getType()->getAsCXXRecordDecl());
+        for (const FieldDecl *f : r->fields())
+          foreign(m_unit.ctx.getBaseElementType(f->getType())->getAsCXXRecordDecl());
+      }
+
   private:
       Unit &m_unit;
       std::unique_ptr<MangleContext> m_mangler;
       unsigned m_object;
+      std::set<const CXXRecordDecl *> m_foreign;
+
+      auto class_symbol(const CXXRecordDecl *r) -> Symbol
+      {
+        Symbol s = symbol(r, Symbol::Class, r->getQualifiedNameAsString());
+        const ASTRecordLayout &layout = m_unit.ctx.getASTRecordLayout(r);
+        s.type = std::to_string(layout.getSize().getQuantity()) + " bytes, aligned to " +
+                 std::to_string(layout.getAlignment().getQuantity());
+        s.type_id = s.type;
+        for (const CXXBaseSpecifier &b : r->bases())
+        {
+          s.type +=
+              std::string("; ") + (b.isVirtual() ? "virtual " : "") + "base " + type_text(b.getType(), m_unit.ctx);
+          s.type_id += (b.isVirtual() ? ";virtual " : ";") + name_of(b.getType());
+        }
+        for (const FieldDecl *f : r->fields())
+        {
+          s.type += "; " + type_text(f->getType(), m_unit.ctx) + " " + f->getNameAsString();
+          s.type_id += ";" + f->getNameAsString() + " " + name_of(f->getType()) + " " +
+                       std::to_string(layout.getFieldOffset(f->getFieldIndex()));
+        }
+        s.defined = s.shared = true;
+        return s;
+      }
 
       auto symbol(const Decl *d, Symbol::Kind kind, std::string name) -> Symbol
       {
@@ -636,7 +658,10 @@ namespace av
     const SourceLocation main = sm.getLocForStartOfFile(sm.getMainFileID());
     o.strict = unit.profile_of(main) == Profile::Strict;
     o.checks = unit.arithmetic_checks(main);
-    Recorder(unit).TraverseDecl(unit.ctx.getTranslationUnitDecl());
+    Recorder recorder(unit);
+    recorder.TraverseDecl(unit.ctx.getTranslationUnitDecl());
+    for (const CXXRecordDecl *r : unit.foreign_types)
+      recorder.foreign(r);
     record_exits(unit);
   }
 
