@@ -494,6 +494,7 @@ private:
   {
     std::vector<clang::SourceLocation> pragmas;
     std::vector<std::pair<clang::SourceLocation, std::string>> unknown; // Attributes that Clang ignores.
+    std::map<clang::SourceLocation, std::string> narrowed; // Conversions that Clang says may change a number.
   };
 
   auto check_written(Unit &unit, const Written &written) -> void;

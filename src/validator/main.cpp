@@ -252,17 +252,56 @@ namespace
     }
   };
 
+  // What Clang says about an attribute that it leaves out of the syntax tree.
+  constexpr unsigned IGNORED[] = {diag::warn_unknown_attribute_ignored,
+                                  diag::warn_unknown_attribute_ignored_suggestion,
+                                  diag::warn_attribute_ignored,
+                                  diag::warn_attribute_form_ignored,
+                                  diag::warn_unhandled_ms_attribute_ignored,
+                                  diag::warn_declspec_attribute_ignored};
+
+  // A conversion nobody wrote, after which the number may be another. Left out: a changed sign, which correct code has
+  // everywhere, and a double that becomes a float, which only loses digits.
+  constexpr unsigned NARROWS[] = {diag::warn_impcast_integer_precision,
+                                  diag::warn_impcast_integer_precision_constant,
+                                  diag::warn_impcast_integer_precision_on_negation,
+                                  diag::warn_impcast_integer_64_32,
+                                  diag::warn_impcast_bitfield_precision_constant,
+                                  diag::warn_impcast_float_integer,
+                                  diag::warn_impcast_float_to_integer,
+                                  diag::warn_impcast_float_to_integer_zero,
+                                  diag::warn_impcast_float_to_integer_out_of_range,
+                                  diag::warn_impcast_literal_float_to_integer,
+                                  diag::warn_impcast_literal_float_to_integer_out_of_range};
+
+  // Turns on what Strict needs to hear, from `loc` on.
+  auto listen(DiagnosticsEngine &diags, SourceLocation loc) -> void
+  {
+    for (const unsigned id : IGNORED)
+      diags.setSeverity(id, diag::Severity::Warning, loc);
+    for (const unsigned id : NARROWS)
+      diags.setSeverity(id, diag::Severity::Warning, loc);
+  }
+
   struct Pragmas : PPCallbacks
   {
-    Pragmas(SourceManager &sm, const av::Options &options, av::Written &written, Includes &includes)
-        : sm(sm), options(options), written(written), includes(includes)
+    Pragmas(DiagnosticsEngine &diags, SourceManager &sm, const av::Options &options, av::Written &written,
+            Includes &includes)
+        : diags(diags), sm(sm), options(options), written(written), includes(includes)
     {
     }
 
+    DiagnosticsEngine &diags;
     SourceManager &sm;
     const av::Options &options;
     av::Written &written;
     Includes &includes;
+
+    // Clang calls this after it did what the pragma says, which may have been to keep quiet.
+    void PragmaDiagnostic(SourceLocation loc, StringRef, diag::Severity, StringRef) override
+    {
+      listen(diags, loc);
+    }
 
     // Does what #pragma GCC system_header at the top of an excluded file would do.
     void FileChanged(SourceLocation loc, FileChangeReason reason, SrcMgr::CharacteristicKind kind, FileID) override
@@ -288,14 +327,6 @@ namespace
       written.pragmas.push_back(loc);
     }
   };
-
-  // What Clang says about an attribute that it leaves out of the syntax tree.
-  constexpr unsigned IGNORED[] = {diag::warn_unknown_attribute_ignored,
-                                  diag::warn_unknown_attribute_ignored_suggestion,
-                                  diag::warn_attribute_ignored,
-                                  diag::warn_attribute_form_ignored,
-                                  diag::warn_unhandled_ms_attribute_ignored,
-                                  diag::warn_declspec_attribute_ignored};
 
   // Clang drops attributes that it does not know, and only a warning is left of them.
   struct UnknownAttributes : DiagnosticConsumer
@@ -329,6 +360,13 @@ namespace
         written.unknown.emplace_back(d.getLocation(), "'" + name.str() + "'");
         return;
       }
+      if (llvm::is_contained(NARROWS, d.getID()))
+      {
+        llvm::SmallString<128> text;
+        d.FormatDiagnostic(text);
+        written.narrowed.emplace(d.getLocation(), text.str().str());
+        return;
+      }
       if (quiet && level <= DiagnosticsEngine::Warning)
         return;
       DiagnosticConsumer::HandleDiagnostic(level, d);
@@ -349,12 +387,15 @@ namespace
 
     auto CreateASTConsumer(CompilerInstance &ci, StringRef) -> std::unique_ptr<ASTConsumer> override
     {
-      ci.getPreprocessor().addPPCallbacks(std::make_unique<Pragmas>(ci.getSourceManager(), options, written, includes));
+      ci.getPreprocessor().addPPCallbacks(
+          std::make_unique<Pragmas>(ci.getDiagnostics(), ci.getSourceManager(), options, written, includes));
       DiagnosticsEngine &diags = ci.getDiagnostics();
-      for (const unsigned id : IGNORED)
-        diags.setSeverity(id, diag::Severity::Warning, SourceLocation());
+      listen(diags, {});
       diags.setDiagnosticGroupWarningAsError("unknown-attributes", false);
       diags.setDiagnosticGroupWarningAsError("ignored-attributes", false);
+      for (const char *group : {"implicit-int-conversion", "constant-conversion", "shorten-64-to-32",
+                                "bitfield-constant-conversion", "float-conversion", "literal-conversion"})
+        diags.setDiagnosticGroupWarningAsError(group, false);
       const bool quiet = diags.getIgnoreAllWarnings();
       diags.setIgnoreAllWarnings(false);
       if (diags.ownsClient())

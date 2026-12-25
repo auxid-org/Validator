@@ -310,6 +310,7 @@ opus/caught_builtin.cpp:20 banned
 opus/caught_builtin.cpp:25 unchecked-call
 opus/caught_builtin.cpp:30 unsupported
 opus/caught_builtin.cpp:35 unchecked-call
+opus/caught_builtin.cpp:40 narrowing
 opus/caught_builtin.cpp:40 unchecked-call
 opus/caught_cast.cpp:15 banned
 opus/caught_cast.cpp:22 banned
@@ -628,7 +629,9 @@ opus/caught_template.cpp:56 dangling-borrow
 opus/caught_temps.cpp:100 dangling-borrow
 opus/caught_temps.cpp:105 dangling-borrow
 opus/caught_temps.cpp:111 dangling-borrow
+opus/caught_temps.cpp:111 narrowing
 opus/caught_temps.cpp:117 dangling-borrow
+opus/caught_temps.cpp:117 narrowing
 opus/caught_temps.cpp:122 dangling-borrow
 opus/caught_temps.cpp:128 unsupported
 opus/caught_temps.cpp:134 dangling-borrow
@@ -688,6 +691,7 @@ opus/hole_08b.cpp:14 dangling-borrow
 opus/hole_08c.cpp:15 invalidated-borrow
 opus/hole_09a.cpp:14 raw-pointer
 opus/hole_09b.cpp:14 raw-pointer
+opus/hole_09c.cpp:14 narrowing
 opus/hole_09c.cpp:14 raw-pointer
 opus/hole_09d.cpp:15 unsupported
 opus/hole_10a.cpp:14 maybe-empty
@@ -715,6 +719,7 @@ opus/hole_22.cpp:14 uninitialized
 opus/hole_23.cpp:14 unsupported
 opus/hole_24.cpp:15 banned
 opus/hole_25.cpp:14 missing-return
+opus/hole_25.cpp:15 narrowing
 opus/hole_26a.cpp:14 unchecked-call
 opus/hole_26b.cpp:15 unchecked-call
 opus/hole_27.cpp:14 maybe-empty

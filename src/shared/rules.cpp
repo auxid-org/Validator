@@ -85,6 +85,8 @@ namespace av
          "An empty unique_ptr, shared_ptr or function pointer must not be used, and neither may an iterator at end().",
          "Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check. "
          "If a member is never empty, write AU_INVARIANT(m_p != nullptr) in its class."},
+        {"missing-case", "A switch over an enum does nothing for some of its values.",
+         "Add a case for each value, with break where nothing is to be done."},
         {"missing-goal",
          "Nothing says what this function should do, so only its code can be checked, and not whether it is right.",
          "Write AU_EXAMPLE(f(2) == 4) or AU_ENSURES(r, r > x) at the start of its body, before anything else. Take "
@@ -118,6 +120,8 @@ namespace av
          "Take a non-const reference, or return a new value."},
         {"mutable-global", "Any function and thread can change such a global.",
          "Pass it as a parameter, or make it constexpr."},
+        {"narrowing", "A number goes into a smaller type by itself, and may become another number.",
+         "Use the larger type, or check the number first and then write static_cast."},
         {"needs-trusted", "The function is only right if its caller keeps a promise that nothing checks.",
          "Call the checked function instead, such as operator[] for get_unchecked."},
         {"not-checked", "The file was not borrow checked, so no errors in it means nothing.",
@@ -160,11 +164,13 @@ namespace av
          "anything.",
          "Move the statement to the top, or remove the side effect."},
         {"stack-probes",
-         "A function with large variables can skip the guard page at the end of the stack, and then change the variables "
+         "A function with large variables can skip the guard page at the end of the stack, and then change the "
+         "variables "
          "of another thread.",
          "Build the program, and what the validator reads, with -fstack-clash-protection.", 1},
         {"string-end",
-         "s[s.size()] is the null that ends the string. The library lets it be changed, and then the string has no end.",
+         "s[s.size()] is the null that ends the string. The library lets it be changed, and then the string has no "
+         "end.",
          "Write s.at(i) = c, which stops the program at a wrong index."},
         {"switch-default", "A default hides new values of the enum.", "List every value of the enum."},
         {"trusted-reason", "Trusted code must say why it is right.",

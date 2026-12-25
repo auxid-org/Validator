@@ -2909,6 +2909,7 @@ namespace av
       auto visit(const Stmt *s) -> void;
       auto visit_compound(const CompoundStmt *s, bool specs) -> void;
       auto visit_switch(const SwitchStmt *s) -> void;
+      auto find_missing_cases(const SwitchStmt *s) -> void;
       auto visit_range_for(const CXXForRangeStmt *s) -> void;
       auto visit_own_range(const CXXForRangeStmt *s) -> void;
       auto visit_trusted(const Stmt *s, SourceLocation loc, const std::string &reason) -> void;
@@ -8711,6 +8712,38 @@ namespace av
       return out;
     }
 
+    // A value of the enum that a switch without a default does not name.
+    auto Checker::find_missing_cases(const SwitchStmt *s) -> void
+    {
+      const auto *type = s->getCond()->IgnoreParenImpCasts()->getType()->getAsCanonical<EnumType>();
+      const EnumDecl *e = type ? type->getDecl()->getDefinition() : nullptr;
+      if (!e)
+        return;
+      std::vector<std::pair<llvm::APSInt, llvm::APSInt>> named; // From and to. Clang allows `case 1 ... 5`.
+      for (const SwitchCase *c = s->getSwitchCaseList(); c; c = c->getNextSwitchCase())
+        if (const auto *k = dyn_cast<CaseStmt>(c))
+        {
+          const auto from = k->getLHS()->EvaluateKnownConstInt(m_ctx);
+          named.emplace_back(from, k->getRHS() ? k->getRHS()->EvaluateKnownConstInt(m_ctx) : from);
+        }
+      std::vector<std::string> missing;
+      for (const EnumConstantDecl *v : e->enumerators())
+        if (llvm::none_of(named, [&](const auto &n) {
+              return llvm::APSInt::compareValues(n.first, v->getInitVal()) <= 0 &&
+                     llvm::APSInt::compareValues(v->getInitVal(), n.second) <= 0;
+            }))
+          missing.push_back(v->getNameAsString());
+      if (missing.empty())
+        return;
+      std::string names;
+      for (size_t i = 0; i < missing.size() && i < 3; ++i)
+        names += (i == 0 ? "'" : ", '") + missing[i] + "'";
+      if (missing.size() > 3)
+        names += " and " + std::to_string(missing.size() - 3) + " more";
+      m_unit.error(s->getSwitchLoc(), "missing-case",
+                   "this switch does nothing for " + names + ". Add a case for each, with break if that is right");
+    }
+
     auto Checker::visit_switch(const SwitchStmt *s) -> void
     {
       open_scope();
@@ -8755,7 +8788,10 @@ namespace av
       for (State &b : breaks.states)
         merge(std::move(b));
       if (!has_default)
+      {
+        find_missing_cases(s);
         merge(entry);
+      }
       close_scope(s->getEndLoc());
     }
 

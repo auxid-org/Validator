@@ -249,6 +249,9 @@ namespace av
     for (const auto &[loc, name] : written.unknown)
       if (unit.is_checked(loc))
         unit.error(loc, "banned", "Clang ignores the attribute " + name + ", and another compiler may not");
+    for (const auto &[loc, text] : written.narrowed)
+      if (unit.is_checked(loc))
+        unit.error(loc, "narrowing", text + ". Check the number, and write static_cast where that is meant");
     for (const SourceLocation loc : written.pragmas)
       check_pragma(unit, loc);
     for (unsigned i = 0; i < sm.local_sloc_entry_size(); ++i)

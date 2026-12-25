@@ -447,7 +447,7 @@ auto stale(std::vector<int> &v) -> int
 }
 ```
 
-**R23. Arithmetic does not leave what is defined.** Where a signed number can overflow, a divisor be zero, a shift be too long or a conversion from floating point not fit, the program has to be built so that it stops there. A value of an enum without a fixed type stays in its range. A program with a loop or a recursion that may never end has to be built with `-fno-finite-loops`, because C++ otherwise lets the compiler remove it, and the code after it. On Linux it also has to be built with `-fstack-clash-protection`, so that a function with large variables cannot skip the guard page at the end of the stack.
+**R23. Arithmetic does not leave what is defined.** Where a signed number can overflow, a divisor be zero, a shift be too long or a conversion from floating point not fit, the program has to be built so that it stops there. A value of an enum without a fixed type stays in its range. A program with a loop or a recursion that may never end has to be built with `-fno-finite-loops`, because C++ otherwise lets the compiler remove it, and the code after it. On Linux it also has to be built with `-fstack-clash-protection`, so that a function with large variables cannot skip the guard page at the end of the stack. A number goes into a smaller type only with a cast that somebody wrote.
 
 ```cpp
 enum Small
@@ -462,7 +462,7 @@ auto outside(int n) -> Small
 }
 ```
 
-**R24. Every path of a function returns a value**, and a `[[noreturn]]` function never returns.
+**R24. Every path of a function returns a value**, and a `[[noreturn]]` function never returns. A `switch` over an enum without a `default` names every value of it.
 
 ```cpp
 auto forgotten(int n) -> int
@@ -643,7 +643,7 @@ auto member(const Point &p) -> int
 | `copied-lambda` | R27 |
 | `dangling-borrow` | R3, R8, R11 |
 | `destroyed-global`, `init-order`, `mutable-global`, `unchecked-global` | R28 |
-| `enum-range`, `finite-loops`, `stack-probes`, `unchecked-arithmetic` | R23 |
+| `enum-range`, `finite-loops`, `narrowing`, `stack-probes`, `unchecked-arithmetic` | R23 |
 | `exception` | R34 |
 | `hidden-borrow`, `missing-lifetime` | R12, R14 |
 | `hidden-code`, `module`, `not-checked`, `not-instantiated`, `not-linked`, `unsupported` | R35 |
@@ -652,7 +652,7 @@ auto member(const Point &p) -> int
 | `lifetime-mismatch` | R11, R13 |
 | `maybe-empty` | R19, R22 |
 | `string-end` | R20 |
-| `missing-return` | R24 |
+| `missing-case`, `missing-return` | R24 |
 | `move-from-borrow`, `use-after-move` | R18 |
 | `mutable-from-shared` | R6 |
 | `needs-trusted`, `trusted-reason` | R31 |

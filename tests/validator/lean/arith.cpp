@@ -69,7 +69,7 @@ namespace arith
     ++r;
     r *= b;
     r >>= 1;
-    return ~r;
+    return static_cast<uint8_t>(~r);
   }
 
   auto narrow_signed(int8_t a, int8_t b) -> int8_t
@@ -78,7 +78,7 @@ namespace arith
     int8_t r = a;
     r += b;
     r--;
-    return -r;
+    return static_cast<int8_t>(-r);
   }
 
   auto casts(int32_t a, int64_t b) -> int64_t

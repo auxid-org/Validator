@@ -74,6 +74,7 @@ A file without `AU_PROFILE` is Legacy. `--profile=strict` changes that default. 
 | [`link-mismatch`](#link-mismatch) | error | Comparison | R36 |
 | [`lost-flag`](#lost-flag) | warning | Strict | |
 | [`maybe-empty`](#maybe-empty) | error | Strict | R19, R22 |
+| [`missing-case`](#missing-case) | error | Strict | R24 |
 | [`missing-goal`](#missing-goal) | warning | Strict, with `--inputs` | |
 | [`missing-lifetime`](#missing-lifetime) | error | Strict | R12, R14 |
 | [`missing-mark`](#missing-mark) | warning | Trusted code | A1 |
@@ -84,6 +85,7 @@ A file without `AU_PROFILE` is Legacy. `--profile=strict` changes that default. 
 | [`move-from-borrow`](#move-from-borrow) | error | Strict | R18 |
 | [`mutable-from-shared`](#mutable-from-shared) | error | Strict | R6 |
 | [`mutable-global`](#mutable-global) | error | Strict | R28 |
+| [`narrowing`](#narrowing) | error | Strict | R23 |
 | [`needs-trusted`](#needs-trusted) | error | Strict | R31 |
 | [`not-checked`](#not-checked) | warning, or error with `--compliance=error` | Standard and Legacy files | R35 |
 | [`not-compliant`](#not-compliant) | warning, or error with `--compliance=error` | Every file, unless `--compliance=off` | |
@@ -834,6 +836,53 @@ auto half_or_nothing(int n) -> std::optional<int>
 ```
 
 **Fix:** return a `std::optional`, an enum, or a class that says what went wrong. **Rule:** R34.
+
+### missing-case
+
+**Reported when** a `switch` over an enum has no `default` and names not every value. For the others it does nothing, which is easy to miss when somebody adds a value. rustc refuses this too.
+
+```cpp
+enum class Light
+{
+  Red,
+  Green,
+  Off,
+};
+
+auto drives(Light l) -> bool
+{
+  switch (l) // refused: missing-case
+  {
+  case Light::Red:
+    return false;
+  case Light::Green:
+    return true;
+  }
+  return false;
+}
+```
+
+**Fix:** add a case for each value, with `break` where nothing is to be done. For an enum of a library, a `default` is fine as well. **Rule:** R24.
+
+### narrowing
+
+**Reported when** a number goes into a type by itself that may not hold it: a larger integer into a smaller one, or a floating-point number into an integer. The value then changes without a word. It comes from Clang, which knows some limits: `n & 0xff` fits into a `std::uint8_t`. A pragma does not turn it off.
+
+**Not reported:** a signed number that becomes an unsigned one or the other way round, because correct code does that everywhere, `x += y` of two integers, and a `double` that becomes a `float`.
+
+```cpp
+auto length(const std::vector<int> &v) -> int
+{
+  return v.size(); // refused: narrowing
+}
+
+auto length_said(const std::vector<int> &v) -> int
+{
+  return static_cast<int>(v.size());
+}
+```
+
+**Fix:** use the larger type. If the number is known to fit, or was checked, write `static_cast`. **Rule:** R23.
 
 ### switch-default
 
