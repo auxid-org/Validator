@@ -4,6 +4,8 @@
 #include <auxid/validator.hpp>
 #include <memory>
 #include <span>
+#include <utility>
+#include <vector>
 import auxid;
 
 AU_PROFILE(strict);
@@ -38,3 +40,91 @@ template class au::Function<auto(int)->int>;
 template class au::SendFunction<auto(int)->int>;
 template class au::ThreadT<true>;
 template class au::ThreadT<false>;
+
+template class au::containers::SpscQueue<int, 4>;
+template class au::containers::SpscQueue<au::String, 4>;
+
+namespace
+{
+  struct Counted : au::RefCounted
+  {
+    int value = 0;
+  };
+
+  struct Hidden
+  {
+protected:
+    explicit Hidden(int n) : value(n)
+    {
+    }
+
+public:
+    int value;
+  };
+} // namespace
+
+template class au::memory::IntrusiveArc<Counted>;
+
+namespace
+{
+  // Function templates, which only a use instantiates.
+  template<typename V> auto use_vec(V &v) -> V
+  {
+    using Size = typename V::size_type;
+    au::reserve_exact(v, Size{4});
+    au::reserve_at_least(v, Size{8});
+    au::push(v, 1);
+    const int two = 2;
+    au::push(v, two);
+    au::pop(v);
+    return au::clone(v);
+  }
+
+  auto use_vecs() -> void
+  {
+    std::vector<int> std_numbers;
+    static_cast<void>(use_vec(std_numbers));
+    static_cast<void>(au::as_span(std_numbers).size());
+    static_cast<void>(au::as_span(std::as_const(std_numbers)).size());
+    au::CompactVec<int> numbers;
+    static_cast<void>(use_vec(numbers));
+  }
+
+  auto use_options() -> void
+  {
+    const au::containers::Option<int> some{1};
+    static_cast<void>(some.value_or(2));
+    static_cast<void>(some.map([](const int &i) -> int { return i / 2; }));
+  }
+
+  auto use_tables() -> void
+  {
+    au::HashMap<au::String, int> map;
+    static_cast<void>(map.get(au::StringView("a")).is_some());
+    static_cast<void>(map.get_mut(au::StringView("a")).is_some());
+    static_cast<void>(map.erase(au::StringView("a")));
+    au::HashSet<au::String> set;
+    static_cast<void>(set.erase(au::StringView("a")));
+    static_cast<void>(au::String("a") + au::StringView("b") == au::String("ab"));
+  }
+
+  auto use_owners() -> void
+  {
+    static_cast<void>(au::memory::make_box_protected<Hidden>(1));
+    static_cast<void>(au::memory::make_arc_protected<Hidden>(1));
+  }
+
+  auto use_threads(const au::Mutex<int> &number, const au::ConditionVariable &changed) -> void
+  {
+    auto guard = number.lock();
+    changed.wait(guard);
+    changed.wait(guard, [](const int &n) -> bool { return n > 0; });
+  }
+
+  auto use_logger(au::Logger &logger) -> void
+  {
+    logger.debug("{}", 1);
+    logger.info("{}", 1);
+    logger.warn("{}", 1);
+  }
+} // namespace
