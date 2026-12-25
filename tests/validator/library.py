@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Checks Auxid itself as Strict. Projects believe what it says about its borrows, so this has to hold.
+
+usage: library.py <auxid-validator>
+"""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from common import CLANG, ROOT
+
+TOOL = sys.argv[1]
+AUXID = ROOT / "libauxid"
+INSTANCES = pathlib.Path(__file__).resolve().parent / "library/instances.cpp"
+
+
+def run(*command):
+    done = subprocess.run([str(c) for c in command], capture_output=True, text=True, cwd=AUXID)
+    return done.returncode, done.stdout + done.stderr
+
+
+with tempfile.TemporaryDirectory() as made:
+    build = pathlib.Path(made).resolve()
+    c_compiler = re.sub(r"clang\+\+(?=[^/]*$)", "clang", CLANG)
+    for step in (["cmake", "-S", AUXID, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug", "-DAuxid_BUILD_TESTS=ON",
+                  "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_CXX_FLAGS=-D__auxid_validator__",
+                  f"-DCMAKE_CXX_COMPILER={CLANG}", f"-DCMAKE_C_COMPILER={c_compiler}"],
+                 ["cmake", "--build", build]):
+        code, out = run(*step)
+        if code != 0:
+            sys.exit(f"Auxid does not build:\n{out[-3000:]}")
+
+    # The instances are compiled like one of the tests.
+    commands = json.loads((build / "compile_commands.json").read_text())
+    like = next(c for c in commands if c["file"].endswith("memory/arena.cpp"))
+    commands.append({**like, "file": str(INSTANCES), "command": like["command"].replace(like["file"], str(INSTANCES))})
+    (build / "compile_commands.json").write_text(json.dumps(commands))
+
+    # format.hpp only stands in for the parts of std that fmt names.
+    code, out = run(TOOL, "check", "--profile=strict", "--compliance=off", "--exclude=include/auxid/vendor/",
+                    "--exclude=src/h/vendor/", "--exclude=include/auxid/format.hpp", "-p", build, *sorted(AUXID.glob("src/ixx/*.ixx")),
+                    *sorted(AUXID.glob("src/cpp/*.cpp")), *sorted(AUXID.glob("tests/cpp/**/*.cpp")), INSTANCES)
+
+# The tests are only there for the templates that they use. They need not be Strict themselves.
+inside = re.compile(r"(?:libauxid/|^)((?:src|include)/\S+: error: .*)|(instances\.cpp:\S+ error: .*)", re.M)
+problems = sorted({a or b for a, b in inside.findall(out)})
+checked = re.search(r"(\d+) Strict functions checked", out)
+if not checked or int(checked[1]) < 2500:
+    problems.append(f"too little was checked:\n{out[-2000:]}")
+print(f"{checked[1] if checked else 0} functions checked, {len(problems)} problems")
+print("\n".join(problems))
+sys.exit(bool(problems))

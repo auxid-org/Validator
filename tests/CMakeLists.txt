@@ -38,6 +38,7 @@ set(suites
     validator/inputs
     validator/hints
     validator/arithmetic
+    validator/library
     validator/link
 )
 
