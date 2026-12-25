@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 import auxid;
 
@@ -158,4 +159,37 @@ public:
 private:
     au::StringView AU_IN(a) m_text;
   };
+} // namespace
+
+namespace
+{
+  using Either = std::variant<int, au::String>;
+
+  auto use_match(const Either &AU_IN(a) one) -> au::StringView AU_IN(a)
+  {
+    const int n = au::match(
+        one, [](int x) -> int { return x; }, [](const au::String &) -> int { return 0; });
+    return au::match(
+        one, [n](int) -> au::StringView { return n == 0 ? "zero" : "number"; },
+        [](const au::String &s) -> au::StringView { return s; });
+  }
+
+  auto use_match_to_change(Either &one) -> void
+  {
+    au::match(
+        one, [](au::String &s) -> void { s = "changed"; }, [](int &x) -> void { x = 1; });
+  }
+
+  auto use_parts(au::Vec<au::String> &names) -> void
+  {
+    au::with_two_elements(names, 0, 1, [](au::String &a, const au::String &b) -> void { a += b; });
+    au::with_split_at(names, 1,
+                      [](au::Span<au::String> a, au::Span<au::String> b) -> void { a[0] += b[0]; });
+  }
+
+  auto use_cell(const au::Cell<int> &count) -> int
+  {
+    count.set(count.get() + 1);
+    return count.get();
+  }
 } // namespace

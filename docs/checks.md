@@ -692,7 +692,7 @@ auto to_new(int n) -> New
 | `reinterpret_cast`, `const_cast`, `dynamic_cast`, and C casts that do the same | `std::bit_cast` of a value |
 | A cast between references or pointers, except to the same type, to a base class, or to `void *` | A value, or a virtual function |
 | `static_cast<Base &&>(x)`, which moves only a part of `x`. The same with the whole type counts as `std::move` | `std::move` |
-| A `mutable` member | A function that is not `const` |
+| A `mutable` member | A function that is not `const`, or Auxid's `Cell`, `Atomic` or `Mutex` |
 | A `unique_ptr` or `shared_ptr` that would be deleted as another type without a virtual destructor, or by another deleter | A virtual destructor |
 | `[[assume(...)]]` | Nothing |
 | A packed class, by attribute, pragma or flag | Members of the type in the file, and a copy |

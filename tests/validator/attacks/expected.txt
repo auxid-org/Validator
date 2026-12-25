@@ -52,7 +52,6 @@ neon/caught_lambdas.cpp:148 dangling-borrow
 neon/caught_lambdas.cpp:157 dangling-borrow
 neon/caught_lambdas.cpp:171 dangling-borrow
 neon/caught_lambdas.cpp:185 dangling-borrow
-neon/caught_lambdas.cpp:187 dangling-borrow
 neon/caught_lambdas.cpp:193 dangling-borrow
 neon/caught_lambdas.cpp:203 move-from-borrow
 neon/caught_lambdas.cpp:204 maybe-empty
@@ -64,7 +63,6 @@ neon/caught_lambdas.cpp:247 dangling-borrow
 neon/caught_lambdas.cpp:37 dangling-borrow
 neon/caught_lambdas.cpp:50 dangling-borrow
 neon/caught_lambdas.cpp:63 dangling-borrow
-neon/caught_lambdas.cpp:69 dangling-borrow
 neon/caught_lambdas.cpp:87 dangling-borrow
 neon/caught_lambdas.cpp:95 copied-lambda
 neon/caught_lifetimes.cpp:103 lifetime-mismatch
@@ -488,7 +486,6 @@ opus/caught_lamself.cpp:22 conflicting-borrow
 opus/caught_lamself.cpp:28 conflicting-borrow
 opus/caught_lamself.cpp:33 lifetime-mismatch
 opus/caught_lamself.cpp:34 dangling-borrow
-opus/caught_lamself.cpp:39 dangling-borrow
 opus/caught_lamself.cpp:39 lifetime-mismatch
 opus/caught_lamself.cpp:45 missing-lifetime
 opus/caught_lamself.cpp:46 missing-lifetime

@@ -288,6 +288,9 @@ It is about borrows and raw pointers, and not about how a program is built. Writ
 - To keep something to call, such as an event handler, use `Function<auto(StringView)->bool>`, not `std::function`. To own any class derived from `Shape`, use `DynBox<Shape>`.
 - An overflow ends the program. For numbers from outside, use `checked_add`, `checked_mul`, `checked_cast<u32>(x)` and the like. They return an error.
 - A function that takes text takes a `StringView`. A `String` turns into one by itself.
+- For one of several types, use a `std::variant` and `match(shape, [](const Circle &c) -> f64 {...}, [](const Square &s) -> f64 {...})`, not `std::visit`. It needs exactly one case for each type, and all return the same type.
+- To change two elements of one container together: `with_two_elements(items, i, j, [&](Item &a, Item &b) -> void {...})`. It ends the program if `i == j`, so check that first. `with_split_at(items, count, ...)` gives the first `count` and the rest.
+- A number that `const` functions change too, such as a count, is a `Cell<u64>` with `get()` and `set(x)`, not `mutable`. For more than one thread it is an `Atomic<u64>`.
 - Where running out of memory must not end the program, use `try_reserve`, `try_push_back`, `try_append` and `try_insert`. They return an error.
 - If a class or a result keeps a reference or a view, say what it comes from: `AU_LIFETIME(a)` on the class, `AU_IN(a)` on the member, parameter or result.
 - `import auxid;` brings no macros. A file that uses `AU_LIFETIME`, `AU_IN`, `AU_REQUIRES` or `AU_TRY` needs `#include <auxid/macros.hpp>` before its imports, and one that uses `std::` needs its header there too, such as `<algorithm>` or `<memory>`. In a module, that goes between `module;` and the line that names the module:

@@ -1721,6 +1721,16 @@ namespace av
       }
     };
 
+    // Whether this is a container with elements by number, for the advice in a message.
+    auto is_sequence(const Place &p) -> bool
+    {
+      if (!p.root)
+        return false;
+      const CXXRecordDecl *r =
+          record_of((p.path.empty() ? p.root->type : p.path.back()->getType()).getNonReferenceType());
+      return r && llvm::is_contained({"vector", "array", "CompactVec", "TinyVec"}, r->getName());
+    }
+
     auto overlaps(const Place &a, const Place &b) -> bool
     {
       if (a.root != b.root || a.deref != b.deref)
@@ -1773,20 +1783,70 @@ namespace av
         look_inside(f->getType(), in);
     }
 
+    // A view or pointer to plain numbers. std::nullopt if it is something else.
+    auto leads_to_numbers(QualType t) -> std::optional<bool>
+    {
+      const CXXRecordDecl *r = record_of(t);
+      if (t->isPointerType())
+        return t->getPointeeType()->isArithmeticType();
+      if (r && is_view(r))
+        return cast<ClassTemplateSpecializationDecl>(r)->getTemplateArgs()[0].getAsType()->isArithmeticType();
+      return std::nullopt;
+    }
+
+    // A class of the library with nothing but such views in it, and so with no number that one could refer to.
+    auto only_leads_to_numbers(QualType t) -> bool
+    {
+      t = t.getCanonicalType();
+      if (const auto numbers = leads_to_numbers(t))
+        return *numbers;
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || !in_std(r) || !is_modelled(r))
+        return false;
+      const auto inside = elements_of(r);
+      return !inside.empty() && llvm::all_of(inside, only_leads_to_numbers);
+    }
+
+    // True for a type in which everything is a number, or a view or pointer to numbers. A pointer to `void` is not,
+    // since it may lead to anything.
+    auto only_numbers(QualType t) -> bool
+    {
+      t = t.getCanonicalType();
+      if (t->isArithmeticType() || t->isEnumeralType())
+        return true;
+      if (const auto *array = t->getAsArrayTypeUnsafe())
+        return only_numbers(array->getElementType());
+      if (const auto numbers = leads_to_numbers(t))
+        return *numbers;
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || !r->hasDefinition() || r->isLambda())
+        return false;
+      if (in_std(r))
+        return is_modelled(r) && llvm::all_of(elements_of(r), only_numbers);
+      r = r->getDefinition();
+      return !r->isPolymorphic() &&
+             llvm::all_of(r->bases(), [](const CXXBaseSpecifier &b) { return only_numbers(b.getType()); }) &&
+             llvm::all_of(r->fields(), [](const FieldDecl *f) { return only_numbers(f->getType()); });
+    }
+
+    // True for a lambda without captures. Nothing is in it that a view of numbers could refer to.
+    auto is_empty_lambda(QualType t) -> bool
+    {
+      const CXXRecordDecl *r = record_of(t.getNonReferenceType());
+      return r && r->isLambda() && r->captures().empty();
+    }
+
     // True for something that holds borrows, but can never lead to itself. A view or pointer to plain numbers is one,
-    // and so is an object whose views have nothing in it to refer to.
+    // so is a list of them, and so is an object whose views have nothing in it to refer to.
     auto never_self(QualType t) -> bool
     {
       t = t.getNonReferenceType().getCanonicalType();
-      QualType to;
+      if (const auto numbers = leads_to_numbers(t))
+        return *numbers;
       const CXXRecordDecl *r = record_of(t);
-      if (t->isPointerType())
-        to = t->getPointeeType();
-      else if (r && is_view(r))
-        to = cast<ClassTemplateSpecializationDecl>(r)->getTemplateArgs()[0].getAsType();
-      if (!to.isNull())
-        return to->isArithmeticType();
-      if (!r || in_std(r) || r->isLambda())
+      if (r && in_std(r))
+        return only_leads_to_numbers(t);
+      if (!r || r->isLambda())
         return false;
       Insides in;
       look_inside(t, in);
@@ -1922,6 +1982,11 @@ namespace av
       bool self_written = false;
       std::set<unsigned> keeps_outer; // Parameters that something captured, or another parameter, may go on to borrow.
       std::set<unsigned> keeps_slots; // Parameters whose borrows are kept there.
+      bool returns_own = true;        // Whether its result may borrow one of its own copies.
+      // Whether its result is only good for as long as nobody calls or changes the lambda. If not, what the result may
+      // refer to is only read, and lives outside.
+      bool result_is_tied = true;
+      bool keeps_own = true; // Whether a borrow of its own copies may be kept there, by a lambda that it calls.
       std::set<std::string> found;
       std::vector<Diagnostic>
           diagnostics; // Reported again at each use, because a loop throws away what its first rounds report.
@@ -2025,6 +2090,7 @@ namespace av
       const Expr *m_alone = nullptr;    // A statement of its own, whose value nobody uses.
       const Expr *m_accessed = nullptr; // An element of an array that is read or written, not only named.
       const Expr *m_parsed = nullptr;   // A std::from_chars of which only `ec` is used.
+      bool m_returns_own = false;       // The same for the result, if it is one of the lambda's own copies.
       Ids m_escaped;                    // What the body leaves in something that outlives the call.
       bool m_making = false;            // A constructor has not reached its body yet.
       bool m_unsettled = false;         // *this may have been moved from, so what its class promises may not hold.
@@ -2103,6 +2169,18 @@ namespace av
         for (unsigned i = 0; i < m_f->getNumParams(); ++i)
           if (m_f->getParamDecl(i)->getType()->isReferenceType())
             with(m_sig.params[i], m_f->getParamDecl(i)->getType());
+        // Callers also count what a lambda gives, whatever the lifetimes say.
+        for (unsigned i = 0; i < m_f->getNumParams(); ++i)
+        {
+          const QualType t = m_f->getParamDecl(i)->getType();
+          const Borrowed gives = gives_borrow(t);
+          const bool object_gives = called_gives_borrow(t);
+          if (gives.any || object_gives)
+            for (const auto &[_, held] : m_sig.params[i].slots)
+              add(ids, region_ids(held));
+          if (t->isReferenceType() && (gives.tied || object_gives))
+            add(ids, region_ids({m_sig.params[i].outer}));
+        }
         return ids;
       }
 
@@ -2126,8 +2204,11 @@ namespace av
           }
           if (end.call >= 0 && end.call == m_call)
           {
-            m_unit.error(loc, "conflicting-borrow",
-                         what + " is passed twice to one call, and at least one of them can change it", notes);
+            m_unit.error(
+                loc, "conflicting-borrow",
+                what + " is passed twice to one call, and at least one of them can change it" +
+                    (is_sequence(m_loans[id].place) ? ". For two different elements, Auxid has with_two_elements" : ""),
+                notes);
             continue;
           }
           const char *how = "changed";
@@ -2646,6 +2727,17 @@ namespace av
         }
       }
 
+      // A result with views of numbers does not borrow a lambda that has nothing in it.
+      auto forget_empty_lambdas(Result &r, QualType type) -> void
+      {
+        if (r.glvalue || !only_numbers(type))
+          return;
+        for (auto &[_, ids] : r.value.slots)
+          std::erase_if(ids, [&](int id) {
+            return id >= 0 && m_loans[id].place.path.empty() && is_empty_lambda(m_loans[id].place.root->type);
+          });
+      }
+
       // A lambda made by a call holds borrows like one made here.
       auto returns_lambda(QualType t, const Result &r) -> void
       {
@@ -2703,6 +2795,16 @@ namespace av
       auto facts(const CXXMethodDecl *op) -> const LambdaFacts &;
       auto check_later(const FunctionDecl *f, ArrayRef<const Expr *> args, SourceLocation loc) -> void;
       auto keeps(QualType t) -> bool;
+
+      struct Borrowed
+      {
+        bool any = false;
+        bool tied = false; // See LambdaFacts::result_is_tied.
+        bool own = false;  // It may be of the lambda's own copies.
+      };
+
+      auto gives_borrow(QualType t) -> Borrowed;
+      auto called_gives_borrow(QualType t) -> bool;
       auto use_lambda_type(QualType t) -> void;
       auto note_lambdas(QualType t, const Ids &ids) -> void;
       auto handed(QualType to, ArrayRef<const Expr *> args, SourceLocation loc) -> void;
@@ -3982,7 +4084,9 @@ namespace av
       if (field->getParent()->isUnion())
         m_unit.error(at->getExprLoc(), "banned", "nothing checks which member of a union is in use");
       if (field->isMutable())
-        m_unit.error(at->getExprLoc(), "banned", "a mutable field can change behind a shared borrow");
+        m_unit.error(
+            at->getExprLoc(), "banned",
+            "a mutable field can change behind a shared borrow. Auxid's Cell, Atomic and Mutex can do that safely");
       const Shape shape =
           shape_of(pattern_of(field)->getType(), field->getType(), [](const char *) { return std::string(); });
       const Slots owner = std::move(r.value.slots);
@@ -5655,6 +5759,8 @@ namespace av
         self = record_of(object->getType());
 
       const StringRef n = name;
+      if (full == "std::visit" || (n == "visit" && self && std_name(self) == "variant"))
+        return "Auxid's match(variant, cases...) does the same and is checked";
       if (listed(Names::HiddenRule, name) || n.starts_with("emplace") || n.starts_with("destroy") ||
           n.starts_with("uninitialized_") || n.starts_with("start_lifetime") || n.ends_with("_for_overwrite") ||
           StringRef(full).contains("::ranges::") || f->isVariadic())
@@ -6103,6 +6209,9 @@ namespace av
       m_call = m_calls++;
       std::map<std::string, Ids> env;
       std::vector<Value> held;
+      // The callee may return what a lambda gave it, or leave it in what it can change. Nobody may have checked its
+      // body with this lambda, so do not count on what its lifetimes say.
+      Ids given;
       const auto bind = [&](Result &r, const Shape &shape, QualType type, QualType from, bool mut, bool by_ref,
                             SourceLocation where) {
         Value v;
@@ -6118,6 +6227,18 @@ namespace av
         for (const auto &[s, names] : shape.slots)
           for (const auto &n : names)
             add(env[n], v.slots[s]);
+        const Borrowed gives = gives_borrow(type);
+        const bool object_gives = !(has_self && held.empty()) && called_gives_borrow(type);
+        if (gives.any || object_gives)
+        {
+          add(given, all_of(v.slots));
+          if (gives.tied || object_gives)
+            add(given, v.outer);
+          if (!by_ref && gives.own && !result.isNull() && !slots_of(result).empty() && !holds_lambda(result))
+            m_unit.error(where, "dangling-borrow",
+                         "this lambda returns a borrow of its own copy, and is gone when the function returns that. "
+                         "Capture by reference");
+        }
         held.push_back(std::move(v));
       };
 
@@ -6156,6 +6277,8 @@ namespace av
         for (const auto &[slot, names] : shape.slots)
           for (const auto &n : names)
             add(s[slot], env[n]);
+        for (auto &[_, ids] : s)
+          add(ids, given);
         if (s.empty())
           return;
         if (!r.place)
@@ -6194,6 +6317,11 @@ namespace av
       for (const auto &[s, names] : sig.result.slots)
         for (const auto &n : names)
           add(out.value.slots[s], env[n]);
+      if (result->isReferenceType())
+        add(out.value.outer, given);
+      for (auto &[_, ids] : out.value.slots)
+        add(ids, given);
+      forget_empty_lambdas(out, result);
       if (is_mutable_span(result))
         mark_mutable(all_of(out.value.slots));
       returns_lambda(result, out);
@@ -6432,6 +6560,15 @@ namespace av
       f.self_written = body.m_this && body.m_written.count(body.m_this);
       f.keeps_outer.clear();
       f.keeps_slots.clear();
+      f.returns_own = body.m_returns_own;
+      f.result_is_tied = f.returns_own || !op->isConst() || !f.written.empty() || f.self_written ||
+                         llvm::any_of(op->getParent()->captures(), [](const LambdaCapture &c) {
+                           if (!c.capturesVariable())
+                             return c.getCaptureKind() == LCK_StarThis;
+                           const QualType t = c.getCapturedVar()->getType();
+                           return holds_mutable(t) || holds_lambda(t);
+                         });
+      f.keeps_own = body.m_escaped.count(body.region("<closure>")) != 0;
       for (unsigned i = 0; i < body.m_sig.params.size(); ++i)
       {
         const Shape &p = body.m_sig.params[i];
@@ -6470,6 +6607,48 @@ namespace av
         else
           look(r->getLambdaCallOperator());
       return may;
+    }
+
+    // How calling a lambda inside a type may give a borrow, or something that holds one.
+    auto Checker::gives_borrow(QualType t) -> Borrowed
+    {
+      Borrowed all;
+      const auto look = [&](const FunctionDecl *f) {
+        const QualType result = f->getReturnType();
+        if (!result->isReferenceType() && slots_of(result).empty())
+          return;
+        const LambdaFacts &known = facts(cast<CXXMethodDecl>(f));
+        all.any = true;
+        all.tied |= known.result_is_tied;
+        all.own |= known.returns_own;
+      };
+      for (const CXXRecordDecl *r : lambdas_in(t))
+        if (const FunctionTemplateDecl *generic = r->getDependentLambdaCallOperator())
+        {
+          for (const FunctionDecl *f : generic->specializations())
+            if (f->getBody())
+              look(f);
+        }
+        else
+          look(r->getLambdaCallOperator());
+      return all;
+    }
+
+    // The same for an object of a class with an operator() that somebody wrote.
+    auto Checker::called_gives_borrow(QualType t) -> bool
+    {
+      const CXXRecordDecl *r = record_of(t.getNonReferenceType());
+      if (!r || r->isLambda() || in_std(r) || !r->hasDefinition())
+        return false;
+      return llvm::any_of(r->lookup(m_ctx.DeclarationNames.getCXXOperatorName(OO_Call)), [&](const NamedDecl *d) {
+        const FunctionDecl *f = d->getAsFunction();
+        const QualType result = f ? f->getReturnType() : QualType();
+        if (!f || record_of(result.getNonReferenceType()) == r)
+          return true;
+        // Without members, there is nothing in it that it could give.
+        return !r->isEmpty() &&
+               (isa<FunctionTemplateDecl>(d) || result->isReferenceType() || !slots_of(result).empty());
+      });
     }
 
     // What a parameter marked AU_CALLED_LATER gets. Whoever calls it only sees the types of its parameters and result.
@@ -6686,6 +6865,7 @@ namespace av
       Ids targets; // What it was given to change.
       Ids passed;
       Ids given; // What the result could borrow.
+      Ids shown; // What a lambda that the body calls could get.
       for (size_t i = 0; i < values.size(); ++i)
       {
         const QualType t = i == 0 ? QualType() : f->getParamDecl(i - 1)->getType();
@@ -6702,7 +6882,10 @@ namespace av
         if (i != 0 && mutable_target(t))
           add(targets, v.outer);
         add(passed, all_of(v.slots));
-        add(given, v.outer);
+        if (i != 0 || known.result_is_tied)
+          add(given, v.outer);
+        if (i != 0 || known.keeps_own)
+          add(shown, v.outer);
         held.push_back(std::move(v));
       }
       for (const auto &v : held)
@@ -6710,9 +6893,10 @@ namespace av
       m_call = outer_call;
 
       add(given, passed);
+      add(shown, passed);
       const Slots everything = {{"", stored}};
       flow(inside, stored, false);
-      flow(passed, given, true);
+      flow(passed, shown, true);
       store_through(targets, everything, m_ctx.VoidPtrTy, nullptr);
       if (!f->isConst())
       {
@@ -6937,6 +7121,7 @@ namespace av
       alive(kept_by_lambdas, loc);
       if (m_lambda)
       {
+        m_returns_own |= result.outer.count(region("<closure>")) || all_of(result.slots).count(region("<closure>"));
         add(m_escaped, kept_by_lambdas);
         // Only a result may borrow from the lambda itself, because the caller accounts for that.
         const auto kept = [&](const Root *root) {
@@ -9599,7 +9784,9 @@ namespace av
           if (const CXXRecordDecl *in = record_of(t); in && in->isUnion() && trusted_reason(in))
             continue;
           if (f->isMutable() && !trusted_reason(f))
-            m_unit.error(f->getLocation(), "banned", "a mutable field can change behind a shared borrow");
+            m_unit.error(
+                f->getLocation(), "banned",
+                "a mutable field can change behind a shared borrow. Auxid's Cell, Atomic and Mutex can do that safely");
           const auto says_static = [](const FieldDecl *x) {
             const Shape shape =
                 shape_of(pattern_of(x)->getType(), x->getType(), [](const char *) { return std::string(); });
