@@ -59,10 +59,20 @@ namespace av
     return units;
   }
 
+  static Unit *current = nullptr; // The one that unit_number() counts.
+
+  auto is_foreign(const Decl *d) -> bool
+  {
+    return d->getASTContext().getSourceManager().isInSystemHeader(d->getLocation()) ||
+           (current && &current->ctx == &d->getASTContext() &&
+            current->origin_of(d->getLocation()) == Origin::Excluded);
+  }
+
   Unit::Unit(ASTContext &ctx, Sema &sema, const CodeGenOptions &codegen, Results &results, const Options &options)
       : ctx(ctx), sema(sema), codegen(codegen), results(results), options(options)
   {
     ++units;
+    current = this;
     read_profiles(ctx.getTranslationUnitDecl());
   }
 

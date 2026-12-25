@@ -431,6 +431,10 @@ private:
   // address of its ASTContext does not tell, because the next one can get the same address.
   auto unit_number() -> unsigned;
 
+  // True for code of another library: a system header, or a file of --exclude. Clang also treats those as system
+  // headers, but forgets it when they come through a module.
+  auto is_foreign(const clang::Decl *d) -> bool;
+
   // The lifetimes that a declaration states or implies, for comparing it with another one.
   auto lifetimes_text(const clang::FunctionDecl *f) -> std::string;
   auto lifetimes_text(const clang::VarDecl *v) -> std::string;

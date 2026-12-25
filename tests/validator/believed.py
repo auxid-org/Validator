@@ -105,4 +105,26 @@ auto f(const Owns &) -> void {}
     ok = lines == [(3, "hidden-borrow"), (4, "hidden-borrow")]
     bad += not ok
     print(("ok: " if ok else "FAIL: ") + "a hidden borrow" + ("" if ok else f"\n{lines}\n{done.stdout}"))
+
+# Numbers of another library are known as such when they come through a module too.
+with tempfile.TemporaryDirectory() as tmp:
+    here = pathlib.Path(tmp).resolve()
+    (here / "far").mkdir()
+    (here / "far/vec.hpp").write_text("#pragma once\nnamespace far { struct Vec { float x, y; }; struct Text { const char *p; }; }\n")
+    (here / "shapes.cppm").write_text('module;\n#include "far/vec.hpp"\n' + HEAD + "export module shapes;\nAU_PROFILE(strict);\n"
+                                      "export struct Point { far::Vec at; };\nexport using Name = far::Text;\n")
+    (here / "main.cpp").write_text(HEAD + "import shapes;\nAU_PROFILE(strict);\n"
+                                   "auto x_of(const Point &p) -> float { return p.at.x; }\nauto f(const Name &) -> void {}\n")
+    commands = [{"directory": str(here), "file": str(here / file),
+                 "arguments": [*BASE, *ALL, "-I.", *extra, "-o", f"{file}.o", "-c", str(here / file)]}
+                for file, extra in (("shapes.cppm", ["-x", "c++-module", "-fmodule-output=shapes.pcm"]),
+                                    ("main.cpp", ["-fmodule-file=shapes=shapes.pcm"]))]
+    subprocess.run(commands[0]["arguments"], cwd=here, check=True)
+    (here / "compile_commands.json").write_text(json.dumps(commands))
+    done = subprocess.run([TOOL, "check", "--compliance=off", "--json", "-p", ".", "--exclude=far/", "shapes.cppm", "main.cpp"],
+                          cwd=here, capture_output=True, text=True)
+    lines = [(d["line"], d["rule"]) for d in json.loads(done.stdout)["diagnostics"] if d["severity"] == "error"] if done.stdout else done.stderr
+    ok = lines == [(6, "unknown-library")]
+    bad += not ok
+    print(("ok: " if ok else "FAIL: ") + "numbers through a module" + ("" if ok else f"\n{lines}\n{done.stdout}"))
 sys.exit(bad != 0)

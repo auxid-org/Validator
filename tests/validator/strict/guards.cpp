@@ -2,6 +2,7 @@
 #include <auxid/validator.hpp>
 
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -286,4 +287,55 @@ auto main() -> int
   static_cast<void>(of_its_own(Job{}));
   static_cast<void>(a_borrow_of_its_own("text"));
   return 0;
+}
+
+// A record of a library that only reads: lists of records, which have lists too.
+struct AU_LIFETIME(a) Part
+{
+  std::span<const int> AU_IN(a) numbers;
+};
+
+struct AU_LIFETIME(a) Whole
+{
+  std::span<const Part AU_IN(a)> AU_IN(a) parts;
+};
+
+// The same, but its parts give away what somebody else owns.
+struct AU_LIFETIME(a) Lender
+{
+  std::span<Job> AU_IN(a) jobs;
+};
+
+struct AU_LIFETIME(a) Lenders
+{
+  std::span<const Lender AU_IN(a)> AU_IN(a) all;
+};
+
+template<typename T, typename E> class Outcome
+{
+  public:
+  Outcome(T value, E error) : m_value(std::move(value)), m_error(std::move(error))
+  {
+  }
+
+  auto error() -> E &
+  {
+    return m_error;
+  }
+
+  private:
+  T m_value;
+  E m_error;
+};
+
+auto the_error_beside_a_list(const Whole &whole) -> std::string
+{
+  Outcome<Whole, std::string> outcome(whole, "text");
+  return std::move(outcome.error());
+}
+
+auto the_error_beside_lenders(Lenders lenders) -> std::string
+{
+  Outcome<Lenders, std::string> outcome(std::move(lenders), "text");
+  return std::move(outcome.error()); // expect: move-from-borrow
 }

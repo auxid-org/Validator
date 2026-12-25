@@ -217,7 +217,7 @@ namespace av
         return true;
       const CXXRecordDecl *r = record_of(t);
       if (!r || !r->hasDefinition() || r->isUnion() || r->isLambda() || r->isPolymorphic() ||
-          !lifetimes_of(r).empty() || !r->getASTContext().getSourceManager().isInSystemHeader(r->getLocation()))
+          !lifetimes_of(r).empty() || !is_foreign(r))
         return false;
       if (is_modelled(r))
       {
@@ -240,8 +240,7 @@ namespace av
     auto is_owner(const CXXRecordDecl *r) -> bool
     {
       const std::string n = std_name(r);
-      if (n.empty() || is_modelled(r) || has_hidden_rules(n) || !r->hasDefinition() ||
-          !r->getASTContext().getSourceManager().isInSystemHeader(r->getLocation()))
+      if (n.empty() || is_modelled(r) || has_hidden_rules(n) || !r->hasDefinition() || !is_foreign(r))
         return false;
       static std::map<const CXXRecordDecl *, bool> known; // Cleared with each translation unit.
       static unsigned of = 0;
@@ -286,8 +285,7 @@ namespace av
         return false;
       r = r->getDefinition();
       if (in_std(r) || r->isDependentType() || r->isInvalidDecl() || r->isUnion() || r->isLambda() ||
-          r->isPolymorphic() || r->hasAttr<PackedAttr>() || !lifetimes_of(r).empty() ||
-          !r->getASTContext().getSourceManager().isInSystemHeader(r->getLocation()))
+          r->isPolymorphic() || r->hasAttr<PackedAttr>() || !lifetimes_of(r).empty() || !is_foreign(r))
         return false;
       // Its own copy could do anything, and its own default constructor could leave numbers unset. The compiler calls
       // both where nobody wrote a call.
@@ -4984,6 +4982,9 @@ namespace av
       const CXXRecordDecl *r = record_of(t);
       if (!r || only_reads(t))
         return false;
+      // What a view only shows cannot be moved from, but it may hold something that leads further.
+      if (is_view(r) && !is_mutable_span(t))
+        return leads_away(cast<ClassTemplateSpecializationDecl>(r)->getTemplateArgs()[0].getAsType(), moved, seen);
       if (is_view(r) || r->isLambda() || r->isUnion() || std_name(r) == "reference_wrapper")
         return true;
       if (in_std(r))
