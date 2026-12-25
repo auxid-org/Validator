@@ -13,16 +13,19 @@ auxid_add_tool(auxid-validator
     believed.cpp
     borrow.cpp
     callers.cpp
+    chain.cpp
     common.cpp
     compliance.cpp
     depth.cpp
     digits.cpp
     exits.cpp
     failures.cpp
+    flags.cpp
     hints.cpp
     inputs.cpp
     lean.cpp
     link.cpp
+    logic.cpp
     main.cpp
     modules.cpp
     names.cpp
@@ -33,6 +36,15 @@ auxid_add_tool(auxid-validator
     shipped.cpp
     threads.cpp
     written.cpp
+)
+
+# Clang's own checks, for logic.cpp.
+target_link_libraries(auxid-validator PRIVATE
+    clangTidyBugproneModule
+    clangTidyMiscModule
+    clangTidyReadabilityModule
+    clangTidyUtils
+    clangTidy
 )
 
 # The validator parses code with the headers that Clang itself brings, such as stddef.h.

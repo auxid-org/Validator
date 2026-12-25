@@ -9,7 +9,7 @@ struct Node
 {
   int value = 0;
   std::string name;
-  std::shared_ptr<Node> next;
+  std::shared_ptr<Node> next; // expect: recursion
 };
 
 struct Shape

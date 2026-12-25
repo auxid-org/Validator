@@ -41,7 +41,9 @@ namespace av
           [](const llvm::APInt &a, const llvm::APInt &b) { return a.ult(b); }};
       std::set<SourceLocation> float_divisions;
       std::set<SourceLocation> stops; // Where the program stops itself, as in the checks of the standard library.
+      std::set<std::string> texts;    // And the characters.
       bool reading_numbers = true;
+      Unit *unit = nullptr;
 
       auto shouldVisitImplicitCode() const -> bool
       {
@@ -115,6 +117,20 @@ namespace av
         return true;
       }
 
+      auto VisitCharacterLiteral(CharacterLiteral *e) -> bool
+      {
+        if (reading_numbers && texts.size() < 32 && e->getValue() < 256)
+          texts.insert(std::string(1, static_cast<char>(e->getValue())));
+        return true;
+      }
+
+      auto VisitStringLiteral(StringLiteral *e) -> bool
+      {
+        if (reading_numbers && texts.size() < 32 && e->isOrdinary() && e->getLength() < 40)
+          texts.insert(e->getString().str());
+        return true;
+      }
+
       auto VisitCallExpr(CallExpr *e) -> bool
       {
         const FunctionDecl *f = e->getBuiltinCallee() != 0 ? e->getDirectCallee() : nullptr;
@@ -134,11 +150,13 @@ namespace av
 
       auto run(const FunctionDecl *f) -> void
       {
+        TraverseStmt(f->getBody()); // First, for its numbers and texts.
         add(f);
         while (!todo.empty() && seen.size() < 5000)
         {
           const FunctionDecl *next = todo.back();
           todo.pop_back();
+          reading_numbers = is_ours(*unit, next);
           if (const auto *c = dyn_cast<CXXConstructorDecl>(next))
             for (const CXXCtorInitializer *i : c->inits())
               TraverseStmt(i->getInit());
@@ -150,7 +168,6 @@ namespace av
               add_destructor(b.getType());
           }
           TraverseStmt(next->getBody());
-          reading_numbers = false;
         }
       }
     };
@@ -174,6 +191,43 @@ namespace av
         return true;
       }
     };
+
+    // What a std::span<const T>, std::string_view or au::StringView leads to. Nothing for other classes.
+    auto viewed(const ASTContext &ctx, QualType type) -> QualType
+    {
+      const CXXRecordDecl *r = type->getAsCXXRecordDecl();
+      if (!r || !r->hasDefinition())
+        return {};
+      if (r->getQualifiedNameAsString() == "au::StringView")
+        return ctx.CharTy.withConst();
+      const auto *s = dyn_cast<ClassTemplateSpecializationDecl>(r);
+      if (!s || !r->isInStdNamespace() || (r->getName() != "span" && r->getName() != "basic_string_view"))
+        return {};
+      const TemplateArgumentList &args = s->getTemplateArgs();
+      const QualType to = args[0].getAsType();
+      if (r->getName() == "basic_string_view")
+        return ctx.hasSameType(to, ctx.CharTy) ? to.withConst() : QualType();
+      // Only a span of any length, that nobody can write through.
+      return to.isConstQualified() && args[1].getAsIntegral().isAllOnes() ? to : QualType();
+    }
+
+    // What the items of a std::vector or std::string, or of an au::String, are. Nothing for other classes. The value of
+    // one is kept as a pointer to an array that is always there, because memory cannot outlive an evaluation.
+    auto owned(const ASTContext &ctx, QualType type) -> QualType
+    {
+      const auto *s = dyn_cast_or_null<ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
+      if (!s)
+        return {};
+      const std::string name = s->getQualifiedNameAsString();
+      if (name == "au::containers::BasicString")
+        return ctx.CharTy.withConst();
+      if (!s->isInStdNamespace() || (s->getName() != "vector" && s->getName() != "basic_string"))
+        return {};
+      const QualType of = s->getTemplateArgs()[0].getAsType();
+      if (s->getName() == "vector")
+        return of->isBooleanType() ? QualType() : of.withConst();
+      return ctx.hasSameType(of, ctx.CharTy) ? of.withConst() : QualType();
+    }
 
     struct Condition
     {
@@ -255,7 +309,7 @@ namespace av
       // Values for the parameters that every AU_REQUIRES accepts, if some were found.
       auto accepted_values(const std::vector<const Stmt *> &specs) -> std::optional<std::vector<APValue>>
       {
-        if (!can_take(m_f) || !read(specs))
+        if (!can_take(m_f) || needs_memory(m_f) || !read(specs))
           return std::nullopt;
         prepare({});
         m_values = values_of(m_f, QualType());
@@ -289,6 +343,7 @@ namespace av
       bool m_slow = false;
 
       std::vector<llvm::APInt> m_numbers; // Those in the function.
+      std::vector<std::string> m_texts;
       std::map<const FunctionDecl *, std::vector<std::vector<APValue>>> m_values_of;
 
       // The values to try for each parameter of `f`, or for an object of type `made` if there is no function.
@@ -325,17 +380,298 @@ namespace av
         std::vector<APValue> all;
         for (const StringRef text : {"", "a", "abc", "-12", "Hello, world"})
         {
-          const QualType array = m_ctx.getStringLiteralArrayType(m_ctx.CharTy, static_cast<unsigned>(text.size()));
-          Expr *literal =
-              StringLiteral::Create(m_ctx, text, StringLiteralKind::Ordinary, false, array, m_f->getLocation());
-          const Expr *pointer = ImplicitCastExpr::Create(m_ctx, type, CK_ArrayToPointerDecay, literal, nullptr,
-                                                         VK_PRValue, FPOptionsOverride());
           APValue value;
           SmallVector<PartialDiagnosticAt> notes;
-          if (evaluate(pointer, value, notes))
+          if (evaluate(literal(text, type), value, notes))
             all.push_back(std::move(value));
         }
         return all;
+      }
+
+      // A pointer to text in the program.
+      auto literal(StringRef text, QualType type) const -> Expr *
+      {
+        const QualType array = m_ctx.getStringLiteralArrayType(m_ctx.CharTy, static_cast<unsigned>(text.size()));
+        Expr *e = StringLiteral::Create(m_ctx, text, StringLiteralKind::Ordinary, false, array, m_f->getLocation());
+        return ImplicitCastExpr::Create(m_ctx, type, CK_ArrayToPointerDecay, e, nullptr, VK_PRValue,
+                                        FPOptionsOverride());
+      }
+
+      // Text of the kind that programs often get wrong, and then some that is put together from what the function
+      // itself has in it.
+      auto view_texts() const -> std::vector<std::string>
+      {
+        std::vector<std::string> all = {"",
+                                        "a",
+                                        "0",
+                                        "1",
+                                        "-1",
+                                        "-0",
+                                        "+1",
+                                        " ",
+                                        "a b",
+                                        " a",
+                                        "a ",
+                                        "ab",
+                                        "aba",
+                                        "12",
+                                        "007",
+                                        "a  b",
+                                        "a\n",
+                                        "a\r\n",
+                                        "\t",
+                                        "a\tb",
+                                        "-",
+                                        ".",
+                                        "1.5",
+                                        "a,b,",
+                                        "a=1",
+                                        "(1+2)",
+                                        "\xc3\xa9",
+                                        std::string(1, '\0'),
+                                        "9223372036854775807",
+                                        "9223372036854775808",
+                                        std::string(65, 'a')};
+        std::vector<std::string> parts = {"a", "b", "1", "0", "23", " ", "-"};
+        parts.insert(parts.end(), m_texts.begin(), m_texts.end());
+        parts.insert(parts.end(), m_texts.begin(), m_texts.end()); // More often than the others.
+        std::vector<std::string> own;
+        for (const std::string &t : m_texts)
+          for (const std::string &one : {t, "a" + t + "b", t + t, t + "1", "1" + t})
+            own.push_back(one);
+        std::mt19937_64 random(3);
+        for (size_t i = 0; i < 200; ++i)
+        {
+          if (i < own.size())
+            all.push_back(own[i]);
+          std::string text;
+          for (uint64_t n = 2 + random() % (3 + i / 20); n != 0; --n)
+            text += parts[static_cast<size_t>(random()) % parts.size()];
+          all.push_back(std::move(text));
+        }
+        return all;
+      }
+
+      // Which items to put into each list. The kinds of list that find most mistakes take turns, so that a few tries
+      // have something of each: every item alone, the same one twice, only numbers below 0, sorted ones, and any
+      // others.
+      static auto choose_lists(const std::vector<APValue> &items, std::mt19937_64 &random)
+          -> std::vector<std::vector<size_t>>
+      {
+        if (items.empty())
+          return {};
+        std::vector<std::vector<size_t>> all = {{}, {0}};
+        std::vector<size_t> negative;
+        for (size_t i = 0; i < items.size(); ++i)
+          if (items[i].isInt() && items[i].getInt().isNegative())
+            negative.push_back(i);
+        const auto less = [&](size_t a, size_t b) -> bool {
+          return items[a].isInt() && items[b].isInt() ? items[a].getInt() < items[b].getInt() : a < b;
+        };
+        for (size_t i = 0; i < 80; ++i)
+        {
+          const auto some = [&](const std::vector<size_t> *from, size_t size) -> std::vector<size_t> {
+            std::vector<size_t> list(size);
+            const size_t most = std::min<size_t>(from ? from->size() : items.size(), 4 + i);
+            for (size_t &x : list)
+            {
+              x = static_cast<size_t>(random()) % most;
+              if (from)
+                x = (*from)[x];
+            }
+            return list;
+          };
+          const size_t size = 2 + static_cast<size_t>(random()) % (2 + i / 8);
+          if (i > 0 && i < items.size())
+            all.push_back({i});
+          all.push_back(some(nullptr, size));
+          if (i < items.size())
+            all.push_back({i, i});
+          if (!negative.empty())
+            all.push_back(some(&negative, 1 + size / 2));
+          std::vector<size_t> sorted = some(nullptr, size + 1);
+          std::sort(sorted.begin(), sorted.end(), less);
+          if (i % 2 == 1)
+            std::reverse(sorted.begin(), sorted.end());
+          all.push_back(std::move(sorted));
+        }
+        return all;
+      }
+
+      // Views of texts or lists that stay.
+      auto views(QualType type, QualType of, const std::vector<llvm::APInt> &numbers) const -> std::vector<APValue>
+      {
+        const SourceLocation loc = m_f->getLocation();
+        const QualType pointer = m_ctx.getPointerType(of);
+        std::vector<APValue> all;
+        const auto add = [&](Expr *start, size_t size) -> void {
+          Expr *count = IntegerLiteral::Create(m_ctx, llvm::APInt(m_ctx.getIntWidth(m_ctx.getSizeType()), size),
+                                               m_ctx.getSizeType(), loc);
+          SmallVector<Expr *, 2> args;
+          if (start) // An empty list comes from the default constructor.
+            args = {start, count};
+          const ExprResult made =
+              m_unit.sema.BuildCXXTypeConstructExpr(m_ctx.getTrivialTypeSourceInfo(type, loc), loc, args, loc, false);
+          APValue value;
+          SmallVector<PartialDiagnosticAt> notes;
+          if (!made.isInvalid() && evaluate(made.get(), value, notes))
+            all.push_back(std::move(value));
+        };
+        const bool owns = !owned(m_ctx, type).isNull();
+        const auto keep = [&](Expr *start, size_t size) -> void {
+          if (!owns)
+            return add(start, size);
+          APValue value;
+          SmallVector<PartialDiagnosticAt> notes;
+          if (!start)
+            all.emplace_back(llvm::APSInt::get(0)); // An empty one.
+          else if (evaluate(start, value, notes))
+            all.push_back(std::move(value));
+        };
+        const StringRef called = type->getAsCXXRecordDecl()->getName();
+        if (of->isCharType() && called != "span" && called != "vector")
+        {
+          for (const std::string &text : view_texts())
+            keep(literal(text, pointer), text.size());
+          return all;
+        }
+        const std::vector<APValue> items = values(of.getCanonicalType().getUnqualifiedType(), numbers);
+        std::mt19937_64 random(4);
+        for (const std::vector<size_t> &chosen : choose_lists(items, random))
+        {
+          const size_t size = chosen.size();
+          APValue array(APValue::UninitArray(), static_cast<unsigned>(size), static_cast<unsigned>(size));
+          for (size_t n = 0; n < size; ++n)
+            array.getArrayInitializedElt(static_cast<unsigned>(n)) = items[chosen[n]];
+          if (size == 0)
+          {
+            keep(nullptr, 0);
+            continue;
+          }
+          const QualType list =
+              m_ctx.getConstantArrayType(of, llvm::APInt(64, size), nullptr, ArraySizeModifier::Normal, 0);
+          keep(ImplicitCastExpr::Create(m_ctx, pointer, CK_ArrayToPointerDecay, name(variable(array, list)), nullptr,
+                                        VK_PRValue, FPOptionsOverride()),
+               size);
+        }
+        return all;
+      }
+
+      // An expression that makes a vector or a string from what views() kept for it: T(items, items + size).
+      auto make_owned(const APValue &value, QualType type) const -> Expr *
+      {
+        const SourceLocation loc = m_f->getLocation();
+        const QualType of = owned(m_ctx, type);
+        SmallVector<Expr *, 2> args;
+        if (value.isLValue())
+        {
+          uint64_t size = 0;
+          if (const auto *e = value.getLValueBase().dyn_cast<const Expr *>())
+            size = cast<StringLiteral>(e)->getLength();
+          else
+            size = m_ctx.getAsConstantArrayType(value.getLValueBase().get<const ValueDecl *>()->getType())
+                       ->getSize()
+                       .getZExtValue();
+          Expr *start = constant(value, m_ctx.getPointerType(of));
+          Expr *count = IntegerLiteral::Create(m_ctx, llvm::APInt(m_ctx.getIntWidth(m_ctx.getSizeType()), size),
+                                               m_ctx.getSizeType(), loc);
+          if (type->getAsCXXRecordDecl()->getName() == "vector")
+            count = BinaryOperator::Create(m_ctx, start, count, BO_Add, start->getType(), VK_PRValue, OK_Ordinary, loc,
+                                           FPOptionsOverride());
+          args = {start, count};
+        }
+        const ExprResult made = m_unit.sema.BuildCXXTypeConstructExpr(
+            m_ctx.getTrivialTypeSourceInfo(type.getUnqualifiedType(), loc), loc, args, loc, false);
+        return made.isInvalid() ? nullptr : made.get();
+      }
+
+      // Whether a parameter needs memory of its own.
+      auto is_owned(const ParmVarDecl *p) const -> bool
+      {
+        return !owned(m_ctx, p->getType().getNonReferenceType()).isNull();
+      }
+
+      auto needs_memory(const FunctionDecl *f) const -> bool
+      {
+        return f && llvm::any_of(f->parameters(), [&](const ParmVarDecl *p) { return is_owned(p); });
+      }
+
+      // The functions behind such parameters, which prepare() would not find in any body.
+      auto owned_functions(const FunctionDecl *f) const -> std::vector<FunctionDecl *>
+      {
+        std::vector<FunctionDecl *> all;
+        for (const ParmVarDecl *p : f ? f->parameters() : ArrayRef<ParmVarDecl *>())
+        {
+          if (!is_owned(p))
+            continue;
+          const QualType type = p->getType().getNonReferenceType().getUnqualifiedType();
+          const QualType of = owned(m_ctx, type);
+          Expr *none = new (m_ctx) CXXNullPtrLiteralExpr(m_ctx.NullPtrTy, m_f->getLocation());
+          none = ImplicitCastExpr::Create(m_ctx, m_ctx.getPointerType(of), CK_NullToPointer, none, nullptr, VK_PRValue,
+                                          FPOptionsOverride());
+          Expr *second = none;
+          if (type->getAsCXXRecordDecl()->getName() != "vector")
+            second = IntegerLiteral::Create(m_ctx, llvm::APInt(m_ctx.getIntWidth(m_ctx.getSizeType()), 0),
+                                            m_ctx.getSizeType(), m_f->getLocation());
+          for (const bool empty : {true, false})
+          {
+            SmallVector<Expr *, 2> args;
+            if (!empty)
+              args = {none, second};
+            const ExprResult made =
+                m_unit.sema.BuildCXXTypeConstructExpr(m_ctx.getTrivialTypeSourceInfo(type, m_f->getLocation()),
+                                                      m_f->getLocation(), args, m_f->getLocation(), false);
+            if (made.isInvalid())
+              continue;
+            const Expr *e = made.get()->IgnoreImplicit();
+            if (const auto *cast = dyn_cast<CXXFunctionalCastExpr>(e))
+              e = cast->getSubExpr()->IgnoreImplicit();
+            if (const auto *c = dyn_cast<CXXConstructExpr>(e))
+              all.push_back(c->getConstructor());
+          }
+          if (CXXDestructorDecl *d = m_unit.sema.LookupDestructor(type->getAsCXXRecordDecl()))
+          {
+            m_unit.sema.MarkFunctionReferenced(m_f->getLocation(), d);
+            all.push_back(d);
+          }
+        }
+        for (FunctionDecl *f : all)
+          if (!f->hasBody() && f->isTemplateInstantiation())
+            m_unit.sema.InstantiateFunctionDefinition(m_f->getLocation(), f, true, true);
+        return all;
+      }
+
+      auto name(ValueDecl *d) const -> Expr *
+      {
+        return DeclRefExpr::Create(m_ctx, NestedNameSpecifierLoc(), SourceLocation(), d, false, m_f->getLocation(),
+                                   d->getType().getNonReferenceType(), VK_LValue);
+      }
+
+      auto number(unsigned n) const -> Expr *
+      {
+        return IntegerLiteral::Create(m_ctx, llvm::APInt(m_ctx.getIntWidth(m_ctx.IntTy), n), m_ctx.IntTy,
+                                      m_f->getLocation());
+      }
+
+      // if (!condition) return n;
+      auto unless(Expr *condition, unsigned n) const -> Stmt *
+      {
+        const SourceLocation loc = m_f->getLocation();
+        return IfStmt::Create(m_ctx, loc, IfStatementKind::Ordinary, nullptr, nullptr, condition, loc, loc,
+                              new (m_ctx) NullStmt(loc), loc, ReturnStmt::Create(m_ctx, loc, number(n), nullptr));
+      }
+
+      auto local(FunctionDecl *in, const char *called, QualType type, Expr *init) const -> VarDecl *
+      {
+        const SourceLocation loc = m_f->getLocation();
+        auto *v = VarDecl::Create(m_ctx, in, loc, loc, &m_ctx.Idents.get(called), type, nullptr, SC_None);
+        v->setInit(init);
+        return v;
+      }
+
+      auto declare(VarDecl *v) const -> Stmt *
+      {
+        return new (m_ctx) DeclStmt(DeclGroupRef(v), m_f->getLocation(), m_f->getLocation());
       }
 
       auto can_take(const FunctionDecl *f) -> bool
@@ -362,6 +698,10 @@ namespace av
           return e->isComplete() && !e->enumerators().empty();
         if (type->isIntegerType())
           return !type->isBitIntType() && m_ctx.getIntWidth(type) <= 128;
+        if (const QualType of = viewed(m_ctx, type.getUnqualifiedType()); !of.isNull())
+          return !nested && can_make(of.getUnqualifiedType(), true);
+        if (const QualType of = owned(m_ctx, type.getUnqualifiedType()); !of.isNull())
+          return !nested && can_make(of.getUnqualifiedType(), true);
         const CXXRecordDecl *r = type->getAsCXXRecordDecl();
         if (nested || !r || !r->hasDefinition() || !r->isAggregate() || r->isUnion() || r->getNumBases() != 0 ||
             !r->hasTrivialDestructor() || !r->hasTrivialCopyConstructor() || r->field_empty())
@@ -416,7 +756,9 @@ namespace av
         Reached reached;
         for (const FunctionDecl *f : others)
           reached.add(f);
-        reached.add(m_f);
+        for (const FunctionDecl *f : owned_functions(m_f))
+          reached.add(f);
+        reached.unit = &m_unit;
         for (const auto *all : {&m_requires, &m_ensures})
           for (const Condition &c : *all)
             reached.TraverseStmt(const_cast<Expr *>(c.expr));
@@ -435,6 +777,7 @@ namespace av
           }
         }
         m_numbers.assign(reached.numbers.begin(), reached.numbers.end());
+        m_texts.assign(reached.texts.begin(), reached.texts.end());
       }
 
       // Makes the function behind AU_REQUIRES or AU_ASSERT look at its condition: `if (!f()) au_false_condition();`.
@@ -470,6 +813,10 @@ namespace av
 
       auto values(QualType type, const std::vector<llvm::APInt> &numbers) const -> std::vector<APValue>
       {
+        if (const QualType of = viewed(m_ctx, type); !of.isNull())
+          return views(type, of, numbers);
+        if (const QualType of = owned(m_ctx, type); !of.isNull())
+          return views(type, of, numbers);
         if (const CXXRecordDecl *r = type->getAsCXXRecordDecl())
         {
           // The simplest values of all fields together, then the same position in every field, and then mixed.
@@ -590,7 +937,42 @@ namespace av
           if (const auto *e = value.getLValueBase().dyn_cast<const Expr *>())
             if (const auto *s = dyn_cast<StringLiteral>(e))
               return "\"" + s->getString().str() + "\"";
+        if (!viewed(m_ctx, type).isNull() && value.isStruct())
+          return shown_view(value);
+        if (!owned(m_ctx, type).isNull())
+        {
+          APValue one(APValue::UninitStruct(), 0, 1);
+          one.getStructField(0) = value;
+          return shown_view(one);
+        }
         return value.getAsString(m_ctx, type);
+      }
+
+      // The text or list behind a view: whatever its fields lead to.
+      auto shown_view(const APValue &value) const -> std::string
+      {
+        for (unsigned i = 0; i < value.getStructNumFields(); ++i)
+        {
+          const APValue &field = value.getStructField(i);
+          if (field.isStruct())
+            if (std::string inside = shown_view(field); inside != "{}")
+              return inside;
+          if (!field.isLValue())
+            continue;
+          if (const auto *e = field.getLValueBase().dyn_cast<const Expr *>())
+            if (const auto *s = dyn_cast<StringLiteral>(e))
+            {
+              std::string text;
+              llvm::raw_string_ostream out(text);
+              s->outputString(out);
+              return text;
+            }
+          const auto *d = field.getLValueBase().dyn_cast<const ValueDecl *>();
+          const auto *v = d ? dyn_cast<VarDecl>(d) : nullptr;
+          if (const APValue *list = v ? v->getEvaluatedValue() : nullptr)
+            return list->getAsString(m_ctx, v->getType());
+        }
+        return "{}";
       }
 
       auto shown(const std::vector<APValue> &inputs) const -> std::vector<std::string>
@@ -657,6 +1039,9 @@ namespace av
       auto attempt(const std::vector<APValue> &inputs, Failure &why) -> Outcome
       {
         m_slow = false;
+        const CXXRecordDecl *returned = m_f->getReturnType()->getAsCXXRecordDecl();
+        if (needs_memory(m_f) || (returned && !returned->hasTrivialDestructor()))
+          return attempt_inside(inputs, why);
         std::vector<VarDecl *> variables;
         for (size_t i = 0; i < inputs.size(); ++i)
           variables.push_back(variable(inputs[i], m_f->getParamDecl(static_cast<unsigned>(i))->getType()));
@@ -705,6 +1090,104 @@ namespace av
           }
         }
         return Outcome::Held;
+      }
+
+      // Adds a parameter to a function that is built for a try, and gives what to pass for it.
+      auto pass(FunctionDecl *in, std::vector<Stmt *> &body, const APValue &value, const ParmVarDecl *p,
+                std::vector<VarDecl *> &variables) const -> Expr *
+      {
+        const QualType type = p->getType();
+        if (!is_owned(p))
+        {
+          variables.push_back(variable(value, type));
+          return type->isReferenceType() ? name(variables.back()) : constant(value, type.getUnqualifiedType());
+        }
+        const QualType plain = type.getNonReferenceType().getUnqualifiedType();
+        Expr *made = make_owned(value, plain);
+        if (!made)
+          return nullptr;
+        variables.push_back(local(in, "input", plain.withConst(), made));
+        body.push_back(declare(variables.back()));
+        return type->isReferenceType() ? name(variables.back()) : make_owned(value, plain);
+      }
+
+      // Like attempt(), where a parameter or the result needs memory. It cannot outlive an evaluation, so everything is
+      // in one: `const T input(...); auto r = f(input); if (!(r > 0)) return 1; return 0;`.
+      auto attempt_inside(const std::vector<APValue> &inputs, Failure &why) -> Outcome
+      {
+        const SourceLocation loc = m_f->getLocation();
+        const QualType returns = m_f->getReturnType();
+        const auto run = [&](bool only_result, QualType type, APValue &value,
+                             SmallVectorImpl<PartialDiagnosticAt> &notes) -> bool {
+          const QualType signature = m_ctx.getFunctionType(type, {}, FunctionProtoType::ExtProtoInfo());
+          auto *f = FunctionDecl::Create(m_ctx, m_ctx.getTranslationUnitDecl(), loc, loc,
+                                         DeclarationName(&m_ctx.Idents.get("au_trial")), signature, nullptr, SC_Static);
+          std::vector<Stmt *> body;
+          std::vector<VarDecl *> variables;
+          std::vector<Expr *> args;
+          for (size_t i = 0; i < inputs.size(); ++i)
+          {
+            args.push_back(pass(f, body, inputs[i], m_f->getParamDecl(static_cast<unsigned>(i)), variables));
+            if (!args.back())
+              return false;
+          }
+          Expr *function =
+              ImplicitCastExpr::Create(m_ctx, m_ctx.getPointerType(m_f->getType()), CK_FunctionToPointerDecay,
+                                       name(m_f), nullptr, VK_PRValue, FPOptionsOverride());
+          Expr *called = CallExpr::Create(m_ctx, function, args, returns.getNonLValueExprType(m_ctx),
+                                          Expr::getValueKindForType(returns), loc, FPOptionsOverride());
+          std::vector<std::pair<DeclRefExpr *, ValueDecl *>> names;
+          if (only_result)
+          {
+            if (called->isGLValue())
+              called = ImplicitCastExpr::Create(m_ctx, type, CK_LValueToRValue, called, nullptr, VK_PRValue,
+                                                FPOptionsOverride());
+            body.push_back(ReturnStmt::Create(m_ctx, loc, called, nullptr));
+          }
+          else
+          {
+            if (m_ensures.empty())
+              body.push_back(called);
+            else
+            {
+              variables.push_back(local(f, "r", returns, called));
+              body.push_back(declare(variables.back()));
+            }
+            for (size_t i = 0; i < m_ensures.size(); ++i)
+            {
+              for (const auto &[use, which] : m_ensures[i].uses)
+              {
+                names.emplace_back(use, use->getDecl());
+                use->setDecl(variables[which]);
+              }
+              body.push_back(unless(const_cast<Expr *>(m_ensures[i].expr), static_cast<unsigned>(i + 1)));
+            }
+            body.push_back(ReturnStmt::Create(m_ctx, loc, number(0), nullptr));
+          }
+          f->setBody(CompoundStmt::Create(m_ctx, body, FPOptionsOverride(), loc, loc));
+          f->setConstexprKind(ConstexprSpecKind::Constexpr);
+          Expr *pointer = ImplicitCastExpr::Create(m_ctx, m_ctx.getPointerType(signature), CK_FunctionToPointerDecay,
+                                                   name(f), nullptr, VK_PRValue, FPOptionsOverride());
+          const bool done =
+              evaluate(CallExpr::Create(m_ctx, pointer, {}, type, VK_PRValue, loc, FPOptionsOverride()), value, notes);
+          for (auto n = names.rbegin(); n != names.rend(); ++n)
+            n->first->setDecl(n->second);
+          return done;
+        };
+
+        APValue value;
+        SmallVector<PartialDiagnosticAt> notes;
+        if (!run(false, m_ctx.IntTy, value, notes) || !value.isInt())
+          return judge(notes, why);
+        const auto code = static_cast<unsigned>(value.getInt().getZExtValue());
+        if (code == 0)
+          return Outcome::Held;
+        const SourceLocation at = m_ensures[code - 1].stmt->getBeginLoc();
+        why = {at, said(at), "", {}};
+        const QualType plain = returns.getNonReferenceType().getUnqualifiedType();
+        if (plain->isIntegralOrEnumerationType() && run(true, plain, value, notes))
+          why.result = shown(value, plain);
+        return Outcome::Failed;
       }
 
       auto text_of(const PartialDiagnosticAt &n) const -> std::string
@@ -797,16 +1280,37 @@ namespace av
         return name.trim().str() + " failed: " + condition.trim().str();
       }
 
+      // The first values, or the shortest texts and lists.
+      auto simplest(const std::vector<APValue> &all, QualType type) const -> std::vector<const APValue *>
+      {
+        std::vector<const APValue *> some;
+        for (const APValue &v : all)
+          some.push_back(&v);
+        type = type.getUnqualifiedType();
+        const bool has_size = !viewed(m_ctx, type).isNull() || !owned(m_ctx, type).isNull();
+        if (has_size)
+        {
+          std::map<const APValue *, size_t> sizes;
+          for (const APValue *v : some)
+            sizes[v] = shown(*v, type).size();
+          std::stable_sort(some.begin(), some.end(),
+                           [&](const APValue *a, const APValue *b) { return sizes[a] < sizes[b]; });
+        }
+        some.resize(std::min<size_t>(some.size(), has_size ? 100 : 40));
+        return some;
+      }
+
       // Replaces the inputs by simpler ones that fail too.
       auto simpler(std::vector<APValue> inputs, Failure &why) -> std::vector<APValue>
       {
         for (size_t p = 0; p < inputs.size(); ++p)
         {
           const std::string now = shown(inputs)[p];
-          for (size_t i = 0; i < std::min<size_t>(m_values[p].size(), 40); ++i)
+          for (const APValue *value :
+               simplest(m_values[p], m_f->getParamDecl(static_cast<unsigned>(p))->getType().getNonReferenceType()))
           {
             std::vector<APValue> other = inputs;
-            other[p] = m_values[p][i];
+            other[p] = *value;
             if (shown(other)[p] == now)
               break;
             Failure again;
@@ -981,6 +1485,10 @@ namespace av
               m_all.push_back(f);
         for (const CXXMethodDecl *i : m_invariants)
           m_all.push_back(const_cast<CXXMethodDecl *>(i));
+        const std::vector<FunctionDecl *> own = m_all;
+        for (const FunctionDecl *f : own)
+          for (FunctionDecl *other : owned_functions(f))
+            m_all.push_back(other);
         for (const FunctionDecl *f : m_makers)
           if (const auto *body = f ? dyn_cast_or_null<CompoundStmt>(f->getBody()) : nullptr)
             for (const Stmt *s : body->body())
@@ -1053,12 +1561,6 @@ namespace av
         return all;
       }
 
-      auto name(ValueDecl *d) const -> Expr *
-      {
-        return DeclRefExpr::Create(m_ctx, NestedNameSpecifierLoc(), SourceLocation(), d, false, m_f->getLocation(),
-                                   d->getType().getNonReferenceType(), VK_LValue);
-      }
-
       auto call(VarDecl *object, CXXMethodDecl *m, ArrayRef<Expr *> args) const -> Expr *
       {
         Expr *member =
@@ -1066,33 +1568,6 @@ namespace av
         return CXXMemberCallExpr::Create(m_ctx, member, args, m->getReturnType().getNonLValueExprType(m_ctx),
                                          Expr::getValueKindForType(m->getReturnType()), m_f->getLocation(),
                                          FPOptionsOverride());
-      }
-
-      auto number(unsigned n) const -> Expr *
-      {
-        return IntegerLiteral::Create(m_ctx, llvm::APInt(m_ctx.getIntWidth(m_ctx.IntTy), n), m_ctx.IntTy,
-                                      m_f->getLocation());
-      }
-
-      // if (!condition) return n;
-      auto unless(Expr *condition, unsigned n) const -> Stmt *
-      {
-        const SourceLocation loc = m_f->getLocation();
-        return IfStmt::Create(m_ctx, loc, IfStatementKind::Ordinary, nullptr, nullptr, condition, loc, loc,
-                              new (m_ctx) NullStmt(loc), loc, ReturnStmt::Create(m_ctx, loc, number(n), nullptr));
-      }
-
-      auto local(FunctionDecl *in, const char *called, QualType type, Expr *init) const -> VarDecl *
-      {
-        const SourceLocation loc = m_f->getLocation();
-        auto *v = VarDecl::Create(m_ctx, in, loc, loc, &m_ctx.Idents.get(called), type, nullptr, SC_None);
-        v->setInit(init);
-        return v;
-      }
-
-      auto declare(VarDecl *v) const -> Stmt *
-      {
-        return new (m_ctx) DeclStmt(DeclGroupRef(v), m_f->getLocation(), m_f->getLocation());
       }
 
       // Evaluates all of `plan`. With `only_result`, the value is what the last call returns, and nothing is checked.
@@ -1118,9 +1593,9 @@ namespace av
           inputs.clear();
           for (size_t i = 0; o.f && i < o.args.size(); ++i)
           {
-            const QualType t = o.f->getParamDecl(static_cast<unsigned>(i))->getType();
-            inputs.push_back(variable(o.args[i], t));
-            args.push_back(t->isReferenceType() ? name(inputs.back()) : constant(o.args[i], t.getUnqualifiedType()));
+            args.push_back(pass(f, body, o.args[i], o.f->getParamDecl(static_cast<unsigned>(i)), inputs));
+            if (!args.back())
+              return false;
           }
           if (at == 0)
           {
@@ -1199,12 +1674,13 @@ namespace av
       {
         // The conditions of a constructor are in its body, so its initializers run before them.
         std::vector<VarDecl *> inputs;
-        for (size_t i = 0; plan.front().f && i < plan.front().args.size(); ++i)
+        const bool knows = !needs_memory(plan.front().f); // Else nothing can be known without the rest.
+        for (size_t i = 0; knows && plan.front().f && i < plan.front().args.size(); ++i)
           inputs.push_back(
               variable(plan.front().args[i], plan.front().f->getParamDecl(static_cast<unsigned>(i))->getType()));
         const std::string before = unknown;
         for (const Condition &c : m_accepts[plan.front().f])
-          if (!holds(c, inputs).value_or(true)) // Unknown if it is about the object.
+          if (knows && !holds(c, inputs).value_or(true)) // Unknown if it is about the object.
             return Outcome::Refused;
         unknown = before;
 
@@ -1262,10 +1738,13 @@ namespace av
           for (size_t p = 0; p < plan[at].args.size(); ++p)
           {
             const std::vector<APValue> &v = values_of(plan[at].f, object_type())[p];
-            for (size_t i = 0; i < std::min<size_t>(v.size(), 40); ++i)
+            const QualType type =
+                plan[at].f ? plan[at].f->getParamDecl(static_cast<unsigned>(p))->getType().getNonReferenceType()
+                           : object_type();
+            for (const APValue *value : simplest(v, type))
             {
               std::vector<Operation> other = plan;
-              other[at].args[p] = v[i];
+              other[at].args[p] = *value;
               if (shown(other) == shown(plan) || accept(std::move(other)))
                 break;
             }

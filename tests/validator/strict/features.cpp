@@ -27,7 +27,7 @@ namespace pointers
 
   auto first(const std::string &AU_IN(a) x, const std::string &AU_IN(b) y) -> const std::string &AU_IN(a)
   {
-    return y.empty() ? x : x;
+    return y.empty() ? x : x; // expect: likely-bug
   }
 
   auto twice(int x) -> int
@@ -504,7 +504,7 @@ public:
     // SAFETY: wrong on purpose.
     AU_UNSAFE int *p = [&n] {
       int &r = n;
-      return n == 0 ? &r : &r;
+      return n == 0 ? &r : &r; // expect: likely-bug
     }();
     return p; // expect: dangling-borrow
   }

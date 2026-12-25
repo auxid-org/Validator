@@ -72,7 +72,7 @@ public:
 
   auto pick(const std::string &AU_IN(a) x, const std::string &AU_IN(b) y) -> const std::string &AU_IN(a)
   {
-    return y.empty() ? x : x;
+    return y.empty() ? x : x; // expect: likely-bug
   }
 
   auto use_pick(const std::string &AU_IN(a) x) -> const std::string &AU_IN(a)

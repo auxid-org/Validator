@@ -36,24 +36,6 @@
       }
     },
     {
-      "name": "@NAME@-x64-linux-gcc",
-      "displayName": "@NAME@ Linux x64 (GCC 15.2)",
-      "inherits": "x64-linux-gcc",
-      "binaryDir": "${sourceDir}/out/build/${presetName}",
-      "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-linux-gcc.cmake"
-      }
-    },
-    {
-      "name": "@NAME@-arm64-linux-gcc",
-      "displayName": "@NAME@ Linux ARM64 (GCC 15.2 Cross)",
-      "inherits": "arm64-linux-gcc",
-      "binaryDir": "${sourceDir}/out/build/${presetName}",
-      "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/arm64-linux-gcc.cmake"
-      }
-    },
-    {
       "name": "@NAME@-arm64-darwin",
       "displayName": "@NAME@ macOS ARM64 (LLVM Clang)",
       "inherits": "arm64-darwin",
@@ -69,15 +51,6 @@
       "binaryDir": "${sourceDir}/out/build/${presetName}",
       "cacheVariables": {
         "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-darwin-clang.cmake"
-      }
-    },
-    {
-      "name": "@NAME@-x64-windows-mingw-gcc",
-      "displayName": "@NAME@ Windows x64 (MinGW GCC 15.2)",
-      "inherits": "x64-windows-mingw-gcc",
-      "binaryDir": "${sourceDir}/out/build/${presetName}",
-      "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/libauxid/cmake/toolchains/x64-windows-mingw-gcc.cmake"
       }
     },
     {
@@ -122,20 +95,8 @@
       "configurePreset": "@NAME@-arm64-linux-native"
     },
     {
-      "name": "@NAME@-x64-linux-gcc",
-      "configurePreset": "@NAME@-x64-linux-gcc"
-    },
-    {
-      "name": "@NAME@-arm64-linux-gcc",
-      "configurePreset": "@NAME@-arm64-linux-gcc"
-    },
-    {
       "name": "@NAME@-arm64-darwin",
       "configurePreset": "@NAME@-arm64-darwin"
-    },
-    {
-      "name": "@NAME@-x64-windows-mingw-gcc",
-      "configurePreset": "@NAME@-x64-windows-mingw-gcc"
     },
     {
       "name": "@NAME@-x64-windows-clang",
@@ -160,24 +121,8 @@
       }
     },
     {
-      "name": "@NAME@-x64-linux-gcc",
-      "configurePreset": "@NAME@-x64-linux-gcc",
-      "configuration": "Release",
-      "output": {
-        "outputOnFailure": true
-      }
-    },
-    {
       "name": "@NAME@-arm64-darwin",
       "configurePreset": "@NAME@-arm64-darwin",
-      "configuration": "Release",
-      "output": {
-        "outputOnFailure": true
-      }
-    },
-    {
-      "name": "@NAME@-x64-windows-mingw-gcc",
-      "configurePreset": "@NAME@-x64-windows-mingw-gcc",
       "configuration": "Release",
       "output": {
         "outputOnFailure": true

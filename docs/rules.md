@@ -207,7 +207,7 @@ auto range(std::vector<int> &v) -> void
 ```cpp
 auto right(const std::string &AU_IN(a) x, const std::string &y) -> const std::string &AU_IN(a)
 {
-  return y.empty() ? x : x;
+  return x;
 }
 
 auto wrong(const std::string &AU_IN(a) x, const std::string &y) -> const std::string &AU_IN(a)
@@ -309,7 +309,7 @@ auto twice(const int &x, const int &AU_IN(b) y) -> const int &AU_IN(b) // refuse
 ```cpp
 auto second(const int &x, const int &AU_IN(b) y) -> const int &AU_IN(b)
 {
-  return x > 0 ? y : y;
+  return y;
 }
 
 auto first(const int &x) -> const int &
@@ -663,4 +663,4 @@ auto member(const Point &p) -> int
 | `unknown-library` | R32 |
 | `unsequenced` | R25 |
 
-The other reports are not about these rules: `lean-setup`, `lean-stale`, `not-translatable`, `spec` and `unproven` are about proofs, `runtime` and `sanitizer` come from running the program, `not-compliant` and `switch-default` are other parts of the Rigid C++ contract, and `likely-bug`, `missing-mark` (A1), `mixed-range`, `move-const`, `recursion`, `signed-digits` and `silenced` are advice.
+The other reports are not about these rules: `lean-setup`, `lean-stale`, `not-translatable`, `spec` and `unproven` are about proofs, `runtime` and `sanitizer` come from running the program, `not-compliant` and `switch-default` are other parts of the Rigid C++ contract, and `likely-bug`, `lost-flag`, `missing-mark` (A1), `mixed-range`, `move-const`, `recursion`, `signed-digits` and `silenced` are advice.

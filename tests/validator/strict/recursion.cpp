@@ -299,3 +299,48 @@ auto twice(long x) -> long
 {
   return x > 0 ? twice(1) : 0;
 }
+
+// ---- Lists whose nodes free each other
+
+struct Item
+{
+  int value = 0;
+  std::unique_ptr<Item> next; // expect: recursion
+};
+
+struct Maybe
+{
+  std::optional<std::unique_ptr<Maybe>> next; // expect: recursion
+};
+
+struct Freed
+{
+  int value = 0;
+  std::unique_ptr<Freed> next;
+};
+
+class FreedList
+{
+public:
+  FreedList() = default;
+  FreedList(const FreedList &) = delete;
+  auto operator=(const FreedList &) -> FreedList & = delete;
+
+  ~FreedList()
+  {
+    for (int i = 0; i < 1000000 && m_first; ++i)
+    {
+      std::unique_ptr<Freed> next = std::move(m_first->next);
+      m_first = std::move(next);
+    }
+  }
+
+private:
+  std::unique_ptr<Freed> m_first;
+};
+
+struct Folder
+{
+  std::unique_ptr<Folder> link;
+  std::vector<Folder> folders;
+};

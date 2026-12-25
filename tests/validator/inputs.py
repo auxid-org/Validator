@@ -27,7 +27,7 @@ def check(file, *options):
     return done.returncode, done.stdout + done.stderr
 
 
-for file in ("bad.cpp", "bad_members.cpp", "good.cpp"):
+for file in ("bad.cpp", "bad_members.cpp", "bad_lists.cpp", "good.cpp"):
     wanted = {n: line.split("// wrong: ")[1] for n, line in enumerate((HERE / file).read_text().splitlines(), 1)
               if "// wrong: " in line and not line.startswith("//")}
     code, out = check(HERE / file, "--inputs=200", "--json")
@@ -39,7 +39,7 @@ for file in ("bad.cpp", "bad_members.cpp", "good.cpp"):
     expect(f"{file}: exit code", code == bool(wanted), code)
 
 _, out = check(HERE / "good.cpp", "--inputs=200")
-expect("counts what it did", re.search(r"9 functions with conditions tried, [0-9]{4} calls\. Not tried: .* and 1 more", out), out)
+expect("counts what it did", re.search(r"10 functions with conditions tried, [0-9]{4} calls\. Not tried: ", out), out)
 for name, why in {"stop": "Clang cannot evaluate 'exit'", "counted": "it uses a global variable",
                   "forever": "it takes too long", "never": "no value was found", "one": "no object can be made"}.items():
     expect(f"says why it did not try {name}", re.search(rf"{name} \([^)]*{why}", out), out)

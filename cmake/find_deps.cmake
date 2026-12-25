@@ -11,9 +11,10 @@ include(FetchContent)
 
 # Clang, built from source with the rest of the project. Only the libraries a target links are
 # built. To reuse an unpacked llvm-project tree, set FETCHCONTENT_SOURCE_DIR_LLVM to its path.
-#
+# Not a choice: the validator links both. A build directory of an older version has only clang here.
+set(LLVM_ENABLE_PROJECTS "clang;clang-tools-extra" CACHE STRING "" FORCE)
 # Defaults that keep the build small; override any of them with -D.
-set(LLVM_ENABLE_PROJECTS "clang" CACHE STRING "")
+set(CLANG_TIDY_ENABLE_STATIC_ANALYZER OFF CACHE BOOL "") # Only a few checks of clang-tidy are used.
 # Clang parses code for every target regardless; this only selects code generators.
 set(LLVM_TARGETS_TO_BUILD "Native" CACHE STRING "")
 set(LLVM_INCLUDE_TESTS OFF CACHE BOOL "")
@@ -94,6 +95,7 @@ function(auxid_fetch_clang)
         "${llvm_BINARY_DIR}/include"
         "${llvm_SOURCE_DIR}/clang/include"
         "${llvm_BINARY_DIR}/tools/clang/include"
+        "${llvm_SOURCE_DIR}/clang-tools-extra"
     )
     target_link_libraries(auxid_clang INTERFACE
         clangTooling

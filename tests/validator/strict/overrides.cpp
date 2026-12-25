@@ -30,7 +30,7 @@ class Base
 
   virtual auto pick(const int &AU_IN(a) x, const int &y) const -> const int &AU_IN(a)
   {
-    return y > 0 ? x : x;
+    return y > 0 ? x : x; // expect: likely-bug
   }
 
   AU_NEEDS_TRUSTED("i is below 4") virtual auto risky(std::size_t) const -> int
@@ -66,7 +66,7 @@ class Derived final : public Base
 
   auto pick(const int &x, const int &AU_IN(a) y) const -> const int &AU_IN(a) override // expect: annotation-mismatch
   {
-    return x > 0 ? y : y;
+    return x > 0 ? y : y; // expect: likely-bug
   }
 
   AU_TRUSTED("the caller keeps i below 4")

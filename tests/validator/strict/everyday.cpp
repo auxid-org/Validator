@@ -255,7 +255,7 @@ namespace sorting
 
   auto same_side(std::vector<Person> &v) -> void
   {
-    std::sort(v.begin(), v.end(), [](const Person &a, const Person &) { return a.id < a.id; }); // expect: unknown-library
+    std::sort(v.begin(), v.end(), [](const Person &a, const Person &) { return a.id < a.id; }); // expect: unknown-library // expect: likely-bug
   }
 
   struct Two

@@ -74,7 +74,7 @@ namespace
 
   auto never(int x) -> int
   {
-    AU_REQUIRES(x < 0 && x > 0);
+    AU_REQUIRES(x < 0 && x / 2 > 0);
     AU_ENSURES(r, r == 5);
     return x;
   }

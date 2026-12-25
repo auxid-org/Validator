@@ -66,7 +66,7 @@ Each tool is also a program of its own, for projects that do not want `auxid`:
 
 ## Build it
 
-You need CMake 3.28 or newer, Ninja, Python 3, and the compiler that Auxid needs for your platform. On macOS that is `brew install llvm`. Proofs also need [Lean](https://lean-lang.org), through `elan`.
+You need CMake 3.28 or newer, Ninja, Python 3, and Clang 23 or newer. On macOS that is `brew install llvm`, on Ubuntu and Debian it comes from [apt.llvm.org](https://apt.llvm.org). Proofs also need [Lean](https://lean-lang.org), through `elan`.
 
 ```bash
 git submodule update --init

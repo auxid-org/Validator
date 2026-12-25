@@ -284,7 +284,7 @@ auxid-validator check --sanitize -p build src/main.cpp
 | `--sanitize-dir=DIR` | Builds in `DIR` and keeps it, so that the next run is faster |
 | `--sanitize-timeout=SECONDS` | Stops a test that takes longer. The default is 300 |
 
-Reports are errors with the rule `sanitizer`, or `runtime` for the [runtime checks](#runtime-checks). A test that fails for another reason is an error too, and so is a project without tests. It needs Clang or GCC. Data races cannot be found on Windows, because Clang has no ThreadSanitizer there. `--sanitize-dir` also has to be a path in plain ASCII there. The project itself can be anywhere.
+Reports are errors with the rule `sanitizer`, or `runtime` for the [runtime checks](#runtime-checks). A test that fails for another reason is an error too, and so is a project without tests. It needs Clang. Data races cannot be found on Windows, because Clang has no ThreadSanitizer there. `--sanitize-dir` also has to be a path in plain ASCII there. The project itself can be anywhere.
 
 ## Runtime checks
 
@@ -321,7 +321,7 @@ It is checked when a public function that can change the object returns, and aft
 
 ### Inputs that the validator makes up
 
-A test only checks the calls that it makes. `--inputs=200` makes up to 200 calls for each function that has an `AU_REQUIRES` or `AU_ENSURES`, or that has to keep an `AU_INVARIANT`, with values that its `AU_REQUIRES` accepts. `--sanitize` does this too, unless you pass `--inputs=0`:
+A test only checks the calls that it makes. `--inputs=200` makes up to 200 calls for each function that has an `AU_REQUIRES` or `AU_ENSURES`, or that has to keep an `AU_INVARIANT`, with values that its `AU_REQUIRES` accepts. `auxid validate` and `--sanitize` do this too, unless you pass `--inputs=0`:
 
 ```
 src/math.cpp:12:3: error: AU_ENSURES failed: r > x, because f(7) returns 7 [runtime]
@@ -330,7 +330,7 @@ src/math.cpp:30:10: error: value 2147483648 is outside the range of representabl
 
 - **Nothing really runs.** Clang evaluates the functions as it does `constexpr` ones, although they need not be `constexpr`. So a function that deletes files is safe to have here, and no build is needed.
 - **It notices** false conditions, also in the functions that are called, undefined behavior, and checks of the standard library that stop the program.
-- **It takes** functions whose parameters are numbers, `bool`, enums, simple structs of those, or `AU_NULL_TERMINATED` text. What Clang cannot evaluate is left out, such as C functions, `reinterpret_cast` and global variables. The summary names what was not tried, and why.
+- **It takes** functions whose parameters are numbers, `bool`, enums, simple structs of those, text (`StringView`, `String`, `std::string_view`, `std::string` and what is `AU_NULL_TERMINATED`), or lists of the first four (`std::span<const T>`, `std::vector<T>` and `Vec<T>`). Texts are put together from the characters and texts in the function. What Clang cannot evaluate is left out, such as C functions, `reinterpret_cast` and global variables. The summary names what was not tried, and why.
 - **For a member function, it makes objects as your users would**: with a public constructor, and then up to four public calls. After each of them, the `AU_INVARIANT` of the class has to hold. The report shows the shortest way it found: `AU_INVARIANT failed: m_count == m_items.size(), in Stack x; x.push(0); x.clear()`.
 - **Functions with an `AU_NEEDS_TRUSTED` are only called** if an `AU_REQUIRES` says the same in code.
 - **The values are the same every time**, and start with the simplest. They include the numbers in the function and those next to them.
@@ -396,12 +396,12 @@ The second flag turns a failed check into one instruction that stops the program
 - **Cost:** in a small test on Auxid, containers and text took about as long as before, except that filling a vector took a third longer. Tight loops that sum or convert integers took 2.4 to 3.4 times as long there, and about 7 times in another test, because the compiler no longer runs them on several numbers at once.
 - **Loops that never end:** C++ lets the compiler assume that most loops end, and Clang then may remove one that does not, with the code after it. So a Strict file with a `while`, `do` or `for`, or a call that may be a recursion, needs `-fno-finite-loops` too (`finite-loops`).
 - **On Windows**, Clang lets signed numbers wrap around unless `-fno-wrapv` is given. That is defined, so overflow is not reported there, but the program gives other results than one that stops. Division, shifts and conversions still need the flags.
-- **MSVC** has no such flags, so Strict code with this kind of arithmetic needs Clang or GCC. It has only been tried with Clang.
+- **MSVC** has no such flags, so Strict code with this kind of arithmetic needs Clang.
 
 ## Attributes, pragmas and `__auxid_validator__`
 
 - A `[[nodiscard]]` result that nobody looks at is an error (`ignored-result`), such as a `Result` with an error in it, or `std::remove` without the `erase` that belongs to it. If it does not matter, `static_cast<void>(f())` says so.
-- A function that calls itself, also through others, gets the warning `recursion` if nothing shows a limit: a long input could use up the stack. A limit is a depth that each call counts and something compares with a constant of at most 10000, or a call for a fraction of the problem, such as its half.
+- A function that calls itself, also through others, gets the warning `recursion` if nothing shows a limit: a long input could use up the stack. A limit is a depth that each call counts and something compares with a constant of at most 10000, or a call for a fraction of the problem, such as its half. A list whose nodes own the next one gets it too, unless a destructor takes the list apart in a loop: each node frees the next, so a long list uses up the stack.
 - A number from `parse_int` with a signed type that is only checked with `< 0` gets the warning `signed-digits`, because `-0` gets through. `parse_digits` takes no sign. There is no warning if the function looks at the text itself.
 - A position from `list.size()` that is used as the start of a block after a loop gets the warning `mixed-range`, if the loop adds to that list and can call the same function again. What the nested calls add is then in between.
 - Strict code may only use attributes and pragmas from a [list](../src/validator/written.cpp) of harmless ones, such as `[[nodiscard]]` and `#pragma GCC diagnostic`. Any other is an error, also one that Clang does not know. Trusted functions and blocks may use any attribute.
@@ -462,6 +462,21 @@ A file that was not checked must never look as if it had passed. Two warnings ma
 `--compliance=error` turns both into errors, for CI. `--compliance=off` leaves out `not-compliant`, but still says what was not checked.
 
 ### Likely bugs
+
+Code can be safe and still not do what was meant. The validator warns about signs of that, in files of every profile, each time it runs:
+
+```
+plan.cpp:15:10: warning: both sides of operator are equivalent (Clang: misc-redundant-expression) [likely-bug]
+plan.cpp:99:17: warning: 'bad' is set here, but it can be that nobody looks at it: the condition in line 124 leaves before that [lost-flag]
+```
+
+- **`likely-bug`** comes from the checks of clang-tidy, which are built in. About 50 of them are used: conditions that are always the same, arguments that seem to be swapped, `a < b < c`, a division of integers that is used as a `double`, a loop counter that is too small, and more. Those that were mostly wrong, or that Strict already decides, are left out.
+- **`lost-flag`**, only in Strict code: a `bool` is set to say that something happened, and the function is then certain to leave before it is read. In the example, a line whose first word is wrong has no words yet, so it was taken for an empty one.
+- **Others** are `recursion`, `signed-digits` and `mixed-range`. `auxid explain <rule>` says more about each.
+
+In 63 programs that AI agents wrote, `likely-bug` and `lost-flag` gave three reports: a mistake that no test had found, and twice a condition that made no difference.
+
+#### Bugs that Clang finds with more time
 
 Most mistakes in such code can be found without lifetimes, only not all of them. `--hints` also lets Clang look, with its static analyzer and its lifetime warnings:
 

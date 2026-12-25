@@ -68,6 +68,39 @@ auxid edit replace Parser::next < new.txt
 
 `rename` changes every use in the project, and none of another thing with the same name. `replace` takes the whole new function as input, so there is no need to repeat the old text. `auxid edit show Parser::next` prints it, and `auxid edit uses Parser::next` lists its uses. Both changes compile and validate afterwards, so you need not do it again, and `auxid edit undo` takes the last one back.
 
+## Say what a function should do
+
+At the top of a function, `AU_REQUIRES` says what callers must ensure, and `AU_ENSURES` what is true of the result. They are nothing in the program, but `auxid validate` calls the function with up to 200 made-up inputs, such as empty text, `-0`, a list with one item and the largest number, and shows the smallest one that breaks its promise. Nothing really runs. For each function that computes something, write them before the body:
+
+```cpp
+// The definition from the task, as simple as possible and however slow.
+auto is_largest(i64 x, const Vec<i64> &all) -> bool
+{
+  bool found = false;
+  for (const i64 other : all)
+  {
+    if (other > x)
+      return false;
+    found = found || other == x;
+  }
+  return found; // Without this, 0 would do for {-1}. So ask what else would get through.
+}
+
+auto largest(const Vec<i64> &all) -> i64
+{
+  AU_REQUIRES(!all.empty());
+  AU_ENSURES(r, is_largest(r, all)); // error: AU_ENSURES failed: is_largest(r, all), because largest({-1}) returns 0
+  i64 most = 0;
+  for (const i64 x : all)
+    most = std::max(most, x);
+  return most;
+}
+```
+
+- Take the condition from the task and not from the code. One that only repeats the code is always true.
+- The best ones compare with a slow definition, or go back: `parse(print(x)) == x`. Others are what never changes, such as the number of items after sorting.
+- It works for numbers, enums, simple structs, `StringView`, `String`, `Span<const T>` and `Vec<T>`, where `T` is one of the first three. The last line of the report says which functions were not tried, and why. Those with a `HashMap`, files or global variables cannot be.
+
 ## New files
 
 Do not write the boilerplate by hand. `auxid add` makes the files with their license header, module lines, namespace and test, adds them to `CMakeLists.txt`, and prints where to fill in code:
@@ -227,6 +260,15 @@ What is not obvious from the code above:
 - `env::arguments()` gives a `Result<Vec<String>>`, and the first one is the program itself. `main` returns the exit code.
 - Without a limit that the task allows, use a loop with a `Vec` of what is still to do instead of a function that calls itself. `1+1+1+...` with 100000 parts is a tree that is 100000 levels deep, also without a parenthesis.
 
+## What Strict allows
+
+It is about borrows and raw pointers, and not about how a program is built. Write the usual algorithm first, and change it only if a report says so. All of these are fine:
+
+- Any containers inside each other, also as members: a `Vec` in each node, a `HashMap<String, Vec<usize>>`, a tree of `std::unique_ptr`.
+- Changing a container that is a member, in place, and a reference to one item while nothing is added: `Item &item = m_items[i];`.
+- Loops with an index, `while` loops, `std::sort` and the other algorithms with a whole container, and lambdas that capture by reference and are used right away.
+- Nodes that refer to each other by their index in one `Vec`, or by the key of a `SlotMap`. This is for graphs and lists, not something that every object needs.
+
 ## How to write code here
 
 - `auto name(int x) -> int`, with the return type at the end. No exceptions, no RTTI, no `new` or `delete`, no `<iostream>`. Log with `auxid::get_thread_logger()`. Print with `io::print`, read with `io::read_line`, and get the command line from `env::arguments()`.
@@ -237,8 +279,7 @@ What is not obvious from the code above:
 - A function that takes text takes a `StringView`. A `String` turns into one by itself.
 - Where running out of memory must not end the program, use `try_reserve`, `try_push_back`, `try_append` and `try_insert`. They return an error.
 - If a class or a result keeps a reference or a view, say what it comes from: `AU_LIFETIME(a)` on the class, `AU_IN(a)` on the member, parameter or result.
-- `AU_REQUIRES(x > 0);` at the start of a function says what callers must ensure. `auxid validate --sanitize` tests it.
-- `import auxid;` brings no macros. A file that uses `AU_LIFETIME`, `AU_IN`, `AU_REQUIRES` or `AU_TRY` needs `#include <auxid/macros.hpp>` before its imports. In a module, that goes between `module;` and the line that names the module:
+- `import auxid;` brings no macros. A file that uses `AU_LIFETIME`, `AU_IN`, `AU_REQUIRES` or `AU_TRY` needs `#include <auxid/macros.hpp>` before its imports, and one that uses `std::` needs its header there too, such as `<algorithm>` or `<memory>`. In a module, that goes between `module;` and the line that names the module:
 
 ```cpp
 module;

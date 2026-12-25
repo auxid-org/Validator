@@ -10,7 +10,7 @@ AU_PROFILE(strict);
 struct Node
 {
   int v = 0;
-  std::unique_ptr<Node> next;
+  std::unique_ptr<Node> next; // expect: recursion
 };
 
 struct B

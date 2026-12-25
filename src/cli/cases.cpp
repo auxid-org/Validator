@@ -19,6 +19,13 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
+
+#ifndef _WIN32
+#  include <csignal>
+#  include <sys/resource.h>
+#endif
 
 using namespace llvm;
 namespace fs = std::filesystem;
@@ -322,6 +329,51 @@ namespace cli
     return out + (ended ? "\n" : "\\\n");
   }
 
+  namespace
+  {
+    // A crash does not have to be kept. On Linux, the reporter of the system can take many seconds for it, and until
+    // then the program seems to run. 1 and not 0, because a reporter also gets those with 0.
+    auto keep_no_crashes() -> void
+    {
+#ifndef _WIN32
+      rlimit limit;
+      if (getrlimit(RLIMIT_CORE, &limit) != 0 || limit.rlim_cur <= 1)
+        return;
+      limit.rlim_cur = 1;
+      static_cast<void>(setrlimit(RLIMIT_CORE, &limit));
+#endif
+    }
+
+    // sys::Wait with a limit waits for any program after it stopped this one, and then the others that run at the same
+    // time are lost. So this looks again and again.
+    auto wait_for(const sys::ProcessInfo &process, unsigned seconds, std::string &why, bool &endless) -> int
+    {
+#ifdef _WIN32
+      const int code = sys::Wait(process, seconds, &why).ReturnCode;
+      endless = code < 0 && StringRef(why).contains("timed out");
+      return code;
+#else
+      const auto last = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+      auto pause = std::chrono::microseconds(100);
+      while (true)
+      {
+        const sys::ProcessInfo now = sys::Wait(process, 0, &why, nullptr, true);
+        if (now.Pid != 0)
+          return now.ReturnCode;
+        if (std::chrono::steady_clock::now() >= last)
+          break;
+        std::this_thread::sleep_for(pause);
+        pause = std::min(pause * 2, std::chrono::microseconds(5000));
+      }
+      kill(process.Pid, SIGKILL);
+      static_cast<void>(sys::Wait(process, std::nullopt));
+      why = "timed out";
+      endless = true;
+      return -2;
+#endif
+    }
+  } // namespace
+
   Running::Running(const Case &c, const Args &command, unsigned seconds) : m_seconds(seconds)
   {
     SmallString<128> made;
@@ -352,6 +404,7 @@ namespace cli
     args.insert(args.end(), c.args.begin(), c.args.end());
     const fs::path root = fs::current_path();
     fs::current_path(inside, failed);
+    keep_no_crashes();
     m_process = sys::ExecuteNoWait(command[0], args, std::nullopt, redirects, 0, &m_outcome.why);
     fs::current_path(root, failed);
   }
@@ -368,10 +421,9 @@ namespace cli
     if (m_process.Pid == 0)
       return m_outcome;
     std::string why;
-    m_outcome.code = sys::Wait(m_process, m_seconds, &why).ReturnCode;
+    m_outcome.code = wait_for(m_process, m_seconds, why, m_outcome.endless);
     m_process = sys::ProcessInfo();
     m_outcome.why = why;
-    m_outcome.endless = m_outcome.code < 0 && StringRef(why).contains("timed out");
     m_outcome.crashed = m_outcome.code < -1 && !m_outcome.endless;
     m_outcome.out = read((m_dir / "out").string()).value_or("");
     m_outcome.err = read((m_dir / "err").string()).value_or("");

@@ -124,7 +124,7 @@ struct Child : Holder
 struct List
 {
   int value = 0;
-  std::unique_ptr<List> next;
+  std::unique_ptr<List> next; // expect: recursion
 };
 
 struct Sneaky

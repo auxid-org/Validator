@@ -200,6 +200,6 @@ namespace blocks
         return inner; // expect: dangling-borrow
       inner;
     });
-    return y > 0 ? x : x;
+    return y > 0 ? x : x; // expect: likely-bug
   }
 } // namespace blocks

@@ -71,11 +71,13 @@ namespace av
          "If the AU_IN is right, borrow from the parameter that it names, or return a value. Only change the AU_IN if "
          "it is wrong, and then on every declaration."},
         {"likely-bug",
-         "Clang found this with --hints, in code that may have no lifetimes yet. It can be wrong, so it is a warning.",
-         "Read the notes, and fix it if they are right. If not, [[clang::suppress]] on the statement silences names "
-         "with a dot, such as core.DivideZero."},
+         "Clang found this. The code can be safe and still not do what was meant. It can be wrong, so it is a warning.",
+         "Ask what the code should do, and fix it if it does not. If it is right, write it in a clearer way. "
+         "[[clang::suppress]] on the statement silences names with a dot, such as core.DivideZero."},
         {"link-mismatch", "Something is declared differently in two files of one program, which is undefined.",
          "Keep one declaration in a header, and include it in both files."},
+        {"lost-flag", "A flag says that something happened, and one way out of the function does not look at it.",
+         "Look at the flag before the other condition, or return where it is set."},
         {"maybe-empty", "An empty unique_ptr, shared_ptr, optional or function pointer must not be used.",
          "Check it right before, as in if (p), and return or handle the other case. An AU_ASSERT is no such check. "
          "If a member is never empty, write AU_INVARIANT(m_p != nullptr) in its class."},

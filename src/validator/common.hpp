@@ -502,6 +502,12 @@ private:
   auto check_digits(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
   // Warns about a block of a shared list that nested calls put something into.
   auto check_ranges(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
+  // Warns about a list whose nodes free each other, one inside the other.
+  auto check_chains(Unit &unit, llvm::ArrayRef<const clang::CXXRecordDecl *> classes) -> void;
+  // Warns about a flag that is set, and that nobody looks at in a case where the function is sure to leave earlier.
+  auto check_flags(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
+  // Runs those of Clang's own checks that look for wrong logic, on every file of the project.
+  auto check_logic(Unit &unit) -> void;
   auto emit_unit(Unit &unit) -> void;
   auto check_compliance(Unit &unit) -> void;
   // Calls the functions that have AU_REQUIRES or AU_ENSURES with generated inputs, without running them.

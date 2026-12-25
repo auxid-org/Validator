@@ -222,6 +222,7 @@ namespace
       check_modules(unit);
       const unsigned before = results.errors();
       av::check_unit(unit);
+      av::check_logic(unit);
       av::check_written(unit, written);
       av::check_shipped(unit, ci);
       av::find_unmarked(unit);
