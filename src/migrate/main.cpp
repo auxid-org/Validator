@@ -124,7 +124,8 @@ namespace
   // About how the program is built, so one change solves it everywhere.
   auto is_setting(StringRef rule) -> bool
   {
-    return rule == "unhardened" || rule == "unchecked-arithmetic" || rule == "finite-loops" || rule == "module";
+    return rule == "unhardened" || rule == "unchecked-arithmetic" || rule == "finite-loops" || rule == "stack-probes" ||
+           rule == "module";
   }
 
   // Only says that a file was read by itself, which this program always does.

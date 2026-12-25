@@ -159,6 +159,13 @@ namespace av
          "AU_REQUIRES, AU_ENSURES, AU_EXAMPLE and AU_PROVEN go first in a function, and a condition may not change "
          "anything.",
          "Move the statement to the top, or remove the side effect."},
+        {"stack-probes",
+         "A function with large variables can skip the guard page at the end of the stack, and then change the variables "
+         "of another thread.",
+         "Build the program, and what the validator reads, with -fstack-clash-protection.", 1},
+        {"string-end",
+         "s[s.size()] is the null that ends the string. The library lets it be changed, and then the string has no end.",
+         "Write s.at(i) = c, which stops the program at a wrong index."},
         {"switch-default", "A default hides new values of the enum.", "List every value of the enum."},
         {"trusted-reason", "Trusted code must say why it is right.",
          "Say what makes it safe, not what it does. If you do not know, it is not safe."},

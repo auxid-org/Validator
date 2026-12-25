@@ -22,7 +22,7 @@ START = "".join(f"#include <{h}>\n" for h in ("auxid/validator.hpp", "algorithm"
 TEXT = (ROOT / "docs/rules.md").read_text()
 CHECKS = (ROOT / "docs/checks.md").read_text()
 # Those that need other flags, libraries or several files, or that are reported for the first line of a file.
-OTHER = {"exception", "finite-loops", "not-checked", "not-compliant", "not-linked", "not-translatable", "signed-digits",
+OTHER = {"exception", "finite-loops", "not-checked", "not-compliant", "not-linked", "not-translatable", "signed-digits", "stack-probes",
          "unchecked-arithmetic", "unhardened"}
 MARK = r"// (?:refused|warned): ([a-z-]+)"
 

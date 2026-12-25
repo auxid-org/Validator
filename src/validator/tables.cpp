@@ -156,6 +156,8 @@ namespace av
               row.writes = true;
             else if (word == "sorts")
               row.sorts = true;
+            else if (word == "empties")
+              row.empties = true;
             else
               broken(at, "nobody knows what it does");
           for (const StringRef name : llvm::drop_begin(fields, 2))

@@ -195,10 +195,14 @@ def algorithms : List Algorithms := [
     { takes := .nothing, writes := true, sorts := true
       names := ["sort", "stable_sort"] },
     { takes := .nothing, writes := true
-      names := ["reverse", "unique"] },
+      names := ["reverse"] },
+    { takes := .nothing, writes := true, empties := true
+      names := ["unique"] },
     { takes := .value, writes := true
-      names := ["fill", "remove"] },
-    { takes := .callable, writes := true
+      names := ["fill"] },
+    { takes := .value, writes := true, empties := true
+      names := ["remove"] },
+    { takes := .callable, writes := true, empties := true
       names := ["remove_if"] }
   ]
 

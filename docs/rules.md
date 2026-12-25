@@ -396,7 +396,7 @@ auto changed(std::unique_ptr<int> &p) -> int
 }
 ```
 
-**R20. An index is checked**, when the program runs or by the validator. The containers of the library check theirs (A3). An index into an array that is a variable is checked by the compiler, if it is built with the check for that (`-fsanitize=array-bounds`). For any other array, such as a member of a class, it has to be a constant inside it, or a range-based `for`.
+**R20. An index is checked**, when the program runs or by the validator. The containers of the library check theirs (A3). An index into an array that is a variable is checked by the compiler, if it is built with the check for that (`-fsanitize=array-bounds`). For any other array, such as a member of a class, it has to be a constant inside it, or a range-based `for`. The null at the end of a `std::string` is not changed: `s[i] = c` is refused, because the library allows `s[s.size()]`, and `s.at(i) = c` is fine.
 
 ```cpp
 auto element(const std::vector<int> &v, std::size_t i) -> int
@@ -447,7 +447,7 @@ auto stale(std::vector<int> &v) -> int
 }
 ```
 
-**R23. Arithmetic does not leave what is defined.** Where a signed number can overflow, a divisor be zero, a shift be too long or a conversion from floating point not fit, the program has to be built so that it stops there. A value of an enum without a fixed type stays in its range. A program with a loop or a recursion that may never end has to be built with `-fno-finite-loops`, because C++ otherwise lets the compiler remove it, and the code after it.
+**R23. Arithmetic does not leave what is defined.** Where a signed number can overflow, a divisor be zero, a shift be too long or a conversion from floating point not fit, the program has to be built so that it stops there. A value of an enum without a fixed type stays in its range. A program with a loop or a recursion that may never end has to be built with `-fno-finite-loops`, because C++ otherwise lets the compiler remove it, and the code after it. On Linux it also has to be built with `-fstack-clash-protection`, so that a function with large variables cannot skip the guard page at the end of the stack.
 
 ```cpp
 enum Small
@@ -626,7 +626,7 @@ auto member(const Point &p) -> int
 
 - **The model of the library** is a table, [Library.lean](../src/validator/rules/Library.lean): which classes and functions Strict code may use, and what each does with borrows. What does not fit into a row, such as a pointer with a length or the rules for streams, is in the code (`src/validator/borrow.cpp`). Here is only the principle (R32).
 - **Which borrow a call ends** depends on details, such as that `v[i]` starts as a shared borrow and becomes mutable when it is used that way. They make more programs pass. A review has to look at each.
-- **A program can use up its stack.** The guard page of the system then ends it with a crash. `recursion` warns about functions that call themselves where nothing shows a limit, but it only looks for signs, and not across files.
+- **A program can use up its stack.** The guard page of the system then ends it with a crash. On macOS, a function with variables larger than that page can skip it, because Clang has no protection against that there. `recursion` warns about functions that call themselves where nothing shows a limit, but it only looks for signs, and not across files.
 - **Nothing connects these rules to the code but the examples.** The plan is a model in Lean of a small language with these rules, a proof that an accepted program of it is never undefined, and then a comparison of model and validator.
 
 ## 10. Which report belongs to which rule
@@ -643,7 +643,7 @@ auto member(const Point &p) -> int
 | `copied-lambda` | R27 |
 | `dangling-borrow` | R3, R8, R11 |
 | `destroyed-global`, `init-order`, `mutable-global`, `unchecked-global` | R28 |
-| `enum-range`, `finite-loops`, `unchecked-arithmetic` | R23 |
+| `enum-range`, `finite-loops`, `stack-probes`, `unchecked-arithmetic` | R23 |
 | `exception` | R34 |
 | `hidden-borrow`, `missing-lifetime` | R12, R14 |
 | `hidden-code`, `module`, `not-checked`, `not-instantiated`, `not-linked`, `unsupported` | R35 |
@@ -651,6 +651,7 @@ auto member(const Point &p) -> int
 | `invalidated-borrow` | R2, R4, R7, R9, R22, R26 |
 | `lifetime-mismatch` | R11, R13 |
 | `maybe-empty` | R19, R22 |
+| `string-end` | R20 |
 | `missing-return` | R24 |
 | `move-from-borrow`, `use-after-move` | R18 |
 | `mutable-from-shared` | R6 |

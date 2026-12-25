@@ -63,6 +63,8 @@ algorithms	value	find	count	contains	lower_bound	upper_bound	binary_search
 algorithms	nothing	min_element	max_element	adjacent_find	distance
 algorithms	callable	find_if	find_if_not	count_if	all_of	any_of	none_of
 algorithms	nothing writes sorts	sort	stable_sort
-algorithms	nothing writes	reverse	unique
-algorithms	value writes	fill	remove
-algorithms	callable writes	remove_if
+algorithms	nothing writes	reverse
+algorithms	nothing writes empties	unique
+algorithms	value writes	fill
+algorithms	value writes empties	remove
+algorithms	callable writes empties	remove_if

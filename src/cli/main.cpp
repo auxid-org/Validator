@@ -66,7 +66,7 @@ namespace
   }
 
   // Runs the validator on what was asked for, or else on every file of the project.
-  auto validate(const std::string &validator, const char *command, Project &p, const Args &given, const fs::path &from)
+  auto validate(const std::string &validator, StringRef command, Project &p, const Args &given, const fs::path &from)
       -> int
   {
     Args options;
@@ -124,7 +124,7 @@ namespace
     if (chosen.empty())
       return fail("the project has no C++ files to check");
 
-    Args args = {command, "-p=" + p.build, "--keep-modules=" + p.build + "/auxid-modules"};
+    Args args = {command.str(), "-p=" + p.build, "--keep-modules=" + p.build + "/auxid-modules"};
     const auto pass = [&](const std::string &name, const std::string &value) {
       const std::string option = "--" + name + "=";
       if (!value.empty() && std::none_of(options.begin(), options.end(),

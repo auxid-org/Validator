@@ -90,6 +90,7 @@ namespace av
     Takes takes = Takes::Nothing;
     bool writes = false;
     bool sorts = false;
+    bool empties = false; // Leaves elements behind that were moved from.
   };
 
   auto algorithm_row(llvm::StringRef name) -> const AlgorithmRow *;

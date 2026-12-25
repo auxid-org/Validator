@@ -29,6 +29,7 @@ namespace av
     constexpr const char *ARITHMETIC[] = {"signed-integer-overflow", "integer-divide-by-zero", "shift-exponent",
                                           "float-cast-overflow", "array-bounds"};
     constexpr const char *ENDLESS = "-fno-finite-loops";
+    constexpr const char *PROBES = "-fstack-clash-protection";
 
     // Which checks a command turns on. The last flag counts, as for the compiler.
     auto checks_of(const std::vector<std::string> &args) -> std::set<std::string>
@@ -59,6 +60,8 @@ namespace av
         }
         if (arg == ENDLESS || arg == "-ffinite-loops")
           set(ENDLESS, arg == ENDLESS);
+        if (arg == PROBES || arg == "-fno-stack-clash-protection")
+          set(PROBES, arg == PROBES);
         if (arg == "-fwrapv")
           on.insert(ARITHMETIC[0]);
         const bool more = arg.consume_front("-fsanitize=");
@@ -106,17 +109,19 @@ namespace av
     {
       const bool library = name == HARDENED;
       const bool loops = name == ENDLESS;
+      const bool probes = name == PROBES;
       const std::string more = files.size() == 1 ? "" : " (and " + std::to_string(files.size() - 1) + " more)";
       results.diagnostics.push_back(
           {*files.begin(),
            1,
            1,
            true,
-           library ? "unhardened"
-           : loops ? "finite-loops"
-                   : "unchecked-arithmetic",
-           "this believed file" + more +
-               " is built without a check that the project has: " + (library || loops ? name : "-fsanitize=" + name) +
+           library  ? "unhardened"
+           : loops  ? "finite-loops"
+           : probes ? "stack-probes"
+                    : "unchecked-arithmetic",
+           "this believed file" + more + " is built without a check that the project has: " +
+               (library || loops || probes ? name : "-fsanitize=" + name) +
                ". It may have been checked with it, so build the library with the same flags as the project",
            {}});
     }

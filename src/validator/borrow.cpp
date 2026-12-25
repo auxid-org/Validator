@@ -1898,6 +1898,7 @@ namespace av
       // starts shared, and becomes mutable only if the element is then used mutably.
       std::optional<Place> upgrade;
       int upgrade_loan = -1;
+      bool may_end_text = false;   // `s[i]` of a string, where i may be its size. Nobody may change that null.
       bool read_only = false;      // The container is const, even though the element's type is not.
       bool must_be_static = false; // A field that is AU_IN(static), or something in it.
       bool part = false;           // A base of what `place` names, so assigning to it does not replace the whole.
@@ -2312,6 +2313,10 @@ namespace av
         if (r.read_only)
           m_unit.error(loc, "mutable-from-shared",
                        "this changes something reached through a const object or a shared borrow");
+        if (std::exchange(r.may_end_text, false))
+          m_unit.error(loc, "string-end",
+                       "the index may be the size of the string, and the library lets this change the null that ends "
+                       "it. Write s.at(i) = c, which stops there");
         if (!r.upgrade)
           return;
         alive(r.value.outer, loc); // The arguments of a call may have ended it since it was looked up.
@@ -2962,6 +2967,7 @@ namespace av
       auto need_element(const Expr *at, const Root *it, bool full) -> void;
       auto eval_erase(const CXXMemberCallExpr *c, const Root *keep) -> Value;
       auto eval_algorithm(const CallExpr *c, bool alone) -> std::optional<Value>;
+      const Expr *m_erased = nullptr; // An algorithm whose result goes to erase(), together with end().
       auto eval_over_view(const CallExpr *c) -> bool;
       auto eval_position(const Expr *e, bool alone) -> Value;
       auto eval_insert(const CXXMemberCallExpr *c) -> Value;
@@ -5062,6 +5068,11 @@ namespace av
       }
       if (method && !method->isStatic())
         return eval_call(f, args[0], false, args.drop_front(), e);
+      if (method) // A static operator() or operator[] of C++23. The object is only named.
+      {
+        eval(args[0]);
+        return eval_call(f, nullptr, false, args.drop_front(), e);
+      }
       return eval_call(f, nullptr, false, args, e);
     }
 
@@ -5535,6 +5546,7 @@ namespace av
       int upgrade_loan = self.upgrade_loan;
       const std::optional<Place> place = self.place;
       const Ids behind = leads_to(self);
+      out.may_end_text = cls == "basic_string" && name == "operator[]" && !method->isConst();
       me.outer = borrow(self, changes, loc, wide, wide);
       if (wide)
         add(me.outer, behind);
@@ -7946,7 +7958,12 @@ namespace av
         if (i == 0)
           self = eval_container(c->getImplicitObjectArgument());
         else
+        {
+          // What an algorithm leaves behind is gone at once.
+          const Expr *outer = std::exchange(m_erased, args.size() == 2 && i == 1 ? bare_iterator(args[0]) : nullptr);
           at.push_back(eval_position(args[i - 1], false));
+          m_erased = outer;
+        }
       });
       if (!self || !m_state.reachable)
         return {};
@@ -8282,7 +8299,13 @@ namespace av
         return refuse("the validator has no rule for what it does with iterators");
       if (record_of(c->getType()) && !is_position(c->getType()) && !alone)
         return refuse("what it returns cannot be used. Make it a statement of its own");
-      auto [third, writes, sorts] = *row;
+      if (row->empties && c != m_erased && holds_promise(a.element))
+        return refuse(
+            "it leaves elements at the end that were moved from, and an AU_INVARIANT of their class says that "
+            "they are not empty. Use std::erase_if(items, condition), or give the result to erase() at once, "
+            "as in items.erase(std::" +
+            name + "(...), items.end())");
+      auto [third, writes, sorts, empties] = *row;
 
       // Sorting, and finding the least or greatest, by a comparison of its own, or by one member.
       const QualType element = a.element;
@@ -9620,6 +9643,7 @@ namespace av
       unit.function = f->getQualifiedNameAsString();
       Checker(unit, f, lambdas).run();
       unit.need_endless_loops(f);
+      unit.need_stack_probes(f);
       const std::string name = unit.position(f->getLocation()) + " " + f->getQualifiedNameAsString();
       unit.results.checked.insert(name);
       if (!unit.found.empty())

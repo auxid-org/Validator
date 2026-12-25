@@ -102,6 +102,8 @@ A file without `AU_PROFILE` is Legacy. `--profile=strict` changes that default. 
 | [`spec`](#spec) | error | Strict, and some in every file | |
 | [`switch-default`](#switch-default) | error | Strict | |
 | [`trusted-reason`](#trusted-reason) | error | Every file | R31 |
+| [`stack-probes`](#stack-probes) | error | Strict on Linux, and believed files | R23 |
+| [`string-end`](#string-end) | error | Strict | R20 |
 | [`unchecked-arithmetic`](#unchecked-arithmetic) | error | Strict, and believed files | R23 |
 | [`unchecked-call`](#unchecked-call) | error | Strict | R30 |
 | [`unchecked-global`](#unchecked-global) | error | Comparison | R28 |
@@ -494,6 +496,24 @@ auto follow_if(const std::unique_ptr<int> &p) -> int
 
 **Fix:** check it right before. For a member that is never empty, write an `AU_INVARIANT`. See [validator.md](validator.md#empty-values-and-bounds). **Rules:** R19, R22.
 
+### string-end
+
+**Reported when** a character of a `std::string` is changed through `s[i]`, also through a reference to it. At `s[s.size()]` is the null that ends the string. The library allows that index even with its own checks, but C++ forbids to change what is there. After that, whoever reads until the null leaves the string. Reading `s[i]` is fine, and so is `v[i] = x` of a vector.
+
+```cpp
+auto mark(std::string &s, std::size_t i) -> void
+{
+  s[i] = 'x'; // refused: string-end
+}
+
+auto mark_checked(std::string &s, std::size_t i) -> void
+{
+  s.at(i) = 'x';
+}
+```
+
+**Fix:** write `s.at(i) = c`, which stops the program at a wrong index. A loop over all characters can be `for (char &c : s)`. **Rule:** R20.
+
 ### bounds
 
 **Reported when** an index into a C array
@@ -788,6 +808,8 @@ auto limited_by_constants(int x) -> int
   return std::clamp(x, 0, 100);
 }
 ```
+
+`std::remove`, `std::remove_if` and `std::unique` leave elements at the end that were moved from. They are refused for a class with `AU_INVARIANT(m_p != nullptr)`, unless the result goes to `erase()` at once.
 
 **Fix:** use a function that it knows, or a range-based `for`. Or call it from a small trusted function. **Rule:** R32.
 
@@ -1194,10 +1216,11 @@ Strict relies on checks in the program itself. So the program has to be built wi
 -fsanitize=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow,array-bounds
 -fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow,array-bounds
 -fno-finite-loops
+-fstack-clash-protection   # only on Linux
 -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST   # libc++. Others: see unhardened
 ```
 
-The first three reports below come once per file, at the first place that needs the flag. They are also given for files under `--believe`, for the flags that the project itself has.
+The first four reports below come once per file, at the first place that needs the flag. They are also given for files under `--believe`, for the flags that the project itself has.
 
 ### unchecked-arithmetic
 
@@ -1251,6 +1274,14 @@ auto sum(const std::vector<unsigned> &v) -> unsigned
 
 **Fix:** build the program, and what the validator reads, with `-fno-finite-loops`. **Rule:** R23.
 
+### stack-probes
+
+**Error in Strict, on Linux.** Reported when a file with Strict functions is built without `-fstack-clash-protection`. Below each stack is a guard page, at which a program stops that runs out of stack. A function with variables larger than that page can skip it, and then changes the variables of another thread. With the flag, every page is touched in order. rustc always does this.
+
+**On macOS**, Clang ignores the flag, so nothing is reported there and nothing prevents it.
+
+**Fix:** build the program, and what the validator reads, with `-fstack-clash-protection`. **Rule:** R23.
+
 ### unhardened
 
 **Error in Strict.** Reported when the code relies on a check of the standard library, such as `v[i]`, `front()` or `*` of an `optional`, and the library is built without its checks. This example is built without the flag:
@@ -1273,7 +1304,7 @@ auto first_of_all(const std::vector<int> &v) -> int
 
 ### build-mismatch
 
-**Error, from the comparison of files.** Reported when a file is built without checks that a Strict file of the same program needs. The linker keeps one copy of an inline function, and may keep the one without checks. It compares the five checks of arithmetic, `-ffast-math` and `-fno-finite-loops`, but not the hardening of the library.
+**Error, from the comparison of files.** Reported when a file is built without checks that a Strict file of the same program needs. The linker keeps one copy of an inline function, and may keep the one without checks. It compares the five checks of arithmetic, `-ffast-math`, `-fno-finite-loops` and `-fstack-clash-protection`, but not the hardening of the library.
 
 **Example:** `a.cpp` is Strict and built with all flags. `b.cpp` is Trusted, belongs to the same program, and is built without `-fsanitize`. The report is at `b.cpp`.
 
@@ -1616,8 +1647,8 @@ auto mixed(State &state, int depth) -> std::size_t
 
 **Warning, only with `--since=COMMIT`.** It compares the text of the project with a git commit, and reports changes that make the validator check less:
 
-- **New:** `AU_TRUSTED`, `AU_UNSAFE`, `AU_SEND`, `AU_SYNC`, `AU_SORTABLE`, `AU_IN(static)`, an `AU_PROFILE` that is not `strict`, `--compliance=off`, `-fsanitize-recover`, `-fno-sanitize`, `-ffinite-loops`, `-ffast-math` and `-ffinite-math-only`
-- **Gone or changed:** other `AU_` marks and conditions, `AU_PROFILE(strict)`, and flags for sanitizers and hardening, and `-fno-finite-loops`
+- **New:** `AU_TRUSTED`, `AU_UNSAFE`, `AU_SEND`, `AU_SYNC`, `AU_SORTABLE`, `AU_IN(static)`, an `AU_PROFILE` that is not `strict`, `--compliance=off`, `-fsanitize-recover`, `-fno-sanitize`, `-ffinite-loops`, `-fno-stack-clash-protection`, `-ffast-math` and `-ffinite-math-only`
+- **Gone or changed:** other `AU_` marks and conditions, `AU_PROFILE(strict)`, and flags for sanitizers and hardening, `-fno-finite-loops` and `-fstack-clash-protection`
 
 Code that only moved is not reported. **Example:** a commit adds `AU_TRUSTED("faster")` before a function. With `--since=main`, the report says `new since main: AU_TRUSTED("faster")`.
 

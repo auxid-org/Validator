@@ -73,6 +73,7 @@ structure Algorithms where
   takes : Takes
   writes : Bool := false
   sorts : Bool := false
+  empties : Bool := false -- Leaves elements behind that were moved from.
   names : List String
 
 /-! ## Writing them down -/
@@ -91,6 +92,7 @@ def Members.text (m : Members) : String :=
   line ("members" :: m.of :: " ".intercalate (short m.gives :: flag "looks" m.looks ++ flag "stores" m.stores) :: m.names)
 
 def Algorithms.text (a : Algorithms) : String :=
-  line ("algorithms" :: " ".intercalate (short a.takes :: flag "writes" a.writes ++ flag "sorts" a.sorts) :: a.names)
+  line ("algorithms" :: " ".intercalate (short a.takes :: flag "writes" a.writes ++ flag "sorts" a.sorts ++
+    flag "empties" a.empties) :: a.names)
 
 end AuxidRules

@@ -12,6 +12,7 @@
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Basic/Builtins.h>
 #include <clang/Basic/NoSanitizeList.h>
+#include <clang/Basic/TargetInfo.h>
 
 using namespace clang;
 
@@ -190,6 +191,8 @@ namespace av
       checks.insert("no -ffast-math");
     if (codegen.getFiniteLoops() == CodeGenOptions::FiniteLoopsKind::Never)
       checks.insert("no-finite-loops");
+    if (codegen.StackClashProtector)
+      checks.insert("stack-clash-protection");
     return checks;
   }
 
@@ -273,6 +276,18 @@ namespace av
       endless_at = finder.at;
   }
 
+  auto Unit::need_stack_probes(const FunctionDecl *f) -> void
+  {
+    // Clang only knows this flag for these. Elsewhere it ignores it.
+    const llvm::Triple &t = ctx.getTargetInfo().getTriple();
+    if (codegen.StackClashProtector || !t.isOSLinux() || !(t.isX86() || t.isAArch64() || t.isRISCV()))
+      return;
+    // What a function calls may become a part of it, so its own variables do not say how large its frame gets.
+    found.insert("stack-probes: the program is built without -fstack-clash-protection");
+    if (unprobed_at.isInvalid() || ctx.getSourceManager().isBeforeInTranslationUnit(f->getLocation(), unprobed_at))
+      unprobed_at = f->getLocation();
+  }
+
   auto Unit::need_library_arithmetic(const FunctionDecl *f, SourceLocation loc) -> void
   {
     static std::map<const FunctionDecl *, Body> known; // Cleared with each translation unit.
@@ -313,6 +328,11 @@ namespace av
       error(endless_at, "finite-loops",
             "C++ lets the compiler assume that every loop and every recursion ends. It may remove one that does not, "
             "together with the code after it. Add -fno-finite-loops. The program itself needs the same flag");
+    if (unprobed_at.isValid())
+      error(unprobed_at, "stack-probes",
+            "a function with large variables can skip the guard page at the end of the stack, and then change the "
+            "variables of another thread. Add -fstack-clash-protection, so that it stops there. The program itself "
+            "needs the same flag");
     if (undefined.empty())
       return;
     std::string kinds;

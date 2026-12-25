@@ -11,10 +11,10 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from common import HARDENED, INCLUDE, ROOT, SDK
+from common import HARDENED, INCLUDE, PROBES, ROOT, SDK
 
 TOOL = pathlib.Path(sys.argv[1]).resolve()
-FLAGS = ["-std=c++20", "-fno-exceptions", "-fno-rtti", INCLUDE, *HARDENED, *SDK]
+FLAGS = ["-std=c++20", "-fno-exceptions", "-fno-rtti", INCLUDE, *HARDENED, *PROBES, *SDK]
 failures = []
 
 
