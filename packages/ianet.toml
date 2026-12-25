@@ -8,6 +8,7 @@ modules = ["ianet", "ianet.http", "ianet.tls", "ianet.https", "ianet.crypto"]
 exclude = ["src/hpp/vendor/", "src/cpp/vendor/"]
 
 [versions]
+"0.14.2" = "2e04c0d202d60c1aedc8b6127a3e2647d052e891"
 "0.14.1" = "93a1b2079b4cf7f017ba78d05fcd33b329c85b17"
 "0.13.0" = "93a1b2079b4cf7f017ba78d05fcd33b329c85b17"
 "0.12.0" = "93a1b2079b4cf7f017ba78d05fcd33b329c85b17"

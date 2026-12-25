@@ -82,6 +82,7 @@ jobs:
           build=out/build/$name
           cmake --install $build --config Release --component auxid --strip --prefix $name
           python3 tests/cli/install.py $build/bin/Release/auxid-validator $name
+          tools/check_packages.sh $name/bin/auxid
           tar -czf $name.tar.gz $name
           ls -lh $name.tar.gz $name/bin
 

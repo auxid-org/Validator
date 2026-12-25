@@ -42,6 +42,7 @@ if otool -L $package/$name/bin/* | grep -E '/opt/homebrew|/usr/local'; then
   exit 1
 fi
 python3 tests/cli/install.py $build/bin/Release/auxid-validator $package/$name
+tools/check_packages.sh $package/$name/bin/auxid
 tar -czf out/$name.tar.gz -C $package $name
 ls -lh out/$name.tar.gz
 
