@@ -1,0 +1,11 @@
+[package]
+name = "ianet"
+about = "Networking: TCP and UDP sockets, HTTP/1.x client and server, and TLS 1.3"
+url = "https://github.com/auxid-org/IANet.git"
+license = "Apache-2.0"
+target = "IANET"
+modules = ["ianet", "ianet.http", "ianet.tls", "ianet.https", "ianet.crypto"]
+exclude = ["src/hpp/vendor/", "src/cpp/vendor/"]
+
+[versions]
+"0.12.0" = "93a1b2079b4cf7f017ba78d05fcd33b329c85b17"

@@ -1,0 +1,11 @@
+[package]
+name = "iausb"
+about = "USB devices: finding them, and bulk transfers, on top of libusb"
+url = "https://github.com/auxid-org/IAUSB.git"
+license = "Apache-2.0"
+target = "iausb"
+modules = ["iausb"]
+exclude = []
+
+[versions]
+"0.12.0" = "bb30aa3ab791826c9c90fc079450b9a1076481ba"
