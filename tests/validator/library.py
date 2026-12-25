@@ -45,9 +45,11 @@ with tempfile.TemporaryDirectory() as made:
                     "--exclude=src/h/vendor/", "--exclude=include/auxid/format.hpp", "-p", build, *sorted(AUXID.glob("src/ixx/*.ixx")),
                     *sorted(AUXID.glob("src/cpp/*.cpp")), *sorted(AUXID.glob("tests/cpp/**/*.cpp")), INSTANCES)
 
-# The tests are only there for the templates that they use. They need not be Strict themselves.
-inside = re.compile(r"(?:libauxid/|^)((?:src|include)/\S+: error: .*)|(instances\.cpp:\S+ error: .*)", re.M)
-problems = sorted({a or b for a, b in inside.findall(out)})
+# Every error counts, except those in Auxid's tests. They are only there for the templates that they use.
+errors = [line for line in out.split("\n") if ": error: " in line]
+problems = sorted({line for line in errors if not re.match(r"\S*\btests/cpp/", line)})
+if len(problems) == len(errors):
+    problems.append("no error in Auxid's tests, which are not Strict. Does this still find what the validator says?")
 checked = re.search(r"(\d+) Strict functions checked", out)
 if not checked or int(checked[1]) < 2500:
     problems.append(f"too little was checked:\n{out[-2000:]}")
