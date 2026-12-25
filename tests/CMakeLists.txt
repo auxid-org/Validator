@@ -40,6 +40,7 @@ set(suites
     validator/arithmetic
     validator/library
     validator/link
+    validator/tables
 )
 
 foreach(path IN LISTS suites)

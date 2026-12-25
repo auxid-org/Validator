@@ -564,7 +564,7 @@ An agent, like anyone in a hurry, may silence a report instead of fixing the cod
 
 - [The rules](rules.md) are written down, each with examples that are tests. But nobody except their authors has reviewed them, and nothing is proven about them.
 - Attacks keep finding ways past it. While writing the first tests, its author found seven. Later attacks by the same author found none, but two other AI models then found 35 more in about 20 minutes each, and a third round found more again. Those that are fixed are kept in [tests/validator/attacks](../tests/validator/attacks) and [tests/validator/strict/attacks.cpp](../tests/validator/strict/attacks.cpp). There are probably more.
-- The library model is written by hand and has not been checked against the library. Outside it, the validator goes by types and a list of functions known to have other rules. A function with a rule that is missing from that list is accepted.
+- The library model is a [table](../src/validator/rules/Library.lean) written by hand. A test calls the member functions in it with AddressSanitizer, and then does what the row allows. That finds a wrong row only if one of these calls shows it, and the lists of other names are not tested like this. Outside the model, the validator goes by types and a list of functions known to have other rules. A function with a rule that is missing from that list is accepted.
 - Trusted code is only as good as its author. A library with one wrong or unmarked trusted function lets Strict code break memory.
 - A template is only checked for the types it is used with. One that is never used gets a warning.
 

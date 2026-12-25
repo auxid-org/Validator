@@ -34,6 +34,7 @@ auxid_add_tool(auxid-validator
     ranges.cpp
     sanitize.cpp
     shipped.cpp
+    tables.cpp
     threads.cpp
     written.cpp
 )

@@ -1796,7 +1796,7 @@ The validator takes these as true. If one is not, a program without any report c
 - **`AU_SEND`, `AU_SYNC` and `AU_SORTABLE` are true.**
 - **Trusted functions keep their lifetimes and marks**, such as an `AU_IN` or an `AU_NULL_TERMINATED` on their result.
 - **`AU_REQUIRES` and `AU_ASSERT` are not relied on.** They are not checked in a normal build, so the validator learns nothing from them.
-- **The standard library is right**, and does what the model in the validator says. That model is written by hand.
+- **The standard library is right**, and does what [the model](../src/validator/rules/Library.lean) in the validator says. That model is written by hand. The rows for member functions are tried with AddressSanitizer.
 - **Files under `--believe` were checked** in a run of their own. Here, only their flags and hidden borrows are looked at.
 - **The program is built with the flags that the validator saw.**
 - **All files of the program were in the run.** What no file defines gets [`not-linked`](#not-linked), and C files are not read.

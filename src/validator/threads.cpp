@@ -21,6 +21,7 @@
 // AU_NEEDS_SYNC. The arguments of every call are checked against that, with the types of that call.
 
 #include "common.hpp"
+#include "tables.hpp"
 
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/AST/ASTConcept.h>
@@ -194,24 +195,7 @@ namespace av
           return members(r, name, sync);
         }
         // Made for threads. Those that hold something hand it to one thread at a time.
-        static const std::set<std::string> made = {"mutex",
-                                                   "timed_mutex",
-                                                   "recursive_mutex",
-                                                   "recursive_timed_mutex",
-                                                   "shared_mutex",
-                                                   "shared_timed_mutex",
-                                                   "condition_variable",
-                                                   "condition_variable_any",
-                                                   "latch",
-                                                   "barrier",
-                                                   "counting_semaphore",
-                                                   "once_flag",
-                                                   "thread",
-                                                   "jthread",
-                                                   "stop_token",
-                                                   "stop_source",
-                                                   "atomic_flag"};
-        if (made.count(n))
+        if (listed(Names::ForThreads, n))
           return "";
         if (n == "atomic")
           return arguments(r, name, true, false);
@@ -235,11 +219,7 @@ namespace av
           return arguments(r, name, !sync, sync);
         }
         // These have nothing but what their arguments show, or own what they point to.
-        static const std::set<std::string> owners = {
-            "map",           "multimap",           "set",    "multiset", "unordered_map", "unordered_multimap",
-            "unordered_set", "unordered_multiset", "deque",  "list",     "forward_list",  "queue",
-            "stack",         "priority_queue",     "variant"};
-        if (is_known_library(r) || owners.count(n) || r->isEmpty())
+        if (is_known_library(r) || listed(Names::SendsElements, n) || r->isEmpty())
           return arguments(r, name, !sync, sync);
         return name + " may hold something that its type does not show";
       }

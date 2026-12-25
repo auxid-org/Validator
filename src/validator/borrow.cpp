@@ -29,6 +29,7 @@
 // the question is not whether it is useful but whether it can hide a borrow.
 
 #include "common.hpp"
+#include "tables.hpp"
 
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Lex/Lexer.h>
@@ -98,8 +99,7 @@ namespace av
 
     auto is_view(const CXXRecordDecl *r) -> bool
     {
-      const std::string n = std_name(r);
-      return n == "basic_string_view" || n == "span";
+      return listed(Names::View, std_name(r));
     }
 
     auto lifetimes_of(const CXXRecordDecl *r) -> std::vector<std::string>;
@@ -135,52 +135,24 @@ namespace av
     // The library's streams that own their text or file, and so can be made by Strict code.
     auto owns_stream(const CXXRecordDecl *r) -> bool
     {
-      static const std::set<std::string> names = {"basic_ostringstream", "basic_istringstream", "basic_stringstream",
-                                                  "basic_ofstream",      "basic_ifstream",      "basic_fstream"};
-      return names.count(std_name(r)) != 0;
+      return listed(Names::OwnsStream, std_name(r));
     }
 
     auto is_stream(const CXXRecordDecl *r) -> bool
     {
-      const std::string n = std_name(r);
-      return owns_stream(r) || n == "basic_ostream" || n == "basic_istream" || n == "basic_iostream";
+      return owns_stream(r) || listed(Names::Stream, std_name(r));
     }
 
     // The library makes sure that several threads can write to these at once.
     auto is_standard_output(const VarDecl *v) -> bool
     {
-      static const std::set<std::string> names = {"cout", "cerr", "clog", "wcout", "wcerr", "wclog"};
-      return in_std(v) && names.count(v->getNameAsString()) != 0;
+      return in_std(v) && listed(Names::StandardOutput, v->getNameAsString());
     }
 
     // The standard library classes the model covers.
     auto is_modelled(const CXXRecordDecl *r) -> bool
     {
-      static const std::set<std::string> names = {"basic_string",
-                                                  "basic_string_view",
-                                                  "span",
-                                                  "vector",
-                                                  "optional",
-                                                  "unique_ptr",
-                                                  "shared_ptr",
-                                                  "pair",
-                                                  "initializer_list",
-                                                  "map",
-                                                  "multimap",
-                                                  "unordered_map",
-                                                  "unordered_multimap",
-                                                  "set",
-                                                  "multiset",
-                                                  "unordered_set",
-                                                  "unordered_multiset",
-                                                  "nullopt_t",
-                                                  "default_delete",
-                                                  "allocator",
-                                                  "source_location",
-                                                  "strong_ordering",
-                                                  "weak_ordering",
-                                                  "partial_ordering"};
-      return names.count(std_name(r)) != 0 || is_stream(r);
+      return listed(Names::Modelled, std_name(r)) || is_stream(r);
     }
 
     // The library's maps and sets.
@@ -191,16 +163,13 @@ namespace av
 
     auto is_table(const CXXRecordDecl *r) -> bool
     {
-      const std::string n = std_name(r);
-      return is_modelled(r) && (is_map(n) || StringRef(n).ends_with("set"));
+      return listed(Names::Table, std_name(r));
     }
 
     // What the library uses if nothing else is said.
     auto is_default_policy(QualType t) -> bool
     {
-      static const std::set<std::string> names = {"allocator", "char_traits", "default_delete",
-                                                  "less",      "hash",        "equal_to"};
-      return names.count(std_name(record_of(t))) != 0;
+      return listed(Names::DefaultPolicy, std_name(record_of(t)));
     }
 
     // The type arguments of a class template, with packs flattened.
@@ -225,14 +194,8 @@ namespace av
     // Library classes whose types do not show the rules for using them, or that are positions in something else.
     auto has_hidden_rules(const std::string &name) -> bool
     {
-      static const std::set<std::string> names = {
-          "mutex", "timed_mutex", "recursive_mutex", "recursive_timed_mutex", "shared_mutex", "shared_timed_mutex",
-          "condition_variable", "condition_variable_any", "latch", "barrier", "counting_semaphore", "once_flag",
-          "thread", "jthread", "bitset", "coroutine_handle", "stop_token", "stop_source", "stop_callback",
-          // These tell a constructor to call another one.
-          "piecewise_construct_t", "allocator_arg_t"};
       const StringRef n = name;
-      return names.count(name) != 0 || n.ends_with("_distribution") || n.starts_with("in_place") ||
+      return listed(Names::HiddenRules, name) || n.ends_with("_distribution") || n.starts_with("in_place") ||
              n.contains("iterator") || n.ends_with("_iter");
     }
 
@@ -287,12 +250,8 @@ namespace av
       const auto [it, added] = known.emplace(r, false);
       if (!added)
         return it->second;
-      // These point to constants, or to memory that they own.
-      static const std::set<std::string> owners = {"filesystem::path", "filesystem::directory_entry", "error_code",
-                                                   "__thread_id", "error_condition"};
-      // These keep nothing but their elements. A container inside another one has to be the library's own.
-      static const std::set<std::string> keepers = {"variant", "deque", "queue", "stack"};
-      if (keepers.count(n))
+      // A container inside another one has to be the library's own.
+      if (listed(Names::OnlyElements, n))
       {
         const auto plain_allocator = [](const CXXRecordDecl *c) {
           const auto types = type_args(c);
@@ -308,7 +267,8 @@ namespace av
       for (const QualType t : type_args(r))
         shown.insert(t.getCanonicalType().getUnqualifiedType().getTypePtr());
       std::set<const Type *> seen;
-      const bool owner = owners.count(n) || is_plain(r->getASTContext().getCanonicalTagType(r), shown, seen);
+      const bool owner =
+          listed(Names::SelfContained, n) || is_plain(r->getASTContext().getCanonicalTagType(r), shown, seen);
       return known[r] = owner;
     }
 
@@ -375,21 +335,14 @@ namespace av
     // An iterator of a vector or a string.
     auto is_index_position(QualType t) -> bool
     {
-      const std::string n = std_name(record_of(t.getNonReferenceType().getCanonicalType()));
-      return n == "__wrap_iter" || n == "__normal_iterator"; // libc++, libstdc++
+      return listed(Names::IndexPosition, std_name(record_of(t.getNonReferenceType().getCanonicalType())));
     }
 
     // An iterator of a vector, a string, a map or a set.
     auto is_position(QualType t) -> bool
     {
-      static const std::set<std::string> names = {
-          // libc++
-          "__map_iterator", "__map_const_iterator", "__tree_iterator", "__tree_const_iterator", "__hash_map_iterator",
-          "__hash_map_const_iterator", "__hash_iterator", "__hash_const_iterator",
-          // libstdc++
-          "_Rb_tree_iterator", "_Rb_tree_const_iterator", "__detail::_Node_iterator", "__detail::_Node_const_iterator",
-          "__detail::_Node_iterator_base"};
-      return is_index_position(t) || names.count(std_name(record_of(t.getNonReferenceType().getCanonicalType()))) != 0;
+      return is_index_position(t) ||
+             listed(Names::NodePosition, std_name(record_of(t.getNonReferenceType().getCanonicalType())));
     }
 
     // The type that a library class calls `name`.
@@ -499,9 +452,8 @@ namespace av
     // Library classes whose elements are in no other object, and are gone when it is.
     auto holds_itself(QualType t) -> bool
     {
-      static const std::set<std::string> names = {"vector", "optional", "unique_ptr", "array", "pair", "tuple"};
       const CXXRecordDecl *r = record_of(t.getNonReferenceType().getCanonicalType());
-      return r && in_std(r) && names.count(std_name(r)) != 0;
+      return listed(Names::ElementsInside, std_name(r));
     }
 
     // A value that has to be checked before it is used, because it may be empty.
@@ -602,8 +554,7 @@ namespace av
       if (in_std(r))
       {
         // Moving from the others leaves nothing in them.
-        static const std::set<std::string> keeps = {"optional", "pair", "tuple", "array"};
-        return keeps.count(std_name(r)) != 0 && llvm::any_of(type_args(r), holds_promise);
+        return listed(Names::KeepsPromise, std_name(r)) && llvm::any_of(type_args(r), holds_promise);
       }
       r = r->getDefinition();
       return !promises_of(r).empty() ||
@@ -856,9 +807,8 @@ namespace av
       const bool pipe = c->getOperator() == OO_Pipe;
       const Expr *over = c->getArg(pipe ? 0 : 1);
       const std::string name = object_called(c->getArg(pipe ? 1 : 0), "views");
-      static const std::set<std::string> walked = {"vector", "basic_string", "array", "deque"};
       const CXXRecordDecl *r = record_of(over->getType());
-      if (!over->isLValue() || (!walked.count(std_name(r)) && !is_table(r)) ||
+      if (!over->isLValue() || (!listed(Names::WalkedByViews, std_name(r)) && !is_table(r)) ||
           !(name == "reverse" || ((name == "keys" || name == "values") && is_table(r))))
         return nullptr;
       calls.push_back(c);
@@ -868,36 +818,27 @@ namespace av
     // The functions of the C library that only turn numbers into numbers, whatever they are.
     auto is_maths(const FunctionDecl *f) -> bool
     {
-      static const std::set<std::string> names = {
-          "abs",   "labs",  "llabs",  "fabs",  "sqrt",      "cbrt",     "sin",   "cos",   "tan",   "asin",
-          "acos",  "atan",  "atan2",  "sinh",  "cosh",      "tanh",     "asinh", "acosh", "atanh", "exp",
-          "exp2",  "expm1", "log",    "log2",  "log10",     "log1p",    "pow",   "hypot", "floor", "ceil",
-          "trunc", "round", "rint",   "fmod",  "remainder", "fmin",     "fmax",  "fdim",  "fma",   "copysign",
-          "erf",   "erfc",  "tgamma", "ldexp", "nextafter", "nearbyint"};
       if (f->getBuiltinID() == 0 || !f->isExternC() || !f->getDeclName().isIdentifier() || f->isVariadic() ||
           !f->getReturnType()->isArithmeticType() ||
           !llvm::all_of(f->parameters(), [](const ParmVarDecl *p) { return p->getType()->isArithmeticType(); }))
         return false;
       const std::string name = f->getNameAsString();
       // sqrtf and sqrtl are sqrt for other sizes.
-      return names.count(name) != 0 ||
-             ((name.back() == 'f' || name.back() == 'l') && names.count(name.substr(0, name.size() - 1)) != 0);
+      return listed(Names::Maths, name) ||
+             ((name.back() == 'f' || name.back() == 'l') && listed(Names::Maths, name.substr(0, name.size() - 1)));
     }
 
     // Library functions that are only defined for some positions or for objects that are not empty. A hardened
     // library stops the program otherwise.
     auto has_precondition(const std::string &cls, const std::string &name) -> bool
     {
-      static const std::set<std::string> elements = {"operator[]",    "front",   "back",  "pop_back", "remove_prefix",
-                                                     "remove_suffix", "subspan", "first", "last"};
-      return cls == "optional" ? name == "operator*" || name == "operator->" : elements.count(name) != 0;
+      return listed(cls == "optional" ? Names::NeedsValue : Names::NeedsElement, name);
     }
 
     // True when moving from a value leaves nothing in it. A class of this project may keep what it had.
     auto moved_out(QualType t) -> bool
     {
-      const std::string n = std_name(record_of(t.getCanonicalType()));
-      return n == "vector" || n == "unique_ptr" || n == "shared_ptr" || n == "basic_string";
+      return listed(Names::EmptyAfterMove, std_name(record_of(t.getCanonicalType())));
     }
 
     // The type arguments that say what a library class holds, leaving out allocators and the like.
@@ -5137,138 +5078,7 @@ namespace av
       });
     }
 
-    // ---- The standard library model ---------------------------------------------------------------
-
-    enum class Gives
-    {
-      Nothing,  // A plain value.
-      Self,     // A borrow of the object, holding what the object holds.
-      Contents, // What the object holds. For a view, that is a borrow of what it views.
-    };
-
-    struct Model
-    {
-      Gives gives = Gives::Nothing;
-      bool element = false; // Looks something up without changing the object, even when it is not const.
-      bool stores = false;  // Keeps what the arguments hold.
-    };
-
-    auto model_of(const std::string &cls, const std::string &name) -> std::optional<Model>
-    {
-      const Model reads{};
-      const Model stores{Gives::Nothing, false, true};
-      const Model element{Gives::Self, true, false};
-      const Model contents{Gives::Contents, true, false};
-      static const std::map<std::string, std::map<std::string, Model>> models = {
-          {"basic_string",
-           {{"size", reads},
-            {"length", reads},
-            {"empty", reads},
-            {"capacity", reads},
-            {"clear", reads},
-            {"reserve", reads},
-            {"push_back", reads},
-            {"pop_back", reads},
-            {"append", reads},
-            {"assign", reads},
-            {"operator+=", {Gives::Self, false, false}},
-            {"resize", reads},
-            {"starts_with", reads},
-            {"ends_with", reads},
-            {"find", reads},
-            {"compare", reads},
-            {"operator[]", element},
-            {"at", element},
-            {"front", element},
-            {"back", element},
-            {"c_str", element},
-            {"data", element},
-            {"substr", reads},
-            {"operator basic_string_view", element}}},
-          {"basic_string_view",
-           {{"size", reads},
-            {"length", reads},
-            {"empty", reads},
-            {"starts_with", reads},
-            {"ends_with", reads},
-            {"find", reads},
-            {"compare", reads},
-            {"substr", contents},
-            {"operator[]", contents},
-            {"at", contents},
-            {"front", contents},
-            {"back", contents},
-            {"data", contents},
-            {"remove_prefix", reads},
-            {"remove_suffix", reads}}},
-          {"span",
-           {{"size", reads},
-            {"empty", reads},
-            {"subspan", contents},
-            {"first", contents},
-            {"last", contents},
-            {"operator[]", contents},
-            {"front", contents},
-            {"back", contents},
-            {"data", contents}}},
-          {"vector",
-           {{"size", reads},
-            {"empty", reads},
-            {"capacity", reads},
-            {"clear", reads},
-            {"reserve", reads},
-            {"pop_back", reads},
-            {"push_back", stores},
-            {"emplace_back", {Gives::Self, false, true}},
-            {"resize", stores},
-            {"assign", stores},
-            {"operator[]", element},
-            {"at", element},
-            {"front", element},
-            {"back", element},
-            {"data", element}}},
-          {"optional",
-           {{"has_value", reads},
-            {"operator bool", reads},
-            {"reset", reads},
-            {"value", element},
-            {"operator*", element},
-            {"operator->", element},
-            {"value_or", {Gives::Contents, false, false}}}},
-          {"source_location", {{"line", reads}, {"column", reads}, {"file_name", reads}, {"function_name", reads}}},
-          {"unique_ptr", {{"operator bool", reads}, {"reset", reads}, {"operator*", element}, {"operator->", element}}},
-          {"shared_ptr",
-           {{"operator bool", reads},
-            {"reset", reads},
-            {"use_count", reads},
-            {"operator*", element},
-            {"operator->", element}}},
-      };
-      // Maps and sets. Looking up `m[key]` may add it, so that changes the map.
-      static const std::map<std::string, Model> tables = {{"size", reads},
-                                                          {"empty", reads},
-                                                          {"clear", reads},
-                                                          {"contains", reads},
-                                                          {"count", reads},
-                                                          {"erase", reads},
-                                                          {"reserve", reads},
-                                                          {"at", element},
-                                                          {"insert", stores},
-                                                          {"emplace", stores},
-                                                          {"try_emplace", stores},
-                                                          {"insert_or_assign", stores},
-                                                          {"operator[]", {Gives::Self, false, true}}};
-      const auto c = models.find(cls);
-      if (c == models.end() && (StringRef(cls).ends_with("map") || StringRef(cls).ends_with("set")))
-      {
-        const auto m = tables.find(name);
-        return m == tables.end() ? std::nullopt : std::optional(m->second);
-      }
-      if (c == models.end())
-        return std::nullopt;
-      const auto m = c->second.find(name);
-      return m == c->second.end() ? std::nullopt : std::optional(m->second);
-    }
+    // ---- The standard library ---------------------------------------------------------------------
 
     // Streams copy what goes in and out, so they hold no borrows. What this does not list is refused: formatting such
     // as std::hex and width() changes std::cout for every thread, and rdbuf() and tie() hand out pointers.
@@ -5323,26 +5133,20 @@ namespace av
           r = record_of(object->getType()->isPointerType() ? object->getType()->getPointeeType() : object->getType());
         // std::cout is one of these.
         const bool anyone = !is_stream(r) || std_name(r) == "basic_ostream";
-        static const std::set<std::string> output = {"flush", "put"};
-        static const std::set<std::string> input = {"get", "peek", "ignore", "unget", "putback", "gcount"};
-        static const std::set<std::string> state = {"good",          "bad",       "eof",   "fail",
-                                                    "operator bool", "operator!", "clear", "setstate"};
-        static const std::set<std::string> own = {"str", "is_open", "close", "open"};
         if (name == "operator<<" || name == "operator>>")
         {
           if (args.size() != 1)
             return refuse("");
           const auto *named = dyn_cast<DeclRefExpr>(args[0]->IgnoreParenImpCasts());
           const auto *what = named ? dyn_cast<FunctionDecl>(named->getDecl()) : nullptr;
-          static const std::set<std::string> simple = {"endl", "flush", "ends", "ws"};
-          if (what && in_std(what) && simple.count(what->getNameAsString()))
+          if (what && in_std(what) && listed(Names::Manipulator, what->getNameAsString()))
             args = {};
           else if (!number(args[0]))
             return refuse(
                 "the validator only knows << and >> with numbers and text, std::endl, std::flush, std::ends and "
                 "std::ws. Use std::format for other formats");
         }
-        else if (state.count(name))
+        else if (listed(Names::StreamState, name))
         {
           if (anyone)
             return refuse("The stream may be std::cout, and another thread could be writing to it");
@@ -5358,7 +5162,7 @@ namespace av
             rvalue(a->IgnoreUnlessSpelledInSource());
           args = {};
         }
-        else if (own.count(name))
+        else if (listed(Names::OwnStreamOnly, name))
         {
           if (!owns_stream(r) || llvm::any_of(args, [&](const Expr *a) {
                 return !text(a) && !letters(a) && !a->getType()->isIntegralOrEnumerationType() &&
@@ -5368,7 +5172,7 @@ namespace av
           if (llvm::any_of(args, letters))
             forbid_strings(args.take_front(1), loc);
         }
-        else if ((!output.count(name) && !input.count(name)) ||
+        else if ((!listed(Names::WritesStream, name) && !listed(Names::ReadsStream, name)) ||
                  !llvm::all_of(args, [](const Expr *a) { return a->getType()->isIntegralOrEnumerationType(); }))
           return refuse("the validator does not know what it does");
       }
@@ -5510,10 +5314,9 @@ namespace av
               rvalue(a);
           return out;
         }
-        // Free functions: comparisons and make_unique.
-        static const std::set<std::string> reads = {"operator==", "operator!=", "operator<",  "operator>",
-                                                    "operator<=", "operator>=", "operator<=>"};
         const std::string name = f->getNameAsString();
+        // Free functions: comparisons and make_unique.
+        const bool compares = listed(Names::Comparison, name);
         const bool makes = name == "make_unique" || name == "make_shared";
         const bool clamps = name == "clamp" && args.size() == 3;
         if (clamps && !in_order(args[1], args[2], m_ctx))
@@ -5539,7 +5342,7 @@ namespace av
           return out;
         }
         // std::tie(a, b) < std::tie(c, d) only reads them. The tuples hold references, and nobody else sees those.
-        if (reads.count(name) && args.size() == 2 && named_call(args[0], "tie") && named_call(args[1], "tie"))
+        if (compares && args.size() == 2 && named_call(args[0], "tie") && named_call(args[1], "tie"))
         {
           std::vector<const Expr *> parts;
           for (const Expr *a : args)
@@ -5588,12 +5391,12 @@ namespace av
             return out;
           }
         }
-        if (!makes && !reads.count(name))
+        if (!makes && !compares)
           return unknown();
         for (const Expr *a : args)
-          if (const CXXRecordDecl *r = record_of(a->getType()); reads.count(name) && r && !is_modelled(r))
+          if (const CXXRecordDecl *r = record_of(a->getType()); compares && r && !is_modelled(r))
             return unknown();
-        if (reads.count(name))
+        if (compares)
           for (const Expr *a : args)
             if (record_of(a->getType()))
             {
@@ -5631,7 +5434,7 @@ namespace av
       std::string name = f->getNameAsString();
       if (isa<CXXConversionDecl>(f))
         name = f->getReturnType()->isBooleanType() ? "operator bool" : "operator basic_string_view";
-      const auto model = model_of(cls, name);
+      const MemberRow *model = member_row(cls, name);
       if (!check_type(type, loc))
         return out;
       if (!model)
@@ -5723,8 +5526,8 @@ namespace av
       // A span lets its elements be changed even when it is const itself.
       const bool wide = is_mutable_span(type);
       const bool part = wide && !out.glvalue && is_mutable_span(at->getType());
-      const bool lookup = model->element || (wide && !part && model->gives == Gives::Contents);
-      const bool changes = part || (!method->isConst() && !model->element);
+      const bool lookup = model->looks || (wide && !part && model->gives == Gives::Contents);
+      const bool changes = part || (!method->isConst() && !model->looks);
       out.must_be_static = self.must_be_static;
       Value me;
       me.slots = self.value.slots;
@@ -5822,8 +5625,7 @@ namespace av
     // since some of its functions are not.
     auto checks_elements(const CXXRecordDecl *r) -> bool
     {
-      const std::string n = std_name(r);
-      return n == "deque" || n == "queue" || n == "stack";
+      return listed(Names::ChecksElements, std_name(r));
     }
 
     // Why a library function outside the model cannot be used by assuming the worst about it. Empty if it can.
@@ -5839,23 +5641,13 @@ namespace av
       if (object && (!self || !in_std(self)))
         self = record_of(object->getType());
 
-      static const std::set<std::string> rules = {
-          "unreachable",     "assume_aligned", "bit_ceil", "gcd",          "lcm",
-          "saturate_div",    "div_sat",        "div",      "ldiv",         "lldiv",
-          "imaxdiv",         "launder",        "apply",    "invoke",       "invoke_r",
-          "visit",           "get_if",         "lock",     "try_lock",     "call_once",
-          "is_sorted",       "accumulate",     "advance",  "construct_at", "set_terminate",
-          "set_new_handler", "setlocale",      "global",   "release",      "swap_ranges",
-          "sync_with_stdio"};
-      // Only an array is known to check these in a hardened library.
-      static const std::set<std::string> elements = {"operator[]", "front",     "back",      "pop_front",
-                                                     "pop_back",   "operator*", "operator->"};
       const StringRef n = name;
-      if (rules.count(name) || n.starts_with("emplace") || n.starts_with("destroy") ||
+      if (listed(Names::HiddenRule, name) || n.starts_with("emplace") || n.starts_with("destroy") ||
           n.starts_with("uninitialized_") || n.starts_with("start_lifetime") || n.ends_with("_for_overwrite") ||
           StringRef(full).contains("::ranges::") || f->isVariadic())
         return "it has rules its type does not show";
-      if (object && std_name(self) != "array" && !checks_elements(self) && elements.count(name))
+      // Only an array is known to check these in a hardened library.
+      if (object && std_name(self) != "array" && !checks_elements(self) && listed(Names::UncheckedElement, name))
         return "nothing is known to check that there is such an element";
       if (is_ctor && cast<CXXConstructorDecl>(f)->isInheritingConstructor())
         return "it is an inherited constructor";
@@ -5905,8 +5697,6 @@ namespace av
         return "it gives a way to change something that was only lent for reading";
 
       // What the library would build or convert, by code that nobody has looked at.
-      static const std::set<std::string> converts_nothing = {"get",       "swap",       "size",      "empty",
-                                                             "to_string", "operator()", "operator[]"};
       std::vector<QualType> made = {given.getNonReferenceType().getCanonicalType().getUnqualifiedType()};
       if (object)
         made.push_back(object->getType()->isPointerType() ? object->getType()->getPointeeType() : object->getType());
@@ -5969,7 +5759,7 @@ namespace av
         if (compares && users)
           return "it would compare objects of this project's classes";
         const bool same = llvm::any_of(parts, [&](QualType x) { return m_ctx.hasSameUnqualifiedType(x, t); });
-        if (!same && !converts_nothing.count(name) && (risky || users || (strings && pointers)))
+        if (!same && !listed(Names::ConvertsNothing, name) && (risky || users || (strings && pointers)))
           return "it would convert what it is given";
       }
       return {};
@@ -6037,16 +5827,13 @@ namespace av
         return (object && i == 0) ||
                (i - shift < f->getNumParams() && f->getParamDecl(i - shift)->getType()->isReferenceType());
       };
-      // Looks something up without changing the object, even when it is not const.
-      static const std::set<std::string> elements = {"operator[]", "front", "back", "top"};
       const CXXRecordDecl *owner = object ? record_of(object->IgnoreParenImpCasts()->getType()) : nullptr;
       const bool in_array = std_name(owner) == "array" || checks_elements(owner);
       if (checks_elements(owner) && StringRef(f->getNameAsString()).starts_with("pop"))
         m_unit.need_hardening(f, loc);
-      const bool element = out.glvalue && ((in_array && elements.count(f->getNameAsString())) ||
+      const bool element = out.glvalue && ((in_array && listed(Names::LooksUp, f->getNameAsString())) ||
                                            (!object && f->getNameAsString() == "get"));
-      static const std::set<std::string> printing = {"format", "formatted_size", "print", "println"};
-      const bool prints = !object && printing.count(f->getNameAsString()) != 0;
+      const bool prints = !object && listed(Names::Printing, f->getNameAsString());
       const auto changes = [&](size_t i) {
         if (element)
           return false;
@@ -6181,30 +5968,7 @@ namespace av
       for (const auto &s : slots_of(at->getType()))
         out.value.slots[s];
 
-      static const std::set<std::string> harmless = {"__builtin_expect",
-                                                     "__builtin_expect_with_probability",
-                                                     "__builtin_is_constant_evaluated",
-                                                     "__builtin_trap",
-                                                     "__builtin_debugtrap",
-                                                     "__builtin_popcount",
-                                                     "__builtin_popcountll",
-                                                     "__builtin_popcountg",
-                                                     "__builtin_bswap16",
-                                                     "__builtin_bswap32",
-                                                     "__builtin_bswap64",
-                                                     "__builtin_add_overflow",
-                                                     "__builtin_sub_overflow",
-                                                     "__builtin_mul_overflow",
-                                                     "__builtin_FILE",
-                                                     "__builtin_LINE",
-                                                     "__builtin_FUNCTION",
-                                                     "__builtin_COLUMN",
-                                                     "__builtin_isnan",
-                                                     "__builtin_isinf",
-                                                     "__builtin_isfinite",
-                                                     "__builtin_signbit",
-                                                     "abort"};
-      if (f->getBuiltinID() != 0 && harmless.count(f->getNameAsString()))
+      if (f->getBuiltinID() != 0 && listed(Names::HarmlessBuiltin, f->getNameAsString()))
       {
         for (const Expr *a : args)
           rvalue(a);
@@ -7821,8 +7585,6 @@ namespace av
       const auto loc = over->getExprLoc();
       const QualType type = over->getType();
       const CXXRecordDecl *r = record_of(type);
-      static const std::set<std::string> known = {"vector", "basic_string", "basic_string_view",
-                                                  "span",   "array",        "deque"};
       const auto *begin = dyn_cast_or_null<DeclStmt>(s->getBeginStmt());
       const bool array = m_ctx.getAsConstantArrayType(type) != nullptr;
       // A list is either written here, and lives as long as the loop, or a parameter. The caller keeps the elements of
@@ -7838,7 +7600,8 @@ namespace av
         close_scope(s->getEndLoc());
         return;
       }
-      if (!begin || (!array && (!r || (!known.count(std_name(r)) && !is_table(r) && !written && !given))))
+      if (!begin ||
+          (!array && (!r || (!listed(Names::WalkedByFor, std_name(r)) && !is_table(r) && !written && !given))))
       {
         unsupported(s, "a range-based for over this type");
         m_state.reachable = false;
@@ -7918,13 +7681,7 @@ namespace av
       // to stop at end(). Other iterators are ordinary classes, with operators that are ordinary functions.
       const QualType type = begin->getType();
       const std::string library = std_name(record_of(type));
-      static const std::set<std::string> pointers = {"__wrap_iter",                                     // libc++
-                                                     "__normal_iterator",                               // libstdc++
-                                                     "_Vector_iterator",      "_Vector_const_iterator", // Microsoft's
-                                                     "_String_iterator",      "_String_const_iterator",
-                                                     "_String_view_iterator", "_Span_iterator",
-                                                     "_Array_iterator",       "_Array_const_iterator"};
-      const bool plain = type->isPointerType() || pointers.count(library) != 0;
+      const bool plain = type->isPointerType() || listed(Names::WalkingPointer, library);
       const Root *it = nullptr;
       if (plain)
       {
@@ -8503,44 +8260,6 @@ namespace av
     // call. `alone`: it is a statement, so nobody uses the result.
     auto Checker::eval_algorithm(const CallExpr *c, bool alone) -> std::optional<Value>
     {
-      struct Rule
-      {
-        enum
-        {
-          Nothing,
-          Value,    // Compares every element with this, or sets it.
-          Callable, // Calls this with every element.
-        } third;
-
-        bool writes = false;
-        bool sorts = false;
-      };
-
-      static const std::map<std::string, Rule> rules = {
-          {"find", {Rule::Value}},
-          {"count", {Rule::Value}},
-          {"contains", {Rule::Value}},
-          {"lower_bound", {Rule::Value}},
-          {"upper_bound", {Rule::Value}},
-          {"binary_search", {Rule::Value}},
-          {"min_element", {Rule::Nothing}},
-          {"max_element", {Rule::Nothing}},
-          {"adjacent_find", {Rule::Nothing}},
-          {"find_if", {Rule::Callable}},
-          {"find_if_not", {Rule::Callable}},
-          {"count_if", {Rule::Callable}},
-          {"all_of", {Rule::Callable}},
-          {"any_of", {Rule::Callable}},
-          {"none_of", {Rule::Callable}},
-          {"sort", {Rule::Nothing, true, true}},
-          {"stable_sort", {Rule::Nothing, true, true}},
-          {"reverse", {Rule::Nothing, true}},
-          {"unique", {Rule::Nothing, true}},
-          {"fill", {Rule::Value, true}},
-          {"remove", {Rule::Value, true}},
-          {"remove_if", {Rule::Callable, true}},
-          {"distance", {Rule::Nothing}},
-      };
       const auto called = algorithm_in(c);
       if (!called)
         return std::nullopt;
@@ -8558,12 +8277,12 @@ namespace av
         return eval_equal(c, a);
       if (name == "copy" || name == "copy_if" || name == "transform")
         return eval_copying(c, a, alone);
-      const auto rule = rules.find(name);
-      if (rule == rules.end())
+      const AlgorithmRow *row = algorithm_row(name);
+      if (!row)
         return refuse("the validator has no rule for what it does with iterators");
       if (record_of(c->getType()) && !is_position(c->getType()) && !alone)
         return refuse("what it returns cannot be used. Make it a statement of its own");
-      auto [third, writes, sorts] = rule->second;
+      auto [third, writes, sorts] = *row;
 
       // Sorting, and finding the least or greatest, by a comparison of its own, or by one member.
       const QualType element = a.element;
@@ -8587,22 +8306,22 @@ namespace av
         else
         {
           compares = true;
-          third = Rule::Callable;
+          third = Takes::Callable;
         }
       }
-      if (rest.size() != (third == Rule::Nothing ? 0 : 1))
+      if (rest.size() != (third == Takes::Nothing ? 0 : 1))
         return refuse("the validator only knows it with " +
                       std::string(a.whole ? "a container" : "a first iterator, end()") +
-                      std::string(third == Rule::Nothing ? ""
-                                  : third == Rule::Value ? ", and a value"
-                                                         : ", and a lambda"));
+                      std::string(third == Takes::Nothing ? ""
+                                  : third == Takes::Value ? ", and a value"
+                                                          : ", and a lambda"));
 
       // The library compares and moves elements by code that nobody has looked at, unless it is its own.
       const bool plain = key->isArithmeticType() || is_text(key) ||
-                         (third == Rule::Nothing && is_sortable(record_of(key.getNonReferenceType())));
+                         (third == Takes::Nothing && is_sortable(record_of(key.getNonReferenceType())));
       std::set<const Type *> seen;
       const bool moves = !writes || element->isArithmeticType() || is_text(element) || moves_plainly(element, seen);
-      if (third != Rule::Callable && name != "distance")
+      if (third != Takes::Callable && name != "distance")
       {
         if ((!plain && name != "reverse") || !moves)
           return refuse("it would compare or move elements by functions of their own. It is only known for numbers and "
@@ -8610,7 +8329,7 @@ namespace av
         if (sorts && key->isFloatingType())
           return refuse("a NaN among the elements could make it leave the container");
       }
-      if (third == Rule::Value)
+      if (third == Takes::Value)
       {
         const QualType t = rest[0]->getType().getNonReferenceType();
         if (element->isArithmeticType() ? !t->isArithmeticType() : !is_text(t) && !t->isArrayType())
@@ -8622,7 +8341,7 @@ namespace av
         forbid_strings(rest, loc);
       }
       bool changes = writes;
-      if (third == Rule::Callable)
+      if (third == Takes::Callable)
       {
         if (const std::string why = calls_for_each(rest[0], element, compares ? 2 : 1); !why.empty())
           return refuse(why);
@@ -8661,7 +8380,7 @@ namespace av
         return refuse("it is not clear that both iterators belong to one container");
       if ((name != "distance" || a.whole || !is_index_position(a.range[0]->getType())) && !is_end(held[1]))
         return refuse("nothing checks that the second iterator comes after the first. Only end() is known to");
-      if (third == Rule::Callable && can_change(all_of(held[2].slots)))
+      if (third == Takes::Callable && can_change(all_of(held[2].slots)))
         return refuse("the lambda changes something that it captured");
 
       m_call = m_calls++;
@@ -8704,16 +8423,15 @@ namespace av
     // False if this is something else.
     auto Checker::eval_over_view(const CallExpr *c) -> bool
     {
-      static const std::map<std::string, bool> names = {{"all_of", true},        {"any_of", true}, {"none_of", true},
-                                                        {"count_if", true},      {"count", false}, {"contains", false},
-                                                        {"binary_search", false}};
       const auto *o = dyn_cast<CXXOperatorCallExpr>(c);
       if (!o || o->getOperator() != OO_Call)
         return false;
-      const auto name = names.find(object_called(o->getArg(0), "ranges"));
+      const std::string name = object_called(o->getArg(0), "ranges");
       const auto args = given_to(c, 1);
-      if (name == names.end() || args.size() != 2)
+      const AlgorithmRow *row = listed(Names::OverView, name) ? algorithm_row(name) : nullptr;
+      if (!row || args.size() != 2)
         return false;
+      const bool calls = row->takes == Takes::Callable;
       const auto loc = c->getExprLoc();
       const CXXRecordDecl *r = record_of(args[0]->getType());
       QualType element;
@@ -8737,11 +8455,11 @@ namespace av
           return false;
       }
       const bool text = part && !element.isNull() && is_text(element);
-      if (element.isNull() || (!element->isArithmeticType() && !text && !(part && name->second)) ||
+      if (element.isNull() || (!element->isArithmeticType() && !text && !(part && calls)) ||
           !check_type(args[0]->getType(), loc))
         return false;
       element = element.getUnqualifiedType();
-      if (name->second)
+      if (calls)
       {
         if (!calls_for_each(args[1], element, 1).empty())
           return false;
@@ -8752,15 +8470,15 @@ namespace av
       else if (const QualType t = args[1]->getType().getNonReferenceType();
                text ? !is_text(t) && !t->isArrayType() : !t->isArithmeticType())
         return false;
-      if (text && !name->second)
+      if (text && !calls)
         forbid_strings({args[1]}, loc);
       std::vector<Value> held;
       unordered(2, c, [&](size_t i) { held.push_back(eval_given(args[i])); });
       if (!m_state.reachable)
         return true;
-      if (name->second && can_change(all_of(held[1].slots)))
+      if (calls && can_change(all_of(held[1].slots)))
       {
-        refuse_iterator(c, "'std::" + name->first +
+        refuse_iterator(c, "'std::" + name +
                                "' cannot be checked here, because the lambda changes something that it "
                                "captured");
         return true;

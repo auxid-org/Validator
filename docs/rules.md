@@ -624,7 +624,7 @@ auto member(const Point &p) -> int
 
 ## 9. What this text leaves open
 
-- **The model of the library** is in the code (`src/validator/borrow.cpp`), one rule for each class and function. Here is only the principle (R32).
+- **The model of the library** is a table, [Library.lean](../src/validator/rules/Library.lean): which classes and functions Strict code may use, and what each does with borrows. What does not fit into a row, such as a pointer with a length or the rules for streams, is in the code (`src/validator/borrow.cpp`). Here is only the principle (R32).
 - **Which borrow a call ends** depends on details, such as that `v[i]` starts as a shared borrow and becomes mutable when it is used that way. They make more programs pass. A review has to look at each.
 - **A program can use up its stack.** The guard page of the system then ends it with a crash. `recursion` warns about functions that call themselves where nothing shows a limit, but it only looks for signs, and not across files.
 - **Nothing connects these rules to the code but the examples.** The plan is a model in Lean of a small language with these rules, a proof that an accepted program of it is never undefined, and then a comparison of model and validator.

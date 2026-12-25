@@ -1,0 +1,68 @@
+auxid-rules 1
+names	modelled	basic_string	basic_string_view	span	vector	optional	unique_ptr	shared_ptr	pair	initializer_list	map	multimap	unordered_map	unordered_multimap	set	multiset	unordered_set	unordered_multiset	nullopt_t	default_delete	allocator	source_location	strong_ordering	weak_ordering	partial_ordering
+names	table	map	multimap	unordered_map	unordered_multimap	set	multiset	unordered_set	unordered_multiset
+names	view	basic_string_view	span
+names	ownsStream	basic_ostringstream	basic_istringstream	basic_stringstream	basic_ofstream	basic_ifstream	basic_fstream
+names	stream	basic_ostream	basic_istream	basic_iostream
+names	defaultPolicy	allocator	char_traits	default_delete	less	hash	equal_to
+names	hiddenRules	mutex	timed_mutex	recursive_mutex	recursive_timed_mutex	shared_mutex	shared_timed_mutex	condition_variable	condition_variable_any	latch	barrier	counting_semaphore	once_flag	thread	jthread	bitset	coroutine_handle	stop_token	stop_source	stop_callback	piecewise_construct_t	allocator_arg_t
+names	selfContained	filesystem::path	filesystem::directory_entry	error_code	__thread_id	error_condition
+names	onlyElements	variant	deque	queue	stack
+names	elementsInside	vector	optional	unique_ptr	array	pair	tuple
+names	keepsPromise	optional	pair	tuple	array
+names	emptyAfterMove	vector	unique_ptr	shared_ptr	basic_string
+names	checksElements	deque	queue	stack
+names	walkedByFor	vector	basic_string	basic_string_view	span	array	deque
+names	walkedByViews	vector	basic_string	array	deque
+names	walkingPointer	__wrap_iter	__normal_iterator	_Vector_iterator	_Vector_const_iterator	_String_iterator	_String_const_iterator	_String_view_iterator	_Span_iterator	_Array_iterator	_Array_const_iterator
+names	indexPosition	__wrap_iter	__normal_iterator
+names	nodePosition	__map_iterator	__map_const_iterator	__tree_iterator	__tree_const_iterator	__hash_map_iterator	__hash_map_const_iterator	__hash_iterator	__hash_const_iterator	_Rb_tree_iterator	_Rb_tree_const_iterator	__detail::_Node_iterator	__detail::_Node_const_iterator	__detail::_Node_iterator_base
+names	forThreads	mutex	timed_mutex	recursive_mutex	recursive_timed_mutex	shared_mutex	shared_timed_mutex	condition_variable	condition_variable_any	latch	barrier	counting_semaphore	once_flag	thread	jthread	stop_token	stop_source	atomic_flag
+names	sendsElements	map	multimap	set	multiset	unordered_map	unordered_multimap	unordered_set	unordered_multiset	deque	list	forward_list	queue	stack	priority_queue	variant
+names	standardOutput	cout	cerr	clog	wcout	wcerr	wclog
+names	maths	abs	labs	llabs	fabs	sqrt	cbrt	sin	cos	tan	asin	acos	atan	atan2	sinh	cosh	tanh	asinh	acosh	atanh	exp	exp2	expm1	log	log2	log10	log1p	pow	hypot	floor	ceil	trunc	round	rint	fmod	remainder	fmin	fmax	fdim	fma	copysign	erf	erfc	tgamma	ldexp	nextafter	nearbyint
+names	harmlessBuiltin	__builtin_expect	__builtin_expect_with_probability	__builtin_is_constant_evaluated	__builtin_trap	__builtin_debugtrap	__builtin_popcount	__builtin_popcountll	__builtin_popcountg	__builtin_bswap16	__builtin_bswap32	__builtin_bswap64	__builtin_add_overflow	__builtin_sub_overflow	__builtin_mul_overflow	__builtin_FILE	__builtin_LINE	__builtin_FUNCTION	__builtin_COLUMN	__builtin_isnan	__builtin_isinf	__builtin_isfinite	__builtin_signbit	abort
+names	comparison	operator==	operator!=	operator<	operator>	operator<=	operator>=	operator<=>
+names	printing	format	formatted_size	print	println
+names	needsElement	operator[]	front	back	pop_back	remove_prefix	remove_suffix	subspan	first	last
+names	needsValue	operator*	operator->
+names	hiddenRule	unreachable	assume_aligned	bit_ceil	gcd	lcm	saturate_div	div_sat	div	ldiv	lldiv	imaxdiv	launder	apply	invoke	invoke_r	visit	get_if	lock	try_lock	call_once	is_sorted	accumulate	advance	construct_at	set_terminate	set_new_handler	setlocale	global	release	swap_ranges	sync_with_stdio
+names	uncheckedElement	operator[]	front	back	pop_front	pop_back	operator*	operator->
+names	looksUp	operator[]	front	back	top
+names	convertsNothing	get	swap	size	empty	to_string	operator()	operator[]
+names	writesStream	flush	put
+names	readsStream	get	peek	ignore	unget	putback	gcount
+names	streamState	good	bad	eof	fail	operator bool	operator!	clear	setstate
+names	ownStreamOnly	str	is_open	close	open
+names	manipulator	endl	flush	ends	ws
+names	overView	all_of	any_of	none_of	count_if	count	contains	binary_search
+members	basic_string	nothing	size	length	empty	capacity	clear	reserve	push_back	pop_back	append	assign	resize	starts_with	ends_with	find	compare	substr
+members	basic_string	self looks	operator[]	at	front	back	c_str	data	operator basic_string_view
+members	basic_string	self	operator+=
+members	basic_string_view	nothing	size	length	empty	starts_with	ends_with	find	compare	remove_prefix	remove_suffix
+members	basic_string_view	contents looks	substr	operator[]	at	front	back	data
+members	span	nothing	size	empty
+members	span	contents looks	subspan	first	last	operator[]	front	back	data
+members	vector	nothing	size	empty	capacity	clear	reserve	pop_back
+members	vector	nothing stores	push_back	resize	assign
+members	vector	self stores	emplace_back
+members	vector	self looks	operator[]	at	front	back	data
+members	optional	nothing	has_value	operator bool	reset
+members	optional	self looks	value	operator*	operator->
+members	optional	contents	value_or
+members	source_location	nothing	line	column	file_name	function_name
+members	unique_ptr	nothing	operator bool	reset
+members	unique_ptr	self looks	operator*	operator->
+members	shared_ptr	nothing	operator bool	reset	use_count
+members	shared_ptr	self looks	operator*	operator->
+members	table	nothing	size	empty	clear	contains	count	erase	reserve
+members	table	self looks	at
+members	table	nothing stores	insert	emplace	try_emplace	insert_or_assign
+members	table	self stores	operator[]
+algorithms	value	find	count	contains	lower_bound	upper_bound	binary_search
+algorithms	nothing	min_element	max_element	adjacent_find	distance
+algorithms	callable	find_if	find_if_not	count_if	all_of	any_of	none_of
+algorithms	nothing writes sorts	sort	stable_sort
+algorithms	nothing writes	reverse	unique
+algorithms	value writes	fill	remove
+algorithms	callable writes	remove_if
