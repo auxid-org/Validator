@@ -51,3 +51,11 @@ target_link_libraries(auxid-validator PRIVATE
 
 # The validator parses code with the headers that Clang itself brings, such as stddef.h.
 add_dependencies(auxid-validator clang-resource-headers)
+
+# ccache does not see that a file which comes in through #embed has changed. So the command says what is in it.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/rules/library.txt")
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/rules/library.txt" _auxid_library_table)
+set_source_files_properties(tables.cpp PROPERTIES
+    COMPILE_DEFINITIONS "AUXID_LIBRARY_TABLE=\"${_auxid_library_table}\""
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/rules/library.txt"
+)
