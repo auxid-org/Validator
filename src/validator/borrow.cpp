@@ -1808,25 +1808,28 @@ namespace av
     }
 
     // True for a type in which everything is a number, or a view or pointer to numbers. A pointer to `void` is not,
-    // since it may lead to anything.
-    auto only_numbers(QualType t) -> bool
+    // since it may lead to anything. A class can own more of itself, as a tree does, and is then no such type.
+    auto only_numbers(QualType t, unsigned depth = 0) -> bool
     {
+      const auto inside = [depth](QualType u) { return only_numbers(u, depth + 1); };
+      if (depth > 32)
+        return false;
       t = t.getCanonicalType();
       if (t->isArithmeticType() || t->isEnumeralType())
         return true;
       if (const auto *array = t->getAsArrayTypeUnsafe())
-        return only_numbers(array->getElementType());
+        return inside(array->getElementType());
       if (const auto numbers = leads_to_numbers(t))
         return *numbers;
       const CXXRecordDecl *r = record_of(t);
       if (!r || !r->hasDefinition() || r->isLambda())
         return false;
       if (in_std(r))
-        return is_modelled(r) && llvm::all_of(elements_of(r), only_numbers);
+        return is_modelled(r) && llvm::all_of(elements_of(r), inside);
       r = r->getDefinition();
       return !r->isPolymorphic() &&
-             llvm::all_of(r->bases(), [](const CXXBaseSpecifier &b) { return only_numbers(b.getType()); }) &&
-             llvm::all_of(r->fields(), [](const FieldDecl *f) { return only_numbers(f->getType()); });
+             llvm::all_of(r->bases(), [&](const CXXBaseSpecifier &b) { return inside(b.getType()); }) &&
+             llvm::all_of(r->fields(), [&](const FieldDecl *f) { return inside(f->getType()); });
     }
 
     // True for a lambda without captures. Nothing is in it that a view of numbers could refer to.
