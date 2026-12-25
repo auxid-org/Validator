@@ -12,7 +12,7 @@ from common import CHECKED, HARDENED, INCLUDE, ROOT, SDK
 
 TOOL = sys.argv[1]
 HERE = ROOT / "tests/validator/inputs"
-FLAGS = ["-std=c++20", INCLUDE, *HARDENED, *CHECKED, *SDK]
+FLAGS = ["-std=c++20", "-fno-exceptions", INCLUDE, *HARDENED, *CHECKED, *SDK]
 bad = []
 
 

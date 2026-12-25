@@ -176,6 +176,8 @@ namespace av
     std::string source;
     bool strict = false;
     std::set<std::string> checks; // On arithmetic.
+    bool exceptions = false;      // Whether it is built with them.
+    std::string unwinds;          // A Strict or trusted function that an exception could get through without them.
   };
 
   // A change to the text of a file: how much to take away, and what to put there.
@@ -512,6 +514,7 @@ private:
   // Warns about a flag that is set, and that nobody looks at in a case where the function is sure to leave earlier.
   auto check_flags(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
   // Reports a copy that is changed, and that nobody reads.
+  auto check_exceptions(Unit &unit) -> void;
   auto check_copies(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
   // Runs those of Clang's own checks that look for wrong logic, on every file of the project.
   auto check_logic(Unit &unit) -> void;

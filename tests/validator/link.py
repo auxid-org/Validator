@@ -210,7 +210,7 @@ CASES = {
 
 def pair(name):
     files = [HERE / f"{name}_a.cpp", HERE / f"{name}_b.cpp"]
-    return name, PAIRS[name], run(["--compliance=off", *files, "--", *FLAGS], ROOT)
+    return name, PAIRS[name], run(["--compliance=off", *files, "--", *FLAGS, "-fno-exceptions"], ROOT)
 
 
 def case(name):
@@ -229,7 +229,7 @@ def project(name, want, files, objects, links, options=()):
         for f, text in files.items():
             (tmp / f).write_text(text)
         commands = [{"directory": str(tmp), "file": str(tmp / src), "output": o,
-                     "arguments": ["clang++", *flags, "-fno-exceptions", "-fno-rtti", "-c", src, "-o", o]}
+                     "arguments": ["clang++", "-fno-exceptions", *flags, "-fno-rtti", "-c", src, "-o", o]}
                     for o, (src, flags) in objects.items()]
         (tmp / "compile_commands.json").write_text(json.dumps(commands))
         rules = {"EXECUTABLE": "exe", "STATIC_LIBRARY": "a"}
@@ -245,6 +245,15 @@ ONE = STRICT + "auto f() -> int;\nauto main() -> int { return f(); }\n"
 TWO = {"a.cpp": ONE, "b.cpp": STRICT + "auto f() -> int { return 1; }\n", "c.cpp": STRICT + "auto f() -> long { return 1; }\n"}
 OBJ = {"a.o": ("a.cpp", FLAGS), "b.o": ("b.cpp", FLAGS), "c.o": ("c.cpp", FLAGS), "m.o": ("m.cpp", FLAGS)}
 TWO["m.cpp"] = STRICT + "auto f() -> long;\nauto main() -> int { return static_cast<int>(f()); }\n"
+
+
+def old_code(flags, mark):
+    """A program with a main() that catches exceptions, and a Strict file."""
+    return ({"a.cpp": TRUSTED + "auto f() X-> int;\nauto main() noexcept -> int { try { return f(); } catch (...) { return 1; } }\n".replace("X", mark),
+             "b.cpp": STRICT + f"auto f() {mark}-> int {{ return 1; }}\n"},
+            {"a.o": ("a.cpp", [*FLAGS, "-fexceptions"]), "b.o": ("b.cpp", [*FLAGS, *flags])}, {"one": ["a.o", "b.o"]})
+
+
 PROJECTS = [
     ("two programs that each agree", set(), TWO, OBJ, {"one": ["a.o", "b.o"], "two": ["m.o", "c.o"]}),
     ("a program with the wrong library", {"link-mismatch"}, TWO, OBJ,
@@ -252,6 +261,10 @@ PROJECTS = [
     ("a file built without the checks", {"build-mismatch"},
      {"a.cpp": ONE, "b.cpp": TRUSTED + "auto f() -> int { return 1; }\n"},
      {"a.o": ("a.cpp", FLAGS), "b.o": ("b.cpp", BASE)}, {"one": ["a.o", "b.o"]}),
+    ("exceptions in old code", {"exception-border"}, *old_code(["-fasynchronous-unwind-tables"], "")),
+    ("exceptions in old code, without unwind tables", set(), *old_code(["-fno-asynchronous-unwind-tables"], "")),
+    ("exceptions everywhere", {"exception-border"}, *old_code(["-fexceptions"], "")),
+    ("exceptions everywhere, and noexcept", set(), *old_code(["-fexceptions"], "noexcept ")),
     ("one source built in two ways", {"link-mismatch"},
      {"a.cpp": ONE, "b.cpp": STRICT + "#ifdef LONG\nauto f() -> long { return 1; }\n#else\nauto f() -> int { return 1; }\n#endif\n"},
      {"a.o": ("a.cpp", FLAGS), "b1.o": ("b.cpp", FLAGS), "b2.o": ("b.cpp", [*FLAGS, "-DLONG"])},
@@ -273,6 +286,14 @@ with concurrent.futures.ThreadPoolExecutor(4) as pool:
         print(f"{'ok  ' if ok else 'FAIL'} {name}")
         if not ok:
             bad.append(f"{name}: wanted {want}, got {code} {found}")
+
+# One report for a file names every function that has to be noexcept.
+border = ROOT / "tests/validator/strict/exception_border.cpp"
+done = subprocess.run([TOOL, "check", "--json", border, "--", *FLAGS, "-fexceptions"], capture_output=True, text=True)
+noted = {n["line"] for d in json.loads(done.stdout)["diagnostics"] if d["rule"] == "exception-border" for n in d["notes"]}
+wanted = {n for n, line in enumerate(border.read_text().splitlines(), 1) if line.endswith("// noted")}
+if noted != wanted or not wanted:
+    bad.append(f"the notes of exception-border are for lines {sorted(noted)}, not {sorted(wanted)}")
 
 with tempfile.TemporaryDirectory() as tmp:
     (pathlib.Path(tmp) / "a.cpp").write_text(ONE)

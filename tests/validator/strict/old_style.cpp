@@ -19,7 +19,7 @@ struct Wrong : std::runtime_error // expect: exception
   using std::runtime_error::runtime_error;
 };
 
-auto null(const std::unique_ptr<int> &p) -> int
+auto null(const std::unique_ptr<int> &p) -> int // expect: exception-border
 {
   if (p == NULL)
     return 0;

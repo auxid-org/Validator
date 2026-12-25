@@ -1260,6 +1260,7 @@ own/caught_old_style.cpp:108 raw-pointer
 own/caught_old_style.cpp:113 raw-pointer
 own/caught_old_style.cpp:127 exception
 own/caught_old_style.cpp:138 maybe-empty
+own/caught_old_style.cpp:14 exception-border
 own/caught_old_style.cpp:151 invalidated-borrow
 own/caught_old_style.cpp:170 invalidated-borrow
 own/caught_old_style.cpp:175 exception

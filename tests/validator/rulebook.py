@@ -17,7 +17,7 @@ from common import CHECKED, HARDENED, INCLUDE, ROOT
 
 TOOL = sys.argv[1]
 FLAGS = ["-std=c++20", "-fno-exceptions", *HARDENED, *CHECKED, INCLUDE]
-START = "".join(f"#include <{h}>\n" for h in ("auxid/validator.hpp", "algorithm", "cstddef", "memory", "span", "string", "string_view", "utility", "vector")) + \
+START = "".join(f"#include <{h}>\n" for h in ("auxid/validator.hpp", "algorithm", "cstddef", "memory", "optional", "span", "string", "string_view", "utility", "vector")) + \
     "AU_PROFILE(strict);\n"
 TEXT = (ROOT / "docs/rules.md").read_text()
 CHECKS = (ROOT / "docs/checks.md").read_text()
@@ -34,7 +34,7 @@ def check(example):
     with tempfile.TemporaryDirectory() as tmp:
         path = pathlib.Path(tmp) / "a.cpp"
         path.write_text(START + code)
-        done = subprocess.run([TOOL, "check", "--compliance=off", "--json", *(["--inputs=200"] if doc == "checks.md" else []), path, "--", *FLAGS], capture_output=True, text=True)
+        done = subprocess.run([TOOL, "check", "--compliance=off", "--json", *(["--inputs=200"] if doc == "checks.md" else []), path, "--", *FLAGS, *(["-fexceptions"] if "refused: exception-border" in code else [])], capture_output=True, text=True)
     if done.returncode not in (0, 1):
         return [f"{doc}:{line}: cannot be read: {done.stderr}"]
     all_found = [d for d in json.loads(done.stdout)["diagnostics"] if d["rule"] not in ("not-linked", "not-checked") and (doc == "rules.md" or d["severity"] == "error" or f"// warned: {d['rule']}" in code)]

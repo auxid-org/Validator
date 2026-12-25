@@ -970,7 +970,7 @@ auto main(int argc, const char **argv) -> int
       if (args[i] == "-o")
         results.object = args[i + 1];
     results.objects.try_emplace(results.object,
-                                av::Object{static_cast<unsigned>(results.objects.size()), "", false, {}});
+                                av::Object{static_cast<unsigned>(results.objects.size()), "", false, {}, false, ""});
     return args;
   });
   adjust = combineAdjusters(adjust, getClangStripOutputAdjuster());

@@ -9884,6 +9884,7 @@ namespace av
     check_ranges(unit, finder.functions);
     check_flags(unit, finder.functions);
     check_copies(unit, finder.functions);
+    check_exceptions(unit);
     unit.report_arithmetic();
     if (unit.unhardened.isValid())
       unit.error(unit.unhardened, "unhardened",

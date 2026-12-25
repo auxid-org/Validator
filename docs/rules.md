@@ -590,7 +590,7 @@ union Either // refused: banned
 };
 ```
 
-**R34. There are no exceptions.** A failure is in the type of the result, and what is marked `[[nodiscard]]`, as Auxid's `Result` is, may not be dropped in silence.
+**R34. There are no exceptions in Strict, and none gets through it.** Other files may use them. Where one could reach a Strict or trusted function, the program stops there. A failure is in the type of the result, and what is marked `[[nodiscard]]`, as Auxid's `Result` is, may not be dropped in silence.
 
 ```cpp
 [[nodiscard]] auto save(int n) -> bool
@@ -644,7 +644,7 @@ auto member(const Point &p) -> int
 | `dangling-borrow` | R3, R8, R11 |
 | `destroyed-global`, `init-order`, `mutable-global`, `unchecked-global` | R28 |
 | `enum-range`, `finite-loops`, `narrowing`, `stack-probes`, `unchecked-arithmetic` | R23 |
-| `exception` | R34 |
+| `exception`, `exception-border` | R34 |
 | `hidden-borrow`, `missing-lifetime` | R12, R14 |
 | `hidden-code`, `module`, `not-checked`, `not-instantiated`, `not-linked`, `unsupported` | R35 |
 | `ignored-result` | R34 |

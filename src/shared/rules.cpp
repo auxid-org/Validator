@@ -45,10 +45,13 @@ namespace av
          "Do not read this global in a destructor. Or define it earlier in the same file, or make it constexpr."},
         {"enum-range", "A value outside the range of an enum without a fixed type is undefined.",
          "Give the enum a type, as in enum class E : int."},
-        {"exception", "Rigid C++ is built without exceptions, and an error has to show in the type of a function.",
+        {"exception", "Strict code has no exceptions, because nothing on a line shows that it can end there. An error has to show in the type of a function.",
          "Return a std::optional, an enum or a class that says what went wrong. To give up, call a function that ends "
          "the "
          "program."},
+        {"exception-border", "Strict code is written as if every call came back, so no exception may get through it.",
+         "Build everything with -fno-exceptions. If other files need exceptions, build this one with them too and make "
+         "its functions and lambdas noexcept, or build it with -fno-exceptions -fno-asynchronous-unwind-tables."},
         {"finite-loops",
          "C++ lets the compiler assume that every loop ends. It may remove one that does not, and what comes after it.",
          "Build the program, and what the validator reads, with -fno-finite-loops.", 1},
@@ -130,7 +133,7 @@ namespace av
         {"not-checked", "The file was not borrow checked, so no errors in it means nothing.",
          "Write AU_PROFILE(strict) at the top, and fix what is found then.", 1},
         {"not-compliant", "The file does not follow the parts of the Rigid C++ contract that are not about borrows.",
-         "Fix the places in the notes, such as adding a trailing return type or -fno-exceptions."},
+         "Fix the places in the notes, such as adding a trailing return type or -fno-rtti."},
         {"not-instantiated", "A template is only checked for the types that it is used with.",
          "Use it in a test that the validator reads."},
         {"not-linked", "Strict code uses something whose definition was not given to the validator.",

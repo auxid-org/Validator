@@ -15,7 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from common import CHECKED, CLANG, HARDENED, INCLUDE, ROOT, SDK, WINDOWS
 
 TOOL = pathlib.Path(sys.argv[1]).resolve()
-FLAGS = ["-std=c++20", INCLUDE, *HARDENED, *CHECKED]
+FLAGS = ["-std=c++20", "-fno-exceptions", INCLUDE, *HARDENED, *CHECKED]
 FLAGS += SDK
 START = "#include <auxid/validator.hpp>\n#include <memory>\n#include <thread>\n#include <vector>\nAU_PROFILE(strict);\n"
 
@@ -315,7 +315,7 @@ def project_case(name, source, rest, option, code, wanted, place=None, keep=Fals
         (root / "CMakeLists.txt").write_text(CMAKE % (ROOT.as_posix(), rest))
         made = subprocess.run(["cmake", "-S", root, "-B", root / "b", "-G", "Ninja", f"-DCMAKE_CXX_COMPILER={CLANG}",
                                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_BUILD_TYPE=Debug",
-                               "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ " + " ".join([*HARDENED, *CHECKED])], capture_output=True, text=True, errors="replace")
+                               "-DCMAKE_CXX_FLAGS=-D__auxid_validator__ -fno-exceptions " + " ".join([*HARDENED, *CHECKED])], capture_output=True, text=True, errors="replace")
         if made.returncode:
             failures.append(f"{name}: {made.stderr}")
             return

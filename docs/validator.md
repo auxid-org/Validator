@@ -497,7 +497,6 @@ A file that was not checked must never look as if it had passed. Two warnings ma
 |-----------------|--------------|
 | Functions use a trailing return type: `auto f() -> int` | Constructors, destructors, conversions, lambdas, defaulted functions, and `extern "C"`, which a C header may share |
 | No global `new` or `delete` | Placement new, and a class's own operators |
-| Exceptions are off, and there is no `throw` or `try` | |
 | RTTI is off, and there is no `dynamic_cast` or `typeid` | |
 | `<iostream>` is not included | |
 | In Strict, no `default` in a `switch` over the project's own enum | |

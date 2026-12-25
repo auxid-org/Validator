@@ -149,7 +149,7 @@ def run_never(case):
 
 
 def judge(name, file, expected):
-    done = subprocess.run([TOOL, "prove", file, "--", "-std=c++20", *HARDENED, *CHECKED, INCLUDE], capture_output=True, text=True)
+    done = subprocess.run([TOOL, "prove", file, "--", "-std=c++20", "-fno-exceptions", *HARDENED, *CHECKED, INCLUDE], capture_output=True, text=True)
     out = done.stdout + done.stderr
     good = done.returncode == (0 if name.endswith("unchanged") else 1) and expected in out
     return None if good else f"exit {done.returncode}, expected {expected!r}:\n{out[-1500:]}"

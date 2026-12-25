@@ -61,6 +61,7 @@ A file without `AU_PROFILE` is Legacy. `--profile=strict` changes that default. 
 | [`destroyed-global`](#destroyed-global) | error | Comparison | R28 |
 | [`enum-range`](#enum-range) | error | Strict | R23 |
 | [`exception`](#exception) | error | Strict | R34 |
+| [`exception-border`](#exception-border) | error | Strict and trusted code | R34 |
 | [`finite-loops`](#finite-loops) | error | Strict, and believed files | R23 |
 | [`hidden-borrow`](#hidden-borrow) | error or warning | Believed and trusted classes | R14 |
 | [`hidden-code`](#hidden-code) | error | Every file, and more in Strict | R35 |
@@ -818,7 +819,7 @@ auto limited_by_constants(int x) -> int
 
 ### exception
 
-**Error in Strict.** Reported for `throw`, `try` and `catch`, and for the use of `std::exception` or a class that comes from it. If exceptions are off, as they should be, `throw` and `try` are already errors of the compiler. This example is built with `-fexceptions`:
+**Error in Strict.** Reported for `throw`, `try` and `catch`, and for the use of `std::exception` or a class that comes from it. Files outside Strict may use exceptions. In Strict nothing would show that a call can end the function. If exceptions are off, `throw` and `try` are already errors of the compiler. This example is built with `-fexceptions`:
 
 ```cpp
 auto half(int n) -> int
@@ -836,7 +837,42 @@ auto half_or_nothing(int n) -> std::optional<int>
 }
 ```
 
-**Fix:** return a `std::optional`, an enum, or a class that says what went wrong. **Rule:** R34.
+**Fix:** return a `std::optional`, an enum, or a class that says what went wrong. Around code that throws, write a trusted function that catches everything, as below. **Rule:** R34.
+
+### exception-border
+
+**Error in Strict and in trusted code.** Reported once for each file in which an exception could leave a function halfway, past code that expects every call to come back. Some code in the binary of a standard library throws even in a file that is built without exceptions, such as `v.at(3)` with libstdc++, and another file of the program may catch it. There are two ways to stop the program at the border:
+
+- **With exceptions**, as most old projects are built: every Strict and trusted function and lambda has to be `noexcept`. Then callbacks and virtual functions stop it too. Not needed are `main`, destructors, `consteval` functions, and what is `= default` or written by the compiler.
+- **Without exceptions**, in a program where another file has them: the file needs `-fno-asynchronous-unwind-tables` as well. A `noexcept` does not help there, because only a caller that sees it stops at it. This is reported when the files are compared. In a build without optimization, the linker may take the file's copy of a function such as `std::stoi` for the old code too. Then the program also stops where old code would have caught something from it.
+
+A program without exceptions in any file needs neither. Libraries that come as a binary are not seen: if one calls Strict code and catches what comes out, nothing is reported. This example is built with `-fexceptions`:
+
+```cpp
+auto third(const std::vector<int> &v) -> int // refused: exception-border
+{
+  return v.at(3);
+}
+
+auto third_or_stop(const std::vector<int> &v) noexcept -> int
+{
+  return v.at(3);
+}
+
+AU_TRUSTED("whatever is thrown ends here") auto size_of(int n) noexcept -> std::optional<int>
+{
+  try
+  {
+    return static_cast<int>(std::string(static_cast<std::size_t>(n), 'x').size());
+  }
+  catch (...)
+  {
+    return std::nullopt;
+  }
+}
+```
+
+**Fix:** build the whole program with `-fno-exceptions`, or do one of the two above. **Rule:** R34.
 
 ### lost-change
 
@@ -1490,7 +1526,6 @@ auto one() -> int
 
 - a function without a trailing return type. Constructors, destructors, conversions, lambdas, defaulted functions and `extern "C"` are left out
 - the global `new` or `delete`. Placement `new` and the operators of a class are left out
-- `throw`, `try`, or a build with exceptions on
 - `dynamic_cast`, `typeid`, or a build with RTTI on
 - `#include <iostream>`
 - in Strict, a `default` in a `switch` over an enum of the project (also [`switch-default`](#switch-default)).
@@ -1509,7 +1544,7 @@ auto new_style() -> int
 }
 ```
 
-**Fix:** change the places in the notes, and build with `-fno-exceptions -fno-rtti`.
+**Fix:** change the places in the notes, and build with `-fno-rtti`.
 
 ## Advice
 

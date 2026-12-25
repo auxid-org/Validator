@@ -65,18 +65,6 @@ namespace av
         return true;
       }
 
-      auto VisitCXXThrowExpr(CXXThrowExpr *e) -> bool
-      {
-        add(e->getBeginLoc(), "exceptions", "throws an exception");
-        return true;
-      }
-
-      auto VisitCXXTryStmt(CXXTryStmt *s) -> bool
-      {
-        add(s->getBeginLoc(), "exceptions", "catches exceptions");
-        return true;
-      }
-
       auto VisitCXXDynamicCastExpr(CXXDynamicCastExpr *e) -> bool
       {
         add(e->getBeginLoc(), "rtti", "uses dynamic_cast");
@@ -122,7 +110,6 @@ namespace av
     constexpr Kind KINDS[] = {
         {"trailing-return", "function without a trailing return type", "functions without a trailing return type"},
         {"global-new", "use of the global new or delete", "uses of the global new or delete"},
-        {"exceptions", "place that needs exceptions off", "places that need exceptions off"},
         {"rtti", "place that needs RTTI off", "places that need RTTI off"},
         {"iostream", "include of <iostream>", "includes of <iostream>"},
         {"switch-default", "default label in a switch over an enum", "default labels in a switch over an enum"},
@@ -136,8 +123,6 @@ namespace av
     unit.source(main);
     Reader reader(unit);
     reader.TraverseDecl(unit.ctx.getTranslationUnitDecl());
-    if (unit.ctx.getLangOpts().CXXExceptions)
-      reader.add(main, "exceptions", "this file is compiled with exceptions on. Use -fno-exceptions");
     if (unit.ctx.getLangOpts().RTTI)
       reader.add(main, "rtti", "this file is compiled with RTTI on. Use -fno-rtti");
     for (unsigned i = 0; i < sm.local_sloc_entry_size(); ++i)

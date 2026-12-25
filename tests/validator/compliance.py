@@ -52,7 +52,7 @@ for file, flags in (("no_profile.cpp", OFF), ("rules.cpp", ["-fno-exceptions"]),
 
 _, found = check("flags", "clean.cpp", flags=[])
 text = " ".join(n["text"] for d in found for n in d["notes"])
-expect("exceptions and RTTI are noticed", "exceptions on" in text and "RTTI on" in text, found)
+expect("RTTI is noticed, and exceptions are allowed", "RTTI on" in text and "exceptions" not in text, found)
 
 code, found = check("no profile", "no_profile.cpp")
 expect("a file without a profile says so", any("no AU_PROFILE" in d["text"] for d in found) and code == 0, found)

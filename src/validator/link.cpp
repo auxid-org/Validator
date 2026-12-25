@@ -364,6 +364,7 @@ namespace av
           if (!m_results.symbols.count(name))
             threads(name, {});
         flags();
+        border();
         for (Diagnostic &d : check_exits(m_results, m_program.objects))
           add(std::move(d));
         if (!m_missing.empty())
@@ -552,6 +553,29 @@ namespace av
                                     "with: " +
                                         lost + ". The linker may take its copy of an inline function, and drop theirs");
           d.notes.push_back({from, 1, "this Strict file has them"});
+          add(std::move(d));
+        }
+      }
+
+      // Strict code that is built without exceptions still lets one through, if a file with exceptions catches it.
+      auto border() -> void
+      {
+        std::string catches;
+        for (const auto &[_, o] : m_results.objects)
+          if (o.exceptions && m_program.objects.count(o.id) && catches.empty())
+            catches = o.source;
+        if (catches.empty())
+          return;
+        for (const auto &[_, o] : m_results.objects)
+        {
+          if (o.unwinds.empty() || !m_program.objects.count(o.id))
+            continue;
+          Diagnostic d = diagnostic(o.source, 1, "exception-border",
+                                    "an exception from the standard library could leave '" + o.unwinds +
+                                        "' halfway, because another file of the program can catch it. Add "
+                                        "-fno-asynchronous-unwind-tables, so that the program stops there. Or build "
+                                        "this file with exceptions, and make its functions noexcept");
+          d.notes.push_back({catches, 1, "this file is built with exceptions"});
           add(std::move(d));
         }
       }

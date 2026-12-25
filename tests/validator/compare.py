@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # A copy, so the checked-in .gen.lean files are not touched.
         for f in source.parent.glob("*.[ch]pp"):
             (tmp / f.name).write_text(f.read_text())
-        check([TOOL, "emit-lean", tmp / source.name, "--", "-std=c++20", *HARDENED, *CHECKED, INCLUDE])
+        check([TOOL, "emit-lean", tmp / source.name, "--", "-std=c++20", "-fno-exceptions", *HARDENED, *CHECKED, INCLUDE])
         cpp.append(f'#include "{source.name}"')
         lean.append(f"import «{source.stem}.gen»")
         for space, name, params, result in functions(source):
