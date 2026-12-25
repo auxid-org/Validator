@@ -7660,8 +7660,8 @@ namespace av
       // Everything made in a finished round is renamed to one stand-in per place in the source. The stand-in
       // has ended if any borrow it stands for has. That keeps the number of borrows finite.
       using RootKey = std::tuple<std::string, unsigned, const void *, bool>;
-      using LoanKey =
-          std::tuple<const Root *, bool, std::vector<const FieldDecl *>, bool, bool, bool, Position, bool, unsigned>;
+      using LoanKey = std::tuple<const Root *, bool, std::vector<const FieldDecl *>, bool, bool, bool, bool, Position,
+                                 bool, unsigned>;
       std::map<RootKey, const Root *> old_roots;
       std::map<LoanKey, int> old_loans;
 
@@ -7691,7 +7691,7 @@ namespace av
           loan.place.root = root_now(loan.place.root);
           const auto [it, added] =
               old_loans.emplace(LoanKey{loan.place.root, loan.place.deref, loan.place.path, loan.mut, loan.captured,
-                                        loan.keeps, loan.position, loan.kept, loan.loc.getRawEncoding()},
+                                        loan.keeps, loan.elements, loan.position, loan.kept, loan.loc.getRawEncoding()},
                                 static_cast<int>(m_loans.size()));
           if (added)
             m_loans.push_back(loan);
