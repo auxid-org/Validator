@@ -128,3 +128,34 @@ namespace
     logger.warn("{}", 1);
   }
 } // namespace
+
+namespace
+{
+  // AU_TRY moves the error out of a result, also when its value borrows something.
+  class AU_LIFETIME(a) Reader
+  {
+public:
+    explicit Reader(au::StringView AU_IN(a) text) : m_text(text)
+    {
+    }
+
+    auto take(au::usize size) -> au::Result<au::StringView AU_IN(a)>
+    {
+      if (size > m_text.size())
+        return au::fail("the text is too short");
+      const au::StringView part = m_text.substr(0, size);
+      m_text = m_text.substr(size);
+      return part;
+    }
+
+    auto second() -> au::Result<au::StringView AU_IN(a)>
+    {
+      AU_TRY_DISCARD(take(1));
+      const au::StringView part = AU_TRY(take(1));
+      return part;
+    }
+
+private:
+    au::StringView AU_IN(a) m_text;
+  };
+} // namespace

@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -18,21 +19,21 @@ template<typename T> class Guard;
 
 template<typename T> class Locked
 {
-public:
+  public:
   explicit Locked(T value) : m_value(std::move(value))
   {
   }
 
   auto lock() const -> Guard<T>;
 
-private:
+  private:
   friend class Guard<T>;
   T m_value;
 };
 
 template<typename T> class AU_LIFETIME(m) Guard
 {
-public:
+  public:
   explicit Guard(const Locked<T> &AU_IN(m) of) : m_of(of)
   {
   }
@@ -47,7 +48,7 @@ public:
     return const_cast<T *>(&m_of.m_value);
   }
 
-private:
+  private:
   const Locked<T> &AU_IN(m) m_of;
 };
 
@@ -59,7 +60,7 @@ template<typename T> auto Locked<T>::lock() const -> Guard<T>
 // Says that its value is a part of it, and it is.
 template<typename T> class Maybe
 {
-public:
+  public:
   explicit Maybe(T value) : m_value(std::move(value))
   {
   }
@@ -69,13 +70,13 @@ public:
     return m_value;
   }
 
-private:
+  private:
   T m_value;
 };
 
 class AU_LIFETIME(a) Reader
 {
-public:
+  public:
   explicit Reader(const std::string &AU_IN(a) text) : m_text(text)
   {
   }
@@ -85,7 +86,7 @@ public:
     return m_text.size();
   }
 
-private:
+  private:
   const std::string &AU_IN(a) m_text;
 };
 
@@ -191,10 +192,84 @@ auto a_borrow_of_its_own(const std::string &text) -> std::size_t
   return reader.size();
 }
 
+// A result with an error in it, and with a value that borrows a text. Nothing in it leads to something of others.
+class AU_LIFETIME(t) Word
+{
+  public:
+  explicit Word(std::string_view AU_IN(t) text) : m_text(text)
+  {
+  }
+
+  [[nodiscard]] auto size() const -> std::size_t
+  {
+    return m_text.size() + m_parts.size();
+  }
+
+  private:
+  std::string_view AU_IN(t) m_text;
+  std::vector<int> m_parts;
+};
+
+template<typename T> class Either
+{
+  public:
+  explicit Either(T value) : m_value(std::move(value))
+  {
+  }
+
+  auto error() -> std::string &
+  {
+    return m_error;
+  }
+
+  private:
+  T m_value;
+  std::string m_error;
+};
+
+auto error_next_to_a_view(std::string_view text) -> std::string
+{
+  Either<Word> x(Word{text});
+  return std::move(x.error());
+}
+
+auto error_next_to_a_guard(const Locked<std::string> &of) -> std::string
+{
+  Either<Guard<std::string>> x(of.lock());
+  return std::move(x.error()); // expect: move-from-borrow
+}
+
+// Two classes around the guard, and the outer one has a name for its borrow too.
+class AU_LIFETIME(w) Wrapped
+{
+  public:
+  explicit Wrapped(const Locked<std::string> &AU_IN(w) of) : m_guard(of)
+  {
+  }
+
+  auto text() -> std::string &
+  {
+    return *m_guard;
+  }
+
+  private:
+  Guard<std::string> AU_IN(w) m_guard;
+};
+
+auto wrapped(const Locked<std::string> &of) -> std::string
+{
+  Wrapped x(of);
+  return std::move(x.text()); // expect: move-from-borrow
+}
+
 auto main() -> int
 {
   const Locked<Job> x(Job{});
   static_cast<void>(directly(x));
+  static_cast<void>(error_next_to_a_view("text"));
+  const Locked<std::string> text(std::string{});
+  static_cast<void>(error_next_to_a_guard(text));
+  static_cast<void>(wrapped(text));
   static_cast<void>(by_name(x));
   static_cast<void>(a_member(x));
   static_cast<void>(a_member_by_arrow(x));

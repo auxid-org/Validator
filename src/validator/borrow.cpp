@@ -4877,7 +4877,28 @@ namespace av
       return out;
     }
 
-    // Whether an object of type `t` holds a borrow that its class has a name for, outside of any `moved` in it.
+    auto borrows_by_name(QualType t, QualType moved, std::set<const Type *> &seen) -> bool;
+
+    // Whether a field is, or holds, a way to something that its class does not own and that somebody could move from.
+    // Characters and numbers are never moved from, so a view of a text is none.
+    auto leads_away(QualType t, QualType moved, std::set<const Type *> &seen) -> bool
+    {
+      if (t->isReferenceType() || t->isPointerType())
+        return !t->getPointeeType().isConstQualified() || !t->getPointeeType()->isArithmeticType();
+      if (const auto *a = dyn_cast<ArrayType>(t.getCanonicalType().getTypePtr()))
+        return leads_away(a->getElementType(), moved, seen);
+      const CXXRecordDecl *r = record_of(t);
+      if (!r || only_reads(t))
+        return false;
+      if (is_view(r) || r->isLambda() || r->isUnion() || std_name(r) == "reference_wrapper")
+        return true;
+      if (in_std(r))
+        return llvm::any_of(type_args(r), [&](QualType x) { return leads_away(x, moved, seen); });
+      return borrows_by_name(t, moved, seen);
+    }
+
+    // Whether an object of type `t` holds a borrow that its class has a name for and that leads away, outside of any
+    // `moved` in it.
     auto borrows_by_name(QualType t, QualType moved, std::set<const Type *> &seen) -> bool
     {
       t = t.getNonReferenceType().getCanonicalType().getUnqualifiedType();
@@ -4885,8 +4906,15 @@ namespace av
       if (!r || t == moved.getNonReferenceType().getCanonicalType().getUnqualifiedType() ||
           !seen.insert(t.getTypePtr()).second)
         return false;
-      return !lifetimes_of(r).empty() ||
-             llvm::any_of(type_args(r), [&](QualType x) { return borrows_by_name(x, moved, seen); });
+      if (!lifetimes_of(r).empty())
+      {
+        r = r->getDefinition();
+        if (!r || r->isUnion() ||
+            llvm::any_of(r->bases(), [&](const CXXBaseSpecifier &b) { return leads_away(b.getType(), moved, seen); }) ||
+            llvm::any_of(r->fields(), [&](const FieldDecl *f) { return leads_away(f->getType(), moved, seen); }))
+          return true;
+      }
+      return llvm::any_of(type_args(r), [&](QualType x) { return borrows_by_name(x, moved, seen); });
     }
 
     // Whether something that calls returned may belong to somebody else, although it says that it is a part of its
