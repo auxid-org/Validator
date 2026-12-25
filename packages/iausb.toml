@@ -1,6 +1,6 @@
 [package]
 name = "iausb"
-about = "USB devices: finding them, and bulk transfers, on top of libusb"
+about = "USB devices: finding them, and bulk transfers, on top of libusb. Linux needs libudev (libudev-dev on Ubuntu)"
 url = "https://github.com/auxid-org/iausb.git"
 license = "Apache-2.0"
 target = "iausb"
