@@ -1,0 +1,24 @@
+# Configuration for tools/authorship_map.py. The rules are in docs/AI-HUMAN-MAP-SPEC.md.
+# Top-level keys first: a key after an [[area]] table belongs to that table.
+engineers = ["*@iasoft.dev"]
+not_code = ["**/*.md", "docs/**", "LICENSE*", "**/*.png", "**/*.jpg", "**/*.svg", "**/*.ico", "**/*.bundle", ".vscode/**", "**/package-lock.json", "**/.gitkeep", "**/.DS_Store"]
+
+[[area]]
+name = "Tools"
+paths = ["src/**", "include/**", "templates/**", "packages/**", "install.sh"]
+
+[[area]]
+name = "Tests"
+paths = ["tests/**"]
+
+[[area]]
+name = "Examples"
+paths = ["examples/**"]
+
+[[area]]
+name = "Build"
+paths = ["cmake/**", "**/CMakeLists.txt", "CMakePresets.json", "auxid.toml"]
+
+[[area]]
+name = "CI and tools"
+paths = [".github/**", "tools/**", "setup_project.py", ".*"]

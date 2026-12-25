@@ -1,12 +1,29 @@
-# auxid
+<div align="center">
+  <img src="https://img.shields.io/badge/license-Apache_2.0_OR_MIT-darkblue.svg" alt="License"/>
+  <img src="https://img.shields.io/badge/standard-C%2B%2B20-darkred.svg" alt="C++ Standard"/>
+  <img src="https://img.shields.io/badge/compiler-Clang_21+-darkgreen.svg" alt="Compiler"/>
+  <img src="https://img.shields.io/badge/platforms-Linux | macOS-darkslateblue.svg" alt="Platforms"/>
 
-One command for writing safer C++20: it makes projects, checks borrows, lifetimes and threads with rules much like Rust's, proves functions, finds out why a program crashes, and moves existing code over step by step. Your own compiler still builds the program.
+  <p style="padding-top: 0.2rem;">
+    <b>auxid-cli: The Tools of the Rigid C++ Platform</b>
+  </p>
+</div>
+
+`auxid` is one command for writing safer C++20: it makes projects, checks borrows, lifetimes and threads with rules much like Rust's, proves functions, finds out why a program crashes, and moves existing code over step by step. Your own compiler still builds the program.
 
 It works with [Auxid](https://github.com/auxid-org/libauxid), the library, and checks against the [Rigid C++](https://github.com/I-A-S/Rigid-Cpp) contract.
 
-**Status: version 0.11.** It works end to end, but it is young. The borrow checking **must not be described as sound yet**, and [these are the reasons](docs/validator.md#what-is-missing).
+## Use of AI in auxid-cli
 
-## Install it
+These tools are a part of [Auxid](https://github.com/auxid-org/libauxid), IASoft's effort to build a platform that lets AI agents write safer and more stable code. **Human engineers make the design and architectural decisions and direct the agents that write the actual code.** As our [AI-Human Map](AI-Human-Map.md) shows, **nearly all of auxid-cli was written this way: by agents, led by IASoft engineers.**
+
+We're watching with curiosity how AI is shaping our industry. It's already a core part of software engineering, and we seem to be heading towards a future where agents write most production code.
+
+## Status
+
+It works end to end, but it is young. The borrow checking **must not be described as sound yet**, and [these are the reasons](docs/validator.md#what-is-missing).
+
+## Quick start
 
 For macOS on ARM64, and Linux on x64 as new as Ubuntu 24.04:
 
@@ -14,9 +31,9 @@ For macOS on ARM64, and Linux on x64 as new as Ubuntu 24.04:
 curl -fsSL https://raw.githubusercontent.com/auxid-org/auxid-cli/main/install.sh | sh
 ```
 
-It goes into `~/.auxid`, and needs no administrator rights. Run the same line again to update, and delete that folder to remove it. The archives are also on the [release page](https://github.com/auxid-org/auxid-cli/releases). For other systems, [build it](#build-it).
+It goes into `~/.auxid`, and needs no administrator rights. Run the same line again to update, and delete that folder to remove it. The archives are also on the [release page](https://github.com/auxid-org/auxid-cli/releases). For other systems, [build it](#building-and-testing).
 
-To compile projects you also need Clang (`brew install llvm` on macOS, version 23 on Linux), CMake 3.28 or newer, Ninja and git. `auxid doctor` says what is missing.
+To compile projects you also need Clang (`brew install llvm` on macOS, version 21 or newer on Linux), CMake 3.28 or newer, Ninja and git. `auxid doctor` says what is missing.
 
 ```bash
 auxid new executable Hello
@@ -32,7 +49,9 @@ cd Hello && auxid run
 auxid validate && auxid test
 ```
 
-## Commands
+## What's in it
+
+### Commands
 
 | Command | Does |
 |---------|------|
@@ -64,7 +83,19 @@ Each tool is also a program of its own, for projects that do not want `auxid`:
 
 [docs/auxid.md](docs/auxid.md) is the manual of `auxid`, with the settings that a project can have. [docs/rules.md](docs/rules.md) says what Strict code may do, and what that is meant to guarantee. [docs/checks.md](docs/checks.md) lists every report with examples.
 
-## Build it
+### Source folders
+
+| Folder | Has |
+|--------|-----|
+| [src/cli](src/cli) | `auxid` |
+| [src/validator](src/validator) | `auxid-validator` |
+| [src/migrate](src/migrate) | `auxid-migrate` |
+| [src/shared](src/shared) | What more than one tool needs |
+| [templates](templates) | The projects that `auxid new` makes |
+| [include](include) | The macros. Auxid has a copy |
+| [tests](tests) | One folder for each tool |
+
+## Building and testing
 
 You need CMake 3.28 or newer, Ninja, Python 3, and Clang 23 or newer. On macOS that is `brew install llvm`, on Ubuntu and Debian it comes from [apt.llvm.org](https://apt.llvm.org). Proofs also need [Lean](https://lean-lang.org), through `elan`.
 
@@ -83,15 +114,13 @@ cmake --install out/build/auxid-arm64-darwin --config Release --component auxid 
 
 `cmake --list-presets` shows the presets for other platforms. macOS on ARM64 and Linux on x64 are tested on every push. Windows on x64 builds and passed every test by hand on 2026-12-23, but is not tested regularly. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that the validator uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
 
-| Folder | Has |
-|--------|-----|
-| [src/cli](src/cli) | `auxid` |
-| [src/validator](src/validator) | `auxid-validator` |
-| [src/migrate](src/migrate) | `auxid-migrate` |
-| [src/shared](src/shared) | What more than one tool needs |
-| [templates](templates) | The projects that `auxid new` makes |
-| [include](include) | The macros. Auxid has a copy |
-| [tests](tests) | One folder for each tool |
+After changing code, commit it and run `python3 tools/authorship_map.py` to update the [AI-Human Map](AI-Human-Map.md). CI checks that it is up to date.
+
+## Dependencies
+
+- [Auxid](https://github.com/auxid-org/libauxid), as a git submodule
+- [LLVM and Clang](https://github.com/llvm/llvm-project), whose source CMake downloads. The validator uses parts of it
+- [Lean](https://lean-lang.org), only for proofs
 
 ## License
 

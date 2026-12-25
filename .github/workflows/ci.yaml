@@ -15,6 +15,19 @@ env:
   CCACHE_MAXSIZE: 2G
 
 jobs:
+  authorship-map:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: AI-Human-Map.md is up to date
+        run: python3 tools/authorship_map.py --check
+
   # GitHub rarely has a Mac free, so macOS is built and tested by tools/package_macos.sh, on a Mac of our own.
   build-linux:
     # The same image as Auxid.
