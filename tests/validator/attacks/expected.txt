@@ -448,7 +448,6 @@ opus/caught_iter.cpp:35 invalidated-borrow
 opus/caught_iter.cpp:40 invalidated-borrow
 opus/caught_iter.cpp:46 invalidated-borrow
 opus/caught_iter.cpp:53 invalidated-borrow
-opus/caught_iter.cpp:58 lifetime-mismatch
 opus/caught_iter.cpp:60 invalidated-borrow
 opus/caught_iter.cpp:65 invalidated-borrow
 opus/caught_iter.cpp:70 invalidated-borrow
@@ -1165,7 +1164,6 @@ own/caught_mutable.cpp:568 copied-lambda
 own/caught_mutable.cpp:579 invalidated-borrow
 own/caught_mutable.cpp:585 copied-lambda
 own/caught_mutable.cpp:595 copied-lambda
-own/caught_mutable.cpp:595 lifetime-mismatch
 own/caught_mutable.cpp:61 invalidated-borrow
 own/caught_mutable.cpp:615 invalidated-borrow
 own/caught_mutable.cpp:625 invalidated-borrow
@@ -1208,7 +1206,6 @@ own/caught_mutable2.cpp:44 copied-lambda
 own/caught_mutable2.cpp:445 copied-lambda
 own/caught_mutable2.cpp:462 invalidated-borrow
 own/caught_mutable2.cpp:470 invalidated-borrow
-own/caught_mutable2.cpp:475 lifetime-mismatch
 own/caught_mutable2.cpp:484 invalidated-borrow
 own/caught_mutable2.cpp:497 invalidated-borrow
 own/caught_mutable2.cpp:50 copied-lambda
@@ -1464,7 +1461,6 @@ own/caught_spans.cpp:752 invalidated-borrow
 own/caught_spans.cpp:77 invalidated-borrow
 own/caught_spans.cpp:780 invalidated-borrow
 own/caught_spans.cpp:804 dangling-borrow
-own/caught_spans.cpp:82 lifetime-mismatch
 own/caught_spans.cpp:82 move-from-borrow
 own/caught_spans.cpp:832 invalidated-borrow
 own/caught_spans.cpp:847 dangling-borrow

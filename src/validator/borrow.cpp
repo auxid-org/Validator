@@ -1477,6 +1477,15 @@ namespace av
       return sig;
     }
 
+    // A copy or move constructor or assignment that somebody wrote.
+    auto copies_own_class(const FunctionDecl *f) -> bool
+    {
+      const auto *m = dyn_cast<CXXMethodDecl>(f);
+      const auto *ctor = dyn_cast<CXXConstructorDecl>(f);
+      return m && m->isUserProvided() &&
+             (ctor ? ctor->isCopyOrMoveConstructor() : m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator());
+    }
+
     // `written` is the declaration to read, `actual` the function being called or checked.
     auto signature_of(const FunctionDecl *written, const FunctionDecl *actual) -> Signature
     {
@@ -1495,6 +1504,11 @@ namespace av
           w = is_annotated(pack->getPattern()) ? pack->getPattern() : actual->getParamDecl(i)->getType();
         sig.params.push_back(shape_of(w, actual->getParamDecl(i)->getType(),
                                       [&](const char *part) { return id + (*part == 'o' ? "&" : ""); }));
+        // A copy borrows what the other object does, each lifetime for itself.
+        if (i == 0 && copies_own_class(actual))
+          for (auto &[slot, names] : sig.params[0].slots)
+            if (names == std::set<std::string>{id})
+              names = {slot};
         const Shape &p = sig.params.back();
         const auto before = borrowed.size();
         if (!p.outer.empty())
@@ -1521,6 +1535,14 @@ namespace av
           return "self";
         return result_from(sig, actual->getReturnType(), borrowed, borrowed_params, types, *part == 'o');
       });
+
+      // A reference to an object of the same class, such as *this. What that borrows has the lifetimes of the class.
+      if (const QualType r = actual->getReturnType(); has_self && (r->isReferenceType() || r->isPointerType()))
+        if (actual->getASTContext().hasSameUnqualifiedType(r->getPointeeType(),
+                                                           method->getFunctionObjectParameterType()))
+          for (auto &[slot, names] : sig.result.slots)
+            if (names == std::set<std::string>{"self"} && sig.self.slots.count(slot))
+              names = {slot};
 
       // A result can only borrow from something that came in. Otherwise a misspelled name would mean "nothing".
       std::set<std::string> known = borrowed;
@@ -2121,6 +2143,24 @@ namespace av
         for (const auto &n : names)
           if (n != "static" && !n.empty())
             ids.insert(region(n));
+        return ids;
+      }
+
+      // What a result with these lifetimes may borrow. For an argument that holds something it can change, callers take
+      // a borrow of it for one of that too. See bind() in check_call.
+      auto allowed_ids(const std::set<std::string> &names) -> Ids
+      {
+        Ids ids = region_ids(names);
+        const auto with = [&](const Shape &shape, QualType type) {
+          if (!shape.outer.empty() && names.count(shape.outer) && holds_mutable(type))
+            for (const auto &[_, held] : shape.slots)
+              add(ids, region_ids(held));
+        };
+        if (const auto *method = dyn_cast<CXXMethodDecl>(m_f); method && m_this && !method->isStatic())
+          with(m_sig.self, method->getFunctionObjectParameterType());
+        for (unsigned i = 0; i < m_f->getNumParams(); ++i)
+          if (m_f->getParamDecl(i)->getType()->isReferenceType())
+            with(m_sig.params[i], m_f->getParamDecl(i)->getType());
         return ids;
       }
 
@@ -3145,16 +3185,17 @@ namespace av
           // The library, and code the compiler writes, copies objects without looking at signatures.
           for (const CXXMethodDecl *m : r->methods())
           {
-            const auto *ctor = dyn_cast<CXXConstructorDecl>(m);
-            if (!m->isUserProvided() || !(ctor ? ctor->isCopyOrMoveConstructor()
-                                               : m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator()))
+            if (!copies_own_class(m))
               continue;
-            const std::string outer = signature_of(pattern_of(m), m).params[0].outer;
+            const Shape from = signature_of(pattern_of(m), m).params[0];
+            const std::string &outer = from.outer;
             if (reserved(outer) || llvm::is_contained(slots, outer))
               return bad("unsupported",
                          "copying '" + r->getNameAsString() +
                              "' borrows the object it was copied from, which library code would not notice");
-            if (slots.size() > 1)
+            if (slots.size() > 1 && !llvm::all_of(from.slots, [](const auto &slot) {
+                  return slot.second == std::set<std::string>{slot.first};
+                }))
               return bad("unsupported", "'" + r->getNameAsString() +
                                             "' has more than one lifetime and its own way of "
                                             "copying them");
@@ -7117,10 +7158,10 @@ namespace av
         m_state.reachable = false;
         return;
       }
-      within(result.outer, region_ids({m_sig.result.outer}), "the result", loc);
+      within(result.outer, allowed_ids({m_sig.result.outer}), "the result", loc);
       for (const auto &[s, ids] : result.slots)
         if (const auto it = m_sig.result.slots.find(s); it != m_sig.result.slots.end())
-          within(ids, region_ids(it->second), "the result", loc);
+          within(ids, allowed_ids(it->second), "the result", loc);
 
       // The caller can see through these, so what they hold now must still fit the signature.
       const auto still_fits = [&](const Root *root, const Shape &shape) {

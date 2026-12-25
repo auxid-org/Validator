@@ -299,6 +299,45 @@ namespace Real::views
     if (thread.is_err())
       state->lock()->failures.push_back(String("no thread"));
   }
+
+  using ArenaRef = memory::AllocatorRef<memory::ArenaAllocator>;
+
+  auto arena_cleared() -> i32
+  {
+    u8 buffer[256] = {};
+    memory::ArenaAllocator arena(buffer);
+    CompactVec<i32, ArenaRef> numbers{ArenaRef(arena)};
+    numbers.push_back(1);
+    const i32 &first = numbers[0];
+    arena.clear();
+    return first; // refused: invalidated-borrow
+  }
+
+  // The copy uses the memory of what it was copied from.
+  auto arena_gone() -> usize
+  {
+    u8 buffer[256] = {};
+    memory::ArenaAllocator arena(buffer);
+    containers::BasicString<ArenaRef> text("a", ArenaRef(arena));
+    {
+      u8 inner_buffer[256] = {};
+      memory::ArenaAllocator inner(inner_buffer);
+      const containers::BasicString<ArenaRef> other("b", ArenaRef(inner));
+      text = other;
+    }
+    return text.size(); // refused: dangling-borrow
+  }
+
+  auto arena_kept() -> usize
+  {
+    u8 buffer[256] = {};
+    memory::ArenaAllocator arena(buffer);
+    CompactVec<i32, ArenaRef> numbers{ArenaRef(arena)};
+    CompactVec<i32, ArenaRef> more{ArenaRef(arena)};
+    more.push_back(2);
+    numbers = more;
+    return numbers.size();
+  }
 }
 """
 
