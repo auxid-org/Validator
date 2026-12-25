@@ -401,7 +401,7 @@ The second flag turns a failed check into one instruction that stops the program
 ## Attributes, pragmas and `__auxid_validator__`
 
 - A `[[nodiscard]]` result that nobody looks at is an error (`ignored-result`), such as a `Result` with an error in it, or `std::remove` without the `erase` that belongs to it. If it does not matter, `static_cast<void>(f())` says so.
-- A function that calls itself, also through others, gets the warning `recursion` if nothing shows a limit: a long input could use up the stack. A limit is a depth that each call counts and something compares with a constant, or a call for a fraction of the problem, such as its half.
+- A function that calls itself, also through others, gets the warning `recursion` if nothing shows a limit: a long input could use up the stack. A limit is a depth that each call counts and something compares with a constant of at most 10000, or a call for a fraction of the problem, such as its half.
 - A number from `parse_int` with a signed type that is only checked with `< 0` gets the warning `signed-digits`, because `-0` gets through. `parse_digits` takes no sign. There is no warning if the function looks at the text itself.
 - A position from `list.size()` that is used as the start of a block after a loop gets the warning `mixed-range`, if the loop adds to that list and can call the same function again. What the nested calls add is then in between.
 - Strict code may only use attributes and pragmas from a [list](../src/validator/written.cpp) of harmless ones, such as `[[nodiscard]]` and `#pragma GCC diagnostic`. Any other is an error, also one that Clang does not know. Trusted functions and blocks may use any attribute.

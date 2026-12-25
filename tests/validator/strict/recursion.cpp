@@ -53,10 +53,12 @@ auto sum_to(unsigned n) -> unsigned
 }
 
 auto is_odd(unsigned n) -> bool;
+
 auto is_even(unsigned n) -> bool
 {
   return n == 0 || is_odd(n - 1); // expect: recursion
 }
+
 auto is_odd(unsigned n) -> bool
 {
   return n != 0 && is_even(n - 1);
@@ -68,11 +70,14 @@ auto next_char(std::string_view text, std::size_t at) -> std::size_t
 }
 
 struct Add;
+
 struct Number
 {
   int n = 0;
 };
+
 using Tree = std::variant<Number, std::unique_ptr<Add>>;
+
 struct Add
 {
   Tree a;
@@ -84,9 +89,11 @@ struct Shape
   virtual ~Shape() = default;
   virtual auto area() const -> int = 0;
 };
+
 struct Group final : Shape
 {
   std::vector<std::unique_ptr<Shape>> parts;
+
   auto area() const -> int override
   {
     int sum = 0;
@@ -113,6 +120,72 @@ public:
 private:
   int m_at = 0;
 };
+
+// The stack ends long before this limit.
+constexpr int TOO_MANY = 50000;
+
+auto too_far(const Node &n, int depth) -> std::optional<int>
+{
+  if (depth > TOO_MANY)
+    return std::nullopt;
+  if (n.left)
+    return too_far(*n.left, depth + 1); // expect: recursion
+  return n.value;
+}
+
+// Calls have a limit here, but a long sum does not get to one.
+class Evaluator
+{
+public:
+  auto sum(const Node &n) -> int
+  {
+    if (n.value == 1 && n.right)
+      return call(*n.right);
+    return n.left ? sum(*n.left) : n.value; // expect: recursion
+  }
+
+private:
+  auto call(const Node &n) -> int
+  {
+    if (m_calls >= MOST)
+      return 0;
+    ++m_calls;
+    const int result = sum(n);
+    --m_calls;
+    return result;
+  }
+
+  int m_calls = 0;
+};
+
+// The helper counts something else, in a copy.
+struct Place
+{
+  int at = 0;
+};
+auto wrapped(Place p, int size) -> int
+{
+  int at = p.at;
+  if (at < 0)
+    at += size;
+  p.at += 1;
+  return p.at > MOST ? 0 : at;
+}
+auto pick(const Node &n) -> int
+{
+  const int at = wrapped(Place{n.value}, 9);
+  return n.left ? pick(*n.left) : at; // expect: recursion
+}
+
+// Another large number is not the limit.
+constexpr int MOST_VALUE = 50000;
+auto add_small(const Node &n) -> int
+{
+  int sum = n.value > MOST_VALUE ? 0 : n.value;
+  if (n.left)
+    sum ^= add_small(*n.left); // expect: recursion
+  return sum;
+}
 
 // ---- A limit
 
@@ -221,6 +294,7 @@ auto twice(int x) -> long
 {
   return x;
 }
+
 auto twice(long x) -> long
 {
   return x > 0 ? twice(1) : 0;

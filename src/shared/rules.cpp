@@ -131,8 +131,9 @@ namespace av
         {"recursion",
          "Every call uses some of the stack. If the depth depends on the input, a long input ends the program with a "
          "crash.",
-         "Pass on a depth, add 1 in each call, and return an error above a constant, as in if (depth > MAX). Or use a "
-         "loop with a container for what is still to do."},
+         "Pass on a depth, add 1 in each call, and return an error above a constant of at most 10000, as in "
+         "if (depth > MAX). Try it with an input that gets there. Or use a loop with a container for what is still to "
+         "do."},
         {"runtime",
          "A condition in AU_REQUIRES, AU_ENSURES, AU_INVARIANT or AU_ASSERT was false while the tests ran, or for "
          "an input that the validator made up.",

@@ -9,8 +9,8 @@
 
 // A function that calls itself once for each part of its input uses up the stack if the input is long, and the program
 // crashes. How deep it really gets cannot be known here, so this looks for signs of a limit, and only warns. A call on
-// the way around has to pass on a counter that something compares with a constant, or a part of the problem such as
-// its half. Calls into other files and through pointers are not followed.
+// the way around has to pass on a counter that something compares with a constant that the stack has room for, or a
+// part of the problem such as its half. Calls into other files and through pointers are not followed.
 
 #include "common.hpp"
 
@@ -24,9 +24,12 @@ namespace av
 {
   namespace
   {
-    // A limit below this is the end of the recursion, as in `if (n < 2)`, and one above it does not help.
+    // A limit below this is the end of the recursion, as in `if (n < 2)`.
     constexpr int64_t LEAST_LIMIT = 3;
-    constexpr int64_t MOST_LIMIT = 100000;
+    // The usual stack has 8 MB, so this leaves each call about 800 bytes. One above it is no limit, because the program
+    // crashes before it gets there. An agent chose 50000 for an interpreter, and 1+1+1+... ended it.
+    constexpr int64_t MOST_LIMIT = 10000;
+    constexpr int64_t NO_LIMIT = 100000000;
 
     struct Call
     {
@@ -39,8 +42,9 @@ namespace av
     struct Function
     {
       std::vector<Call> calls;
-      std::set<const ValueDecl *> compared; // Parameters and members that are compared with a limit,
-      std::set<const ValueDecl *> counted;  // and those that are counted up or down.
+      std::set<const ValueDecl *> compared;         // Parameters and members that are compared with a limit,
+      std::map<const ValueDecl *, int64_t> too_far; // with one that is too high,
+      std::set<const ValueDecl *> counted;          // and those that are counted up or down.
     };
 
     class Reader : public RecursiveASTVisitor<Reader>
@@ -143,10 +147,27 @@ namespace av
       return nullptr;
     }
 
+    // Whether this is a member of something that is still there after the call. A copy of it does not count calls.
+    auto stays(const Expr *e) -> bool
+    {
+      const auto *m = dyn_cast<MemberExpr>(e->IgnoreParenImpCasts());
+      if (!m)
+      {
+        const auto *r = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts());
+        return r && r->getDecl()->getType()->isReferenceType();
+      }
+      const Expr *base = m->getBase()->IgnoreParenImpCasts();
+      while (const auto *outer = dyn_cast<MemberExpr>(base))
+        base = outer->getBase()->IgnoreParenImpCasts();
+      const auto *r = dyn_cast<DeclRefExpr>(base);
+      const auto *v = r ? dyn_cast<VarDecl>(r->getDecl()) : nullptr;
+      return !v || !v->hasLocalStorage() || v->getType()->isReferenceType() || v->getType()->isPointerType();
+    }
+
     auto Reader::count(const Expr *e) -> void
     {
       bool changed = false;
-      if (const ValueDecl *d = origin(e, changed))
+      if (const ValueDecl *d = origin(e, changed); d && (!isa<FieldDecl>(d) || stays(e)))
         m_function.counted.insert(d);
     }
 
@@ -158,9 +179,12 @@ namespace av
         return;
       const llvm::APSInt &n = limit.Val.getInt();
       bool changed = false;
-      if (n >= LEAST_LIMIT && n <= MOST_LIMIT)
-        if (const ValueDecl *d = origin(e, changed))
-          m_function.compared.insert(d);
+      if (n < LEAST_LIMIT || n > NO_LIMIT)
+        return;
+      if (const ValueDecl *d = origin(e, changed); d && n <= MOST_LIMIT)
+        m_function.compared.insert(d);
+      else if (d)
+        m_function.too_far.emplace(d, n.getExtValue());
     }
 
     // Whether this is a fraction of something, such as its half, or the place of a child in an array that is a tree.
@@ -255,7 +279,26 @@ namespace av
             }
     }
 
-    const auto has_limit = [&](const Function &f, const Call &c) {
+    const auto reaches = [&](const FunctionDecl *from, const FunctionDecl *to) {
+      std::set<const FunctionDecl *> seen = {from};
+      std::vector<const FunctionDecl *> open = {from};
+      while (!open.empty())
+      {
+        const auto f = all.find(open.back());
+        open.pop_back();
+        if (f == all.end())
+          continue;
+        for (const Call &c : f->second.calls)
+          if (c.to == to)
+            return true;
+          else if (seen.insert(c.to).second)
+            open.push_back(c.to);
+      }
+      return false;
+    };
+
+    const auto has_limit = [&](const FunctionDecl *in, const Call &c) {
+      const Function &f = all[in];
       const auto counts_to_limit = [&](const Function &x) {
         return llvm::any_of(x.counted, [&](const ValueDecl *d) { return isa<FieldDecl>(d) && limited.count(d) != 0; });
       };
@@ -273,10 +316,11 @@ namespace av
         if (ends && (changed || f.counted.count(from) != 0))
           return true;
       }
-      // Something that counts for this function, such as a guard that is made at its start.
+      // Something that counts for this function, such as a guard that is made at its start. One that calls this
+      // function again only counts its own calls, and there can be a way around without it.
       return llvm::any_of(f.calls, [&](const Call &other) {
         const auto helper = all.find(other.to);
-        return helper != all.end() && other.to != c.to && counts_to_limit(helper->second);
+        return helper != all.end() && other.to != c.to && counts_to_limit(helper->second) && !reaches(other.to, in);
       });
     };
 
@@ -294,7 +338,7 @@ namespace av
         if (const auto it = overriders.find(c.to); it != overriders.end())
           to.insert(it->second.begin(), it->second.end());
         for (const FunctionDecl *t : order)
-          if (to.count(t) != 0 && !has_limit(all[f], c))
+          if (to.count(t) != 0 && !has_limit(f, c))
             steps[f].push_back({t, c.at});
       }
 
@@ -326,10 +370,35 @@ namespace av
         through += (through.empty() ? " through '" : i == 1 ? " and '" : ", '") + way[i]->getNameAsString() + "'";
       const FunctionDecl *next = way.size() == 1 ? start : way.back();
       const auto at = llvm::find_if(steps[start], [&](const Step &s) { return s.to == next; });
-      unit.warning(at->at, "recursion",
-                   "'" + start->getNameAsString() + "' calls itself" + through +
-                       ", and nothing shows a limit. If the depth depends on the input, a long input uses up the stack "
-                       "and the program crashes");
+      const std::string what = "'" + start->getNameAsString() + "' calls itself" + through;
+      int64_t high = 0;
+      for (const FunctionDecl *f : way)
+        for (const auto &[d, n] : all[f].too_far)
+        {
+          // Only of what counts the calls, and not of any other number.
+          bool counts = all[f].counted.count(d) != 0;
+          for (const FunctionDecl *from : way)
+            for (const Call &c : all[from].calls)
+              for (unsigned i = 0; i < c.args.size(); ++i)
+              {
+                bool changed = false;
+                const ValueDecl *passed = origin(c.args[i], changed);
+                const FunctionDecl *body = c.to->getDefinition();
+                counts = counts ||
+                         (changed && (passed == d || (body && i < body->getNumParams() && body->getParamDecl(i) == d)));
+              }
+          if (counts)
+            high = std::max(high, n);
+        }
+      if (high != 0)
+        unit.warning(at->at, "recursion",
+                     what + ", and a limit of " + std::to_string(high) + " is too high. The usual stack of 8 MB has " +
+                         std::to_string(8 * 1024 * 1024 / high) +
+                         " bytes for each of so many calls, and the program crashes before it gets there");
+      else
+        unit.warning(at->at, "recursion",
+                     what + ", and nothing shows a limit. If the depth depends on the input, a long input uses up the "
+                            "stack and the program crashes");
     }
   }
 } // namespace av
