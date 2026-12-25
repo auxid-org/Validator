@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from common import CLANG, ROOT
+from common import CLANG, HARDENED, ROOT
 
 TOOL = sys.argv[1]
 AUXID = ROOT / "libauxid"
@@ -26,8 +26,9 @@ def run(*command):
 with tempfile.TemporaryDirectory() as made:
     build = pathlib.Path(made).resolve()
     c_compiler = re.sub(r"clang\+\+(?=[^/]*$)", "clang", CLANG)
+    # libauxid-core leaves the checks of libstdc++ off, because a kernel has nothing that they could call.
     for step in (["cmake", "-S", AUXID, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug", "-DAuxid_BUILD_TESTS=ON",
-                  "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_CXX_FLAGS=-D__auxid_validator__",
+                  "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_CXX_FLAGS=" + " ".join(["-D__auxid_validator__", *HARDENED]),
                   f"-DCMAKE_CXX_COMPILER={CLANG}", f"-DCMAKE_C_COMPILER={c_compiler}"],
                  ["cmake", "--build", build]):
         code, out = run(*step)

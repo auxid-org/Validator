@@ -6317,6 +6317,10 @@ namespace av
       };
 
       const size_t shift = has_self ? 1 : 0;
+      // An assignment that somebody wrote also makes what was moved from whole again.
+      if (has_self && method->getOverloadedOperator() == OO_Equal && copies_own_class(method) && values[0].place &&
+          !values[0].part)
+        std::erase_if(m_state.moved, [&](const auto &m) { return within_place(m.first, *values[0].place); });
       if (has_self)
         bind(values[0], sig.self, method->getFunctionObjectParameterType(),
              object->getType()->isPointerType() ? object->getType()->getPointeeType() : object->getType(),

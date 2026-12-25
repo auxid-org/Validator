@@ -229,14 +229,17 @@ namespace cli
           show.push_back("-object");
         show.push_back(x.file.string());
       }
+    const std::string same_version =
+        "It belongs to LLVM, and has to be of the same version as the compiler. On Debian and "
+        "Ubuntu, clang-23 needs the package llvm-23 for it";
     for (const auto &[tool, args, to] :
          {std::tuple(std::string("llvm-profdata"), merge, log), std::tuple(std::string("llvm-cov"), show, found)})
       if (const int code = run(beside(cxx, tool), args, to); code == 127)
-        return fail(tool + " was not found. It belongs to LLVM, and has to be of the same version as the compiler");
+        return fail(tool + " was not found. " + same_version);
       else if (code != 0)
       {
         print_end(to);
-        return fail(tool + " could not read what the tests counted");
+        return fail(tool + " could not read what the tests counted. " + same_version);
       }
     // Warnings can stand in front of it.
     const std::string text = read(found).value_or("");

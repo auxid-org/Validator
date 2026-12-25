@@ -1,5 +1,8 @@
 // Classes that borrow and have copies of their own. What the other object borrows comes along.
 #include <auxid/validator.hpp>
+#include <cstddef>
+#include <string>
+#include <utility>
 
 AU_PROFILE(strict);
 
@@ -156,3 +159,64 @@ class AU_LIFETIME(a) AU_LIFETIME(b) Crossed
   const Arena *AU_IN(a) m_first;
   const Arena *AU_IN(b) m_second;
 };
+
+class Text
+{
+  public:
+  Text() = default;
+  Text(Text &&other) noexcept = default;
+
+  auto operator=(Text &&other) noexcept -> Text &
+  {
+    m_chars = std::move(other.m_chars);
+    return *this;
+  }
+
+  ~Text() = default;
+
+  [[nodiscard]] auto size() const -> std::size_t
+  {
+    return m_chars.size();
+  }
+
+  private:
+  std::string m_chars;
+};
+
+struct Pair
+{
+  Text first;
+  Text second;
+};
+
+auto take(Text text) -> std::size_t
+{
+  return text.size();
+}
+
+auto new_value() -> std::size_t
+{
+  Text text;
+  std::size_t n = take(std::move(text));
+  text = Text();
+  n = take(std::move(text));
+  Pair pair;
+  n = take(std::move(pair.first));
+  pair.first = Text();
+  return text.size(); // expect: use-after-move
+}
+
+auto other_member() -> std::size_t
+{
+  Pair pair;
+  static_cast<void>(take(std::move(pair.first)));
+  pair.second = Text();
+  return pair.first.size(); // expect: use-after-move
+}
+
+auto to_itself() -> std::size_t
+{
+  Text text;
+  text = std::move(text); // expect: conflicting-borrow
+  return text.size();
+}
