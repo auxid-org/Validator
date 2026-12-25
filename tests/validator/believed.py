@@ -65,6 +65,9 @@ check("without checked arithmetic", [*HARDENED, *CHECKED[2:]], {"unchecked-arith
 check("may remove endless loops", [*ALL, "-ffinite-loops"], {"finite-loops": [2]})
 if sys.platform == "linux":
     check("may skip the guard page", [*ALL, "-fno-stack-clash-protection"], {"stack-probes": [2]})
+if sys.platform == "darwin":
+    check("no limit for frames", [*ALL, "-Wno-frame-larger-than"], {"stack-probes": [2]})
+    check("a large frame is only a warning", [*ALL, "-Wno-error=frame-larger-than"], {"stack-probes": [2]})
 check("the last flag counts", [*ALL, "-fno-sanitize=shift-exponent"], {"unchecked-arithmetic": [2]})
 check("undefined has most of them", [*HARDENED, "-fsanitize=undefined", "-fsanitize=float-cast-overflow", *CHECKED[2:]], {})
 check("wrapping is defined too", [*HARDENED, "-fwrapv", *CHECKED, "-fno-sanitize=signed-integer-overflow", "-fwrapv"], {}, module=ALL)

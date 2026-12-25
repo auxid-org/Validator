@@ -404,6 +404,38 @@ namespace
     }
   };
 
+  // Turns off all warnings. Only the one about large frames stays an error if it is one for the project, because the
+  // validator asks for that.
+  auto without_warnings(CommandLineArguments args, StringRef) -> CommandLineArguments
+  {
+    bool shown = true; // Clang shows it without a flag too.
+    bool named = false;
+    bool never = false;
+    bool all = false;
+    for (const std::string &arg : args)
+      if (arg == "-Werror=frame-larger-than")
+      {
+        shown = named = true;
+        never = false;
+      }
+      else if (arg == "-Wno-error=frame-larger-than")
+      {
+        named = false;
+        never = true;
+      }
+      else if (arg == "-Wno-frame-larger-than" || arg == "-Wno-everything")
+        shown = named = false;
+      else if (arg == "-Wframe-larger-than" || arg == "-Weverything")
+        shown = true;
+      else if (arg == "-Werror" || arg == "-Wno-error")
+        all = arg == "-Werror";
+    std::vector<std::string> own = {"-Wno-everything"};
+    // -w leaves only what is an error by its name.
+    if (shown && (named || (all && !never && !llvm::is_contained(args, "-w"))))
+      own.push_back("-Werror=frame-larger-than");
+    return getInsertArgumentAdjuster(own, ArgumentInsertPosition::END)(args, "");
+  }
+
   // A build command can name files from its own directory, which says nothing to somebody in another one. Clang names
   // headers after these paths too.
   auto complete_paths(CommandLineArguments args, StringRef source, const fs::path &here, const fs::path &start)
@@ -995,7 +1027,7 @@ auto main(int argc, const char **argv) -> int
         });
   adjust = combineAdjusters(adjust, getInsertArgumentAdjuster(extra, ArgumentInsertPosition::BEGIN));
   // After the project's own flags, because -Wall -Werror would make an error of any warning.
-  adjust = combineAdjusters(adjust, getInsertArgumentAdjuster("-Wno-everything", ArgumentInsertPosition::END));
+  adjust = combineAdjusters(adjust, without_warnings);
 
   if (g_failures != 0 && g_sanitize == "off")
     g_sanitize = "";

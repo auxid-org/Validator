@@ -315,6 +315,8 @@ public:
     clang::SourceLocation endless_at; // The first place that needs it.
     auto need_stack_probes(const clang::FunctionDecl *f) -> void;
     clang::SourceLocation unprobed_at;
+    auto frame_limit() const -> unsigned;
+    auto limits_frames(clang::SourceLocation loc) const -> bool;
     auto report_arithmetic() -> void;
     auto arithmetic_checks(clang::SourceLocation loc) const -> std::set<std::string>;
 

@@ -10,6 +10,7 @@
 #include "common.hpp"
 
 #include <clang/AST/RecursiveASTVisitor.h>
+#include <clang/Basic/DiagnosticFrontend.h>
 #include <clang/Basic/Builtins.h>
 #include <clang/Basic/NoSanitizeList.h>
 #include <clang/Basic/TargetInfo.h>
@@ -193,6 +194,8 @@ namespace av
       checks.insert("no-finite-loops");
     if (codegen.StackClashProtector)
       checks.insert("stack-clash-protection");
+    if (frame_limit() != 0 && limits_frames(loc))
+      checks.insert("a limit for the size of a frame");
     return checks;
   }
 
@@ -276,14 +279,35 @@ namespace av
       endless_at = finder.at;
   }
 
+  // The largest frame that cannot skip the guard page, where Clang has no better protection. Otherwise 0.
+  auto Unit::frame_limit() const -> unsigned
+  {
+    const llvm::Triple &t = ctx.getTargetInfo().getTriple();
+    if (!t.isOSDarwin())
+      return 0;
+    return t.isAArch64() ? 16384 : 4096;
+  }
+
+  auto Unit::limits_frames(SourceLocation loc) const -> bool
+  {
+    // A compiled module brings the warnings that it was compiled with, which are off. Its source is checked by itself.
+    const SourceManager &sm = ctx.getSourceManager();
+    if (sm.isLoadedSourceLocation(loc))
+      loc = sm.getLocForStartOfFile(sm.getMainFileID());
+    return codegen.WarnStackSize <= frame_limit() &&
+           ctx.getDiagnostics().getDiagnosticLevel(diag::warn_fe_frame_larger_than, loc) >= DiagnosticsEngine::Error;
+  }
+
   auto Unit::need_stack_probes(const FunctionDecl *f) -> void
   {
     // Clang only knows this flag for these. Elsewhere it ignores it.
     const llvm::Triple &t = ctx.getTargetInfo().getTriple();
-    if (codegen.StackClashProtector || !t.isOSLinux() || !(t.isX86() || t.isAArch64() || t.isRISCV()))
+    const bool probes = t.isOSLinux() && (t.isX86() || t.isAArch64() || t.isRISCV());
+    if (probes ? codegen.StackClashProtector : (frame_limit() == 0 || limits_frames(f->getLocation())))
       return;
     // What a function calls may become a part of it, so its own variables do not say how large its frame gets.
-    found.insert("stack-probes: the program is built without -fstack-clash-protection");
+    found.insert(probes ? "stack-probes: the program is built without -fstack-clash-protection"
+                        : "stack-probes: the program is built without a limit for the size of a frame");
     if (unprobed_at.isInvalid() || ctx.getSourceManager().isBeforeInTranslationUnit(f->getLocation(), unprobed_at))
       unprobed_at = f->getLocation();
   }
@@ -331,8 +355,13 @@ namespace av
     if (unprobed_at.isValid())
       error(unprobed_at, "stack-probes",
             "a function with large variables can skip the guard page at the end of the stack, and then change the "
-            "variables of another thread. Add -fstack-clash-protection, so that it stops there. The program itself "
-            "needs the same flag");
+            "variables of another thread. Add " +
+                (frame_limit() == 0
+                     ? std::string("-fstack-clash-protection, so that it stops there. The program itself "
+                                   "needs the same flag")
+                     : "-Wframe-larger-than=" + std::to_string(frame_limit()) +
+                           " -Werror=frame-larger-than, so that the compiler refuses it. The program itself "
+                           "needs the same flags"));
     if (undefined.empty())
       return;
     std::string kinds;

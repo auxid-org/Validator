@@ -13,7 +13,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from common import CLANG, EXE, HARDENED, INCLUDE, PROBES, SDK, WINDOWS, stopped
+from common import CLANG, EXE, HARDENED, INCLUDE, MAC, PROBES, SDK, WINDOWS, stopped
 
 TOOL = sys.argv[1]
 START = "#include <auxid/validator.hpp>\nAU_PROFILE(strict);\n"
@@ -104,6 +104,26 @@ LOOPS = [
     ("an earlier function", "auto g(unsigned x) -> unsigned { return x + 1; }\nauto f(unsigned x) -> unsigned { return g(x); }", False),
 ]
 
+# What is added to the limit for frames on macOS, and whether that is refused. It has to be an error for the compiler.
+ERROR = "-Werror=frame-larger-than"
+FRAMES = [
+    ("twice", [ERROR], False),
+    ("no warnings, but errors by name", ["-w"], False),
+    ("a larger limit", ["-Wframe-larger-than=99999"], True),
+    ("only a warning", ["-Wno-error=frame-larger-than"], True),
+    ("turned off", ["-Wno-frame-larger-than"], True),
+    ("all are turned off", ["-Wno-everything"], True),
+    ("errors in general", ["-Wno-frame-larger-than", "-Wframe-larger-than", "-Wframe-larger-than=16384", "-Werror"], False),
+    ("errors in general, but no warnings", ["-Wno-everything", "-Weverything", "-Werror", "-w"], True),
+] if MAC else []
+
+
+def frame(case):
+    what, flags, refused = case
+    with tempfile.TemporaryDirectory() as t:
+        done, _ = check(pathlib.Path(t), "auto f(int a) -> int { return a; }", flags)
+    return "" if done.stdout.count("[stack-probes]") == done.returncode == int(refused) else f"{what}: {done.stdout}{done.stderr}"
+
 
 def loop(case):
     what, source, refused = case
@@ -161,7 +181,7 @@ def build(case):
 
 
 with ThreadPoolExecutor(8) as pool:
-    failed = [f for f in [*pool.map(wrong, WRONG), *pool.map(fine, FINE), *pool.map(build, BUILDS), *pool.map(loop, LOOPS)] if f]
-print(f"{len(WRONG) + len(FINE) + len(BUILDS) + len(LOOPS)} programs, {len(failed)} problems")
+    failed = [f for f in [*pool.map(wrong, WRONG), *pool.map(fine, FINE), *pool.map(build, BUILDS), *pool.map(loop, LOOPS), *pool.map(frame, FRAMES)] if f]
+print(f"{len(WRONG) + len(FINE) + len(BUILDS) + len(LOOPS) + len(FRAMES)} programs, {len(failed)} problems")
 print("\n".join(failed))
 sys.exit(bool(failed))

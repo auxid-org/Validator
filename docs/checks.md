@@ -106,7 +106,7 @@ A file without `AU_PROFILE` is Legacy. `--profile=strict` changes that default. 
 | [`spec`](#spec) | error | Strict, and some in every file | |
 | [`switch-default`](#switch-default) | error | Strict | |
 | [`trusted-reason`](#trusted-reason) | error | Every file | R31 |
-| [`stack-probes`](#stack-probes) | error | Strict on Linux, and believed files | R23 |
+| [`stack-probes`](#stack-probes) | error | Strict on Linux and macOS, and believed files | R23 |
 | [`string-end`](#string-end) | error | Strict | R20 |
 | [`unchecked-arithmetic`](#unchecked-arithmetic) | error | Strict, and believed files | R23 |
 | [`unchecked-call`](#unchecked-call) | error | Strict | R30 |
@@ -1331,6 +1331,7 @@ Strict relies on checks in the program itself. So the program has to be built wi
 -fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift-exponent,float-cast-overflow,array-bounds
 -fno-finite-loops
 -fstack-clash-protection   # only on Linux
+-Wframe-larger-than=16384 -Werror=frame-larger-than   # only on macOS
 -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST   # libc++. Others: see unhardened
 ```
 
@@ -1390,11 +1391,11 @@ auto sum(const std::vector<unsigned> &v) -> unsigned
 
 ### stack-probes
 
-**Error in Strict, on Linux.** Reported when a file with Strict functions is built without `-fstack-clash-protection`. Below each stack is a guard page, at which a program stops that runs out of stack. A function with variables larger than that page can skip it, and then changes the variables of another thread. With the flag, every page is touched in order. rustc always does this.
+**Error in Strict, on Linux and macOS.** Reported when a file with Strict functions is built without `-fstack-clash-protection`, or on macOS without a limit for the size of a frame. Below each stack is a guard page, at which a program stops that runs out of stack. A function with variables larger than that page can skip it, and then changes the variables of another thread. With the flag, every page is touched in order. rustc always does this.
 
-**On macOS**, Clang ignores the flag, so nothing is reported there and nothing prevents it.
+**On macOS**, Clang ignores that flag. There, the compiler has to refuse a function whose frame is larger than the guard page: `-Wframe-larger-than=16384 -Werror=frame-larger-than`, or 4096 on Intel. Keep a large buffer in a `std::vector` or an `au::Vec`, not in a variable. Sanitizers make frames larger, so leave the limit out of those builds. With link time optimization, the limit is only known when linking, and this is not checked.
 
-**Fix:** build the program, and what the validator reads, with `-fstack-clash-protection`. **Rule:** R23.
+**Fix:** build the program, and what the validator reads, with `-fstack-clash-protection`, or with the limit on macOS. **Rule:** R23.
 
 ### unhardened
 

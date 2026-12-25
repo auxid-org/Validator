@@ -448,7 +448,7 @@ def settings(d):
     for name, text in {
         "CMakeLists.txt": "cmake_minimum_required(VERSION 3.28)\nproject(Plain CXX)\nset(CMAKE_CXX_STANDARD 20)\n"
                           "file(WRITE ${CMAKE_BINARY_DIR}/validating.txt \"${AUXID_VALIDATING}\")\n"
-                          "add_compile_options(-fno-exceptions -fno-rtti -fsanitize=undefined -fsanitize-trap=undefined -fno-finite-loops)\nif(LINUX)\nadd_compile_options(-fstack-clash-protection)\nendif()\noption(EXTRA \"\" OFF)\nif(EXTRA)\n"
+                          "add_compile_options(-fno-exceptions -fno-rtti -fsanitize=undefined -fsanitize-trap=undefined -fno-finite-loops)\nif(LINUX)\nadd_compile_options(-fstack-clash-protection)\nelseif(APPLE)\nadd_compile_options(-Wframe-larger-than=16384 -Werror=frame-larger-than)\nendif()\noption(EXTRA \"\" OFF)\nif(EXTRA)\n"
                           "add_compile_definitions(EXTRA)\nendif()\n"
                           "add_executable(Plain src/main.cpp src/one.cpp other/old.cpp)\ntarget_include_directories(Plain PRIVATE .)\n"
                           "enable_testing()\nadd_test(NAME fails COMMAND Plain)\nadd_test(NAME works COMMAND ${CMAKE_COMMAND} -E true)\n"

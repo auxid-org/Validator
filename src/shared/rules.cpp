@@ -45,7 +45,9 @@ namespace av
          "Do not read this global in a destructor. Or define it earlier in the same file, or make it constexpr."},
         {"enum-range", "A value outside the range of an enum without a fixed type is undefined.",
          "Give the enum a type, as in enum class E : int."},
-        {"exception", "Strict code has no exceptions, because nothing on a line shows that it can end there. An error has to show in the type of a function.",
+        {"exception",
+         "Strict code has no exceptions, because nothing on a line shows that it can end there. An error has to show "
+         "in the type of a function.",
          "Return a std::optional, an enum or a class that says what went wrong. To give up, call a function that ends "
          "the "
          "program."},
@@ -173,7 +175,9 @@ namespace av
          "A function with large variables can skip the guard page at the end of the stack, and then change the "
          "variables "
          "of another thread.",
-         "Build the program, and what the validator reads, with -fstack-clash-protection.", 1},
+         "Build the program, and what the validator reads, with -fstack-clash-protection. On macOS, use "
+         "-Wframe-larger-than=16384 -Werror=frame-larger-than, and keep large buffers in a Vec.",
+         1},
         {"string-end",
          "s[s.size()] is the null that ends the string. The library lets it be changed, and then the string has no "
          "end.",

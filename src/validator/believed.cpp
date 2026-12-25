@@ -30,11 +30,13 @@ namespace av
                                           "float-cast-overflow", "array-bounds"};
     constexpr const char *ENDLESS = "-fno-finite-loops";
     constexpr const char *PROBES = "-fstack-clash-protection";
+    constexpr const char *FRAMES = "-Wframe-larger-than and -Werror=frame-larger-than"; // In its place on macOS.
 
     // Which checks a command turns on. The last flag counts, as for the compiler.
     auto checks_of(const std::vector<std::string> &args) -> std::set<std::string>
     {
       std::set<std::string> on;
+      bool frame_errors = false;
       const auto set = [&](const std::string &name, bool value) {
         if (value)
           on.insert(name);
@@ -62,6 +64,11 @@ namespace av
           set(ENDLESS, arg == ENDLESS);
         if (arg == PROBES || arg == "-fno-stack-clash-protection")
           set(PROBES, arg == PROBES);
+        if (arg.starts_with("-Wframe-larger-than=") || arg == "-Wno-frame-larger-than")
+          set(FRAMES, arg != "-Wno-frame-larger-than");
+        if (arg == "-Werror" || arg == "-Werror=frame-larger-than" || arg == "-Wno-error" ||
+            arg == "-Wno-error=frame-larger-than")
+          frame_errors = !arg.starts_with("-Wno-");
         if (arg == "-fwrapv")
           on.insert(ARITHMETIC[0]);
         const bool more = arg.consume_front("-fsanitize=");
@@ -73,6 +80,8 @@ namespace av
             if (name == a || name == "all" || (name == "undefined" && StringRef(a) != ARITHMETIC[3]))
               set(a, more);
       }
+      if (!frame_errors) // A warning alone does not stop the build.
+        on.erase(FRAMES);
       return on;
     }
 
@@ -109,7 +118,7 @@ namespace av
     {
       const bool library = name == HARDENED;
       const bool loops = name == ENDLESS;
-      const bool probes = name == PROBES;
+      const bool probes = name == PROBES || name == FRAMES;
       const std::string more = files.size() == 1 ? "" : " (and " + std::to_string(files.size() - 1) + " more)";
       results.diagnostics.push_back(
           {*files.begin(),

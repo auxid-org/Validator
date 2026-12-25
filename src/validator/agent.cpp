@@ -193,10 +193,11 @@ namespace av
       static const Regex code(
           "AU_(TRUSTED|UNSAFE|SEND|SYNC|SORTABLE|IN|LIFETIME|PROFILE|REQUIRES|ENSURES|INVARIANT|ASSERT|EXAMPLE|PROVEN|"
           "NEEDS_TRUSTED|NEEDS_SEND|NEEDS_SYNC|CALLED_LATER|NULL_TERMINATED)([^A-Za-z0-9_]|$)");
-      static const Regex build("(-f(no-)?sanitize[a-z-]*=[a-z0-9,-]*|-f(no-)?finite-loops|-f(no-)?stack-clash-"
-                               "protection|-ffast-math|-ffinite-math-"
-                               "only|_HARDENING[A-Z_]*|_GLIBCXX_ASSERTIONS|auxid-validator|auxid validate|"
-                               "--compliance=[a-z]+|--sanitize)");
+      static const Regex build(
+          "(-f(no-)?sanitize[a-z-]*=[a-z0-9,-]*|-f(no-)?finite-loops|-f(no-)?stack-clash-"
+          "protection|-W(no-)?(error=|no-error=)?frame-larger-than(=[0-9]+)?|-ffast-math|-ffinite-math-"
+          "only|_HARDENING[A-Z_]*|_GLIBCXX_ASSERTIONS|auxid-validator|auxid validate|"
+          "--compliance=[a-z]+|--sanitize)");
       const bool source = is_code(file);
       if (!source && !is_build(file))
         return;
@@ -316,8 +317,8 @@ namespace av
                           (name == "AU_PROFILE" && !StringRef(text).contains("strict")) || text == "--compliance=off" ||
                           StringRef(text).starts_with("-fsanitize-recover") ||
                           StringRef(text).starts_with("-fno-sanitize") || text == "-ffinite-loops" ||
-                          text == "-fno-stack-clash-protection" || text == "-ffast-math" ||
-                          text == "-ffinite-math-only";
+                          text == "-fno-stack-clash-protection" || StringRef(text).starts_with("-Wno-") ||
+                          text == "-ffast-math" || text == "-ffinite-math-only";
       for (size_t i = out.size(); grants && i < in.size(); ++i)
         say(in[i], "new since " + commit + ": " + text);
       for (size_t i = in.size(); !grants && i < out.size(); ++i)
