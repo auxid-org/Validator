@@ -8,6 +8,6 @@ modules = ["iausb"]
 exclude = []
 
 [versions]
-"0.13.1" = "bb30aa3ab791826c9c90fc079450b9a1076481ba"
+"0.14.1" = "bb30aa3ab791826c9c90fc079450b9a1076481ba"
 "0.13.0" = "bb30aa3ab791826c9c90fc079450b9a1076481ba"
 "0.12.0" = "bb30aa3ab791826c9c90fc079450b9a1076481ba"
