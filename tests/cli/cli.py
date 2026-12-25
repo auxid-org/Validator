@@ -390,7 +390,8 @@ auto main()""").replace("  return io::print", """  if (const auto args = env::ar
   return io::print"""))
         case.write_text(cases + "\n=== too far\n--- args a\n--- out\nHello from Real! Twice 21 is 42.\n")
         code, out = run(p, "validate", "--sanitize", "--agent")
-        expect("a mistake that only a case finds", code == 1 and "main.cpp:13:" in out and "heap-buffer-overflow" in out
+        line = main.read_text()[:main.read_text().index("return four.data")].count("\n") + 1
+        expect("a mistake that only a case finds", code == 1 and f"main.cpp:{line}:" in out and "heap-buffer-overflow" in out
                and " error sanitizer: " in out, out)
         main.write_text(old)
         case.write_text(cases + "\n=== expects nothing\n")

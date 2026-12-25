@@ -67,7 +67,10 @@ namespace cli
           if (const std::string x = compiler.substr(0, at) + tool + compiler.substr(at + StringRef(name).size());
               av::find_program(x))
             return x;
-      return tool;
+      // The compiler is often a link into LLVM's own directory, and the tools have none.
+      std::error_code failed;
+      const std::string x = (fs::canonical(compiler, failed).parent_path() / tool).string();
+      return !failed && av::find_program(x) ? x : tool;
     }
 
     // The lines that are new since a commit, for each file. A file that Git does not know is new as a whole, and has
