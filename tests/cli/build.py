@@ -56,6 +56,8 @@ FILES = {
     "src/code.cpp": '#include "code.hpp"\nint twice(int x) { return 2 * x; }\n',
     "src/main.cpp": '#include "code.hpp"\n#include <cstdio>\n#include <cstdlib>\n#include <filesystem>\n'
                     "int main(int n, char **a)\n{\n"
+                    # Otherwise a debug build opens a window and waits. A project with Auxid does not need this.
+                    "#ifdef _WIN32\n  _set_abort_behavior(0, _WRITE_ABORT_MSG);\n#endif\n"
                     '  if (n > 1 && a[1][0] == \'!\')\n    std::abort();\n'
                     '  std::printf("%d %s %s\\n", twice(n), n > 1 ? a[n - 1] : "-", std::filesystem::current_path().filename().string().c_str());\n'
                     "#ifdef NDEBUG\n  std::puts(\"release\");\n#endif\n  return n - 1;\n}\n",

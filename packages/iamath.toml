@@ -8,5 +8,5 @@ modules = ["iamath"]
 exclude = []
 
 [versions]
-"0.15.2" = "a53ae578d6d9b08eb16f677418b46bfaae607509"
+"0.15.3" = "a53ae578d6d9b08eb16f677418b46bfaae607509"
 "0.14.2" = "a53ae578d6d9b08eb16f677418b46bfaae607509"
