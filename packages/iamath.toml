@@ -1,0 +1,12 @@
+[package]
+name = "iamath"
+about = "Vectors, matrices and quaternions for graphics, with the memory layout of GLM and angles that know their unit"
+url = "https://github.com/auxid-org/iamath.git"
+license = "Apache-2.0"
+target = "iamath"
+modules = ["iamath"]
+exclude = []
+
+[versions]
+"0.15.2" = "a53ae578d6d9b08eb16f677418b46bfaae607509"
+"0.14.2" = "a53ae578d6d9b08eb16f677418b46bfaae607509"
