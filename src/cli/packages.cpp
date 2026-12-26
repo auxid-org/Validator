@@ -269,7 +269,7 @@ namespace cli
     std::string why;
     for (const Package &x : all_packages(why))
       if (name == x.name)
-        return (p.root / folder_of(x) / x.code / "").string();
+        return (p.root / folder_of(x) / x.code / "").generic_string();
     return "";
   }
 

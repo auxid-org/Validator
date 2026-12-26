@@ -120,6 +120,9 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@v1
 
+      # For the packages that use AWS-LC, which the last step builds.
+      - uses: ilammy/setup-nasm@v1
+
       # Upgrade, not install: the image has an older Clang.
       - name: Install LLVM, Ninja and ccache
         run: |

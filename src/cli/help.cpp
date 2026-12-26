@@ -525,7 +525,7 @@ namespace cli
       const std::string dir = p ? code_of_package(*p, asked) : "";
       std::set<std::string> said;
       for (const Declaration &d : declarations())
-        if (!dir.empty() && StringRef(d.file).starts_with(dir) &&
+        if (!dir.empty() && StringRef(fs::path(d.file).generic_string()).starts_with(dir) &&
             !any_of(declarations(), [&](const Declaration &c) { return c.is_class && full_name(c) == d.scope; }) &&
             said.insert(d.scope + d.text).second)
           outs() << (said.size() == 1 ? "\nWhat it has. 'auxid help <name>' says more about one:\n" : "") << "  "

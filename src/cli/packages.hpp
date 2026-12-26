@@ -19,7 +19,8 @@ namespace cli
   auto add_package(const Args &given) -> int;
   // What it is, and how to use it. False if there is no such package.
   auto print_package(llvm::StringRef name) -> bool;
-  // Where its source is in the project, with a slash at the end. Empty if there is no such package.
+  // Where its source is in the project, with a slash at the end, and slashes on Windows too. Empty if there is no such
+  // package.
   auto code_of_package(const Project &p, llvm::StringRef name) -> std::string;
   // Whether each package in the project is as it was validated. Otherwise, why its marks cannot be believed.
   auto check_packages(const Project &p) -> std::string;

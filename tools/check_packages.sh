@@ -19,6 +19,7 @@ cd "$dir"
 "$auxid" new every_package --yes > new.log 2>&1 || { cat new.log; exit 1; }
 cd every_package
 for file in "$list"/*.toml; do
+  if grep -q '^replaced_by' "$file"; then continue; fi # Only for projects that have it already.
   "$auxid" add package "$(basename "$file" .toml)" > ../add.log 2>&1 || { cat ../add.log; exit 1; }
 done
 "$auxid" build
