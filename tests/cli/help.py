@@ -29,6 +29,12 @@ def ask(*words, cwd=ROOT, code=0):
     return out
 
 
+# It explains a command, and does not start it.
+for command in ("validate", "prove", "report", "explain", "debug", "doctor", "build", "edit"):
+    done = subprocess.run([TOOL, command, "--help"], capture_output=True, text=True, cwd=ROOT, timeout=20)
+    expect(f"{command} --help", done.returncode == 0 and (f"`{command}" in done.stdout or f"auxid {command}" in done.stdout),
+           done.stdout + done.stderr)
+
 # The real library.
 for words, wanted in {
     ("String::try_push_back",): ["BasicString::try_push_back", "auto try_push_back(char c) -> ResultT<void, Error>"],

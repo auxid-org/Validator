@@ -447,6 +447,14 @@ auto main(int argc, const char **argv) -> int
     return cli::run_cases_in(given[0]);
   if (command == "help" && !given.empty())
     return cli::help(given);
+  // The commands above say it themselves. What is after -- belongs to a compiler, and what is after the question of
+  // debug to the program.
+  const Args asked(given.begin(), command == "debug" ? given.begin() + std::min<std::size_t>(given.size(), 1)
+                                                     : std::ranges::find(given, "--"));
+  if ((command == "validate" || command == "prove" || command == "report" || command == "explain" ||
+       command == "debug" || command == "doctor") &&
+      (is_contained(asked, "--help") || is_contained(asked, "-h")))
+    return cli::help({"auxid commands"});
   if (command == "doctor")
     return doctor(argv[0]);
   if (command == "debug")

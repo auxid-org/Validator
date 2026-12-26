@@ -16,8 +16,10 @@
 #include <llvm/Support/Program.h>
 #include <llvm/Support/StringSaver.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <vector>
 
 #if defined(_WIN32)
 #  include <llvm/Support/JSON.h>
@@ -25,6 +27,8 @@
 #  define NOMINMAX
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
+// After windows.h, which it needs.
+#  include <tlhelp32.h>
 #endif
 
 using llvm::StringRef;
@@ -164,12 +168,59 @@ namespace av
   }
 
 #if defined(_WIN32)
+  // In units of the system, or 0.
+  auto start_time(HANDLE process) -> std::uint64_t
+  {
+    FILETIME created = {};
+    FILETIME other = {};
+    if (!GetProcessTimes(process, &created, &other, &other, &other))
+      return 0;
+    return (static_cast<std::uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+  }
+
+  // Puts what the program had started before it was in the job into it too. On a busy computer, that can be the whole
+  // work: the lean of elan only starts the real one.
+  auto add_descendants(HANDLE job, const llvm::sys::ProcessInfo &program) -> void
+  {
+    // Windows uses numbers again, so a process that is older only looks like a child.
+    const std::uint64_t start = start_time(program.Process);
+    std::vector<DWORD> family = {static_cast<DWORD>(program.Pid)};
+    for (bool found = true; found;)
+    {
+      found = false;
+      const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+      if (all == INVALID_HANDLE_VALUE)
+        return;
+      PROCESSENTRY32W one = {};
+      one.dwSize = sizeof(one);
+      for (BOOL more = Process32FirstW(all, &one); more; more = Process32NextW(all, &one))
+      {
+        if (!llvm::is_contained(family, one.th32ParentProcessID) || llvm::is_contained(family, one.th32ProcessID))
+          continue;
+        const HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                                         FALSE, one.th32ProcessID);
+        if (!child)
+          continue;
+        if (start != 0 && start_time(child) >= start)
+        {
+          AssignProcessToJobObject(job, child);
+          family.push_back(one.th32ProcessID);
+          found = true;
+        }
+        CloseHandle(child);
+      }
+      CloseHandle(all);
+    }
+  }
+
   auto wait_limited(const llvm::sys::ProcessInfo &started, unsigned seconds, std::string *why) -> int
   {
     // What is in a job stays together: everything that the program starts from now on is in it too.
     const HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    if (job && AssignProcessToJobObject(job, started.Process) &&
-        WaitForSingleObject(started.Process, seconds * 1000) == WAIT_TIMEOUT)
+    const bool is_in_job = job && AssignProcessToJobObject(job, started.Process);
+    if (is_in_job)
+      add_descendants(job, started);
+    if (is_in_job && WaitForSingleObject(started.Process, seconds * 1000) == WAIT_TIMEOUT)
     {
       TerminateJobObject(job, 1);
       // Their files are only closed once they are really gone.
