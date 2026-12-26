@@ -46,7 +46,12 @@ namespace cli
       std::string url;
       std::string license;
       std::string target; // Of its CMake.
+      std::string folder; // In packages/. The parts of one repository share it. Usually the name.
+      std::string code;   // The folder in it that has what this package offers, if it is not everything.
       Args modules;
+      std::string parts_variable;    // Tells the CMake of a repository with several parts which ones to build.
+      Args parts;                    // This one, and those that it needs.
+      Args replaced_by;              // The packages to use now. Its versions stay valid.
       Args exclude;                  // Other people's code in it.
       std::vector<Version> versions; // The newest is first.
     };
@@ -69,14 +74,15 @@ namespace cli
         }
         Package p;
         const std::map<std::string, std::string *> texts = {
-            {"name", &p.name}, {"about", &p.about}, {"url", &p.url}, {"license", &p.license}, {"target", &p.target}};
+            {"name", &p.name},     {"about", &p.about},   {"url", &p.url},   {"license", &p.license},
+            {"target", &p.target}, {"folder", &p.folder}, {"code", &p.code}, {"parts_variable", &p.parts_variable}};
+        const std::map<std::string, Args *> lists = {
+            {"modules", &p.modules}, {"exclude", &p.exclude}, {"parts", &p.parts}, {"replaced_by", &p.replaced_by}};
         for (const Setting &s : *settings)
           if (s.table == "versions" && !s.is_list)
             p.versions.push_back({s.key, s.values[0]});
-          else if (s.table == "package" && s.key == "modules")
-            p.modules = s.values;
-          else if (s.table == "package" && s.key == "exclude")
-            p.exclude = s.values;
+          else if (const auto l = lists.find(s.key); s.table == "package" && l != lists.end() && s.is_list)
+            *l->second = s.values;
           else if (const auto t = texts.find(s.key); s.table == "package" && t != texts.end() && !s.is_list)
             *t->second = s.values[0];
           else
@@ -84,20 +90,45 @@ namespace cli
             why = file + ":" + std::to_string(s.line) + ": '" + s.key + "' is unknown";
             return {};
           }
-        if (p.name.empty() || p.url.empty() || p.target.empty() || p.versions.empty())
+        if (p.name.empty() || p.url.empty() || p.target.empty() || p.versions.empty() ||
+            p.parts.empty() != p.parts_variable.empty())
         {
           why = file + " is not complete";
           return {};
         }
+        if (p.folder.empty())
+          p.folder = p.name;
         found.push_back(std::move(p));
       }
       sort(found, [](const Package &a, const Package &b) { return a.name < b.name; });
       return found;
     }
 
-    auto folder_of(const std::string &name) -> std::string
+    auto folder_of(const Package &p) -> std::string
     {
-      return "packages/" + name;
+      return "packages/" + p.folder;
+    }
+
+    auto knows(const Package &p, const std::string &commit) -> bool
+    {
+      return any_of(p.versions, [&](const Version &v) { return v.commit == commit; });
+    }
+
+    // A command such as target_link_libraries(app has this word in it.
+    auto has_word(StringRef text, const std::string &command, const std::string &word) -> bool
+    {
+      return add_to_command(text, command, word, "").has_value();
+    }
+
+    // Other packages of the same repository may have parts there already.
+    auto add_parts(StringRef text, const Package &package) -> std::optional<std::string>
+    {
+      std::optional<std::string> now = text.str();
+      const std::string command = "set(" + package.parts_variable;
+      for (const std::string &part : package.parts)
+        if (now && !has_word(*now, command, part))
+          now = add_to_command(*now, command, "", "    " + part);
+      return now;
     }
 
     // The commit that is checked out. Empty if it was not fetched: git would then answer for the project around it.
@@ -181,9 +212,16 @@ namespace cli
       {
         const size_t end = std::min(text.find('\n', at), text.size() - 1) + 1;
         if (text.slice(at, end).split('#').first.trim() == "auxid_setup_project()")
-          return (text.take_front(end) + "\nif(NOT TARGET " + package.target + ")\n    add_subdirectory(" +
-                  folder_of(package.name) + ")\nendif()\n" + text.drop_front(end))
+        {
+          std::string parts;
+          for (const std::string &part : package.parts)
+            parts += "\n    " + part;
+          if (!parts.empty())
+            parts = "set(" + package.parts_variable + parts + "\n)\n";
+          return (text.take_front(end) + "\n" + parts + "if(NOT TARGET " + package.target + ")\n    add_subdirectory(" +
+                  folder_of(package) + ")\nendif()\n" + text.drop_front(end))
               .str();
+        }
         at = end;
       }
       return std::nullopt;
@@ -216,12 +254,23 @@ namespace cli
       return false;
     outs() << paint(Color::Bold, p->name) << ", a package. " << p->about << "\n  " << p->url << ", " << p->license
            << "\n";
+    if (!p->replaced_by.empty())
+      outs() << "  Use these now: " << join(p->replaced_by, ", ") << "\n";
     const auto project = read_project(why);
-    if (project && !commit_of(project->root / folder_of(p->name)).empty())
+    if (project && !commit_of(project->root / folder_of(*p)).empty())
       outs() << "  import " << join(p->modules, "; import ") << ";\n";
-    else
+    else if (p->replaced_by.empty())
       outs() << "  Get it: " << paint(Color::Cyan, "auxid add package " + p->name) << "\n";
     return true;
+  }
+
+  auto code_of_package(const Project &p, StringRef name) -> std::string
+  {
+    std::string why;
+    for (const Package &x : all_packages(why))
+      if (name == x.name)
+        return (p.root / folder_of(x) / x.code / "").string();
+    return "";
   }
 
   auto list_packages(const Args &given) -> int
@@ -247,14 +296,19 @@ namespace cli
       const std::string text = StringRef(p.name + " " + p.about + " " + join(p.modules, " ")).lower();
       if (!all_of(words, [&](const std::string &w) { return StringRef(text).contains(w); }))
         continue;
+      std::string has = project ? commit_of(project->root / folder_of(p)) : "";
+      const bool is_other = any_of(all, [&](const Package &x) { return x.folder == p.folder && knows(x, has); });
+      if (is_other && !knows(p, has))
+        has.clear(); // An older or a newer package of the same repository.
+      if (!p.replaced_by.empty() && !knows(p, has))
+        continue;
       any = true;
-      const std::string has = project ? commit_of(project->root / folder_of(p.name)) : "";
       const auto version = find_if(p.versions, [&](const Version &v) { return v.commit == has; });
       outs() << paint(Color::Bold, p.name) << " " << p.versions[0].name << "  " << p.about << ". " << p.license
              << (has.empty()                   ? std::string()
                  : version == p.versions.end() ? ". Here at a commit that was not validated"
                                                : ". Here at " + version->name)
-             << "\n";
+             << (p.replaced_by.empty() ? "" : ". Replaced by " + join(p.replaced_by, ", ")) << "\n";
     }
     if (!any)
       outs() << (all.empty() ? "there are no packages yet"
@@ -286,6 +340,9 @@ namespace cli
     const auto package = find_if(all, [&](const Package &p) { return name == p.name; });
     if (package == all.end())
       return fail("there is no package '" + name + "'. 'auxid packages' lists all of them");
+    if (!package->replaced_by.empty() && wanted.empty())
+      return fail("'" + name + "' was replaced by " + join(package->replaced_by, ", ") + ". 'auxid packages " + name +
+                  "' describes them. For the old one, name its version: " + name + "@" + package->versions[0].name);
     const auto version =
         find_if(package->versions, [&](const Version &v) { return wanted.empty() || wanted == v.name; });
     if (version == package->versions.end())
@@ -303,7 +360,7 @@ namespace cli
       return fail(Twine("this needs a project that 'auxid new' made, with a 'name' and a 'type' in ") + PROJECT_FILE);
     if (StringRef(p->type).starts_with("legacy_") && !package->modules.empty())
       return fail(name + " is a C++ module, and this project does not use modules");
-    const fs::path dir = p->root / folder_of(package->name);
+    const fs::path dir = p->root / folder_of(*package);
     const std::string where = dir.string();
     const auto say = [&](Color color, const std::string &verb, const std::string &rest) {
       outs() << (agent ? verb : paint(color, verb)) << " " << rest << "\n";
@@ -313,28 +370,41 @@ namespace cli
                          version->commit}) == 0;
     };
 
+    const std::string code = code_target(*p);
+    const std::string link = "target_link_libraries(" + code;
+    const std::string has = commit_of(dir);
+    const bool is_linked =
+        has_word(read((p->root / "src/CMakeLists.txt").string()).value_or(""), link, package->target);
+    if (!has.empty() && !is_linked && !knows(*package, has))
+      for (const Package &old : all)
+        if (old.folder == package->folder && !old.replaced_by.empty() && knows(old, has))
+          return fail(folder_of(old) + " is still the older package '" + old.name +
+                      "', which this one replaces. Take " +
+                      "out its lines in CMakeLists.txt and src/CMakeLists.txt, run: git rm -f " + folder_of(old) +
+                      ", and then add " + name);
+
     // It is there: only the version changes.
-    if (const std::string has = commit_of(dir); !has.empty())
+    if (!has.empty() && has != version->commit)
+    {
+      if (!output_of("git", {"-C", where, "status", "--porcelain", "--ignore-submodules=all"}).empty())
+        return fail(folder_of(*package) + " has changes of yours, so it stays as it is");
+      if (run("git", {"-C", where, "fetch", "--quiet", "origin"}) != 0 || !choose() ||
+          run("git", {"-C", p->root.string(), "add", folder_of(*package)}) != 0)
+        return fail("cannot get " + name + " " + version->name + " from " + package->url);
+      say(Color::Yellow, "changed", folder_of(*package) + " to " + version->name);
+    }
+    if (!has.empty() && is_linked)
     {
       if (has == version->commit)
-      {
         outs() << package->name << " " << version->name << " is there already\n";
-        return 0;
-      }
-      if (!output_of("git", {"-C", where, "status", "--porcelain", "--ignore-submodules=all"}).empty())
-        return fail(folder_of(package->name) + " has changes of yours, so it stays as it is");
-      if (run("git", {"-C", where, "fetch", "--quiet", "origin"}) != 0 || !choose() ||
-          run("git", {"-C", p->root.string(), "add", folder_of(package->name)}) != 0)
-        return fail("cannot get " + name + " " + version->name + " from " + package->url);
-      say(Color::Yellow, "changed", folder_of(package->name) + " to " + version->name);
       return 0;
     }
     std::error_code failed;
-    if (fs::exists(dir, failed) && !fs::is_empty(dir, failed))
-      return fail(folder_of(package->name) + " exists already, and is no package");
-    if (is_contained(p->believe, folder_of(package->name) + "/"))
+    if (has.empty() && fs::exists(dir, failed) && !fs::is_empty(dir, failed))
+      return fail(folder_of(*package) + " exists already, and is no package");
+    if (has.empty() && is_contained(p->believe, folder_of(*package) + "/"))
       return fail("the project has " + name + ", but it was not fetched. Run: git submodule update --init " +
-                  folder_of(package->name));
+                  folder_of(*package));
     if (output_of("git", {"-C", p->root.string(), "rev-parse", "--git-dir"}).empty())
       return fail("this project is not in git yet, which keeps the version of a package. Run: git init");
 
@@ -345,29 +415,44 @@ namespace cli
       const auto now = text ? edit(StringRef(*text)) : std::nullopt;
       if (!now && why.empty())
         why = "cannot see where to add it in " + std::string(path) + ", so nothing was changed. It has to have " + help;
-      else if (now)
+      else if (now && *now != *text)
         changed.emplace_back(path, *now);
     };
-    const std::string code = code_target(*p);
-    change("CMakeLists.txt", [&](StringRef t) { return add_folder(t, *package); }, "a line 'auxid_setup_project()'");
+    if (has.empty())
+      change("CMakeLists.txt", [&](StringRef t) { return add_folder(t, *package); }, "a line 'auxid_setup_project()'");
+    else if (!package->parts.empty())
+      change(
+          "CMakeLists.txt", [&](StringRef t) { return add_parts(t, *package); },
+          "set(" + package->parts_variable + " ...)");
     change(
         "src/CMakeLists.txt",
-        [&](StringRef t) {
-          return add_to_command(t, "target_link_libraries(" + code, "libauxid", "    " + package->target);
-        },
-        "target_link_libraries(" + code + " PUBLIC libauxid)");
+        [&](StringRef t) { return add_to_command(t, link, "libauxid", "    " + package->target); },
+        link + " PUBLIC libauxid)");
     change(
         PROJECT_FILE,
         [&](StringRef t) {
-          auto now = add_to_list(t, "libraries", "believe", folder_of(package->name) + "/");
+          auto now = add_to_list(t, "libraries", "believe", folder_of(*package) + "/");
           for (const std::string &e : package->exclude)
             if (now)
-              now = add_to_list(*now, "libraries", "exclude", folder_of(package->name) + "/" + e);
+              now = add_to_list(*now, "libraries", "exclude", folder_of(*package) + "/" + e);
           return now;
         },
         "lists in [libraries]");
     if (!why.empty())
       return fail(why);
+
+    const auto write_all = [&] {
+      for (const auto &[path, text] : changed)
+      {
+        if (!write(p->root / path, text))
+          return fail("cannot write " + path);
+        say(Color::Yellow, "changed", path);
+      }
+      print_use(*package);
+      return 0;
+    };
+    if (!has.empty())
+      return write_all(); // Another part of the repository brought it.
 
     // Not `git submodule add` alone: if the version is missing, that would leave a half-made submodule behind.
     Args local;
@@ -382,7 +467,7 @@ namespace cli
     }
     Args add = {"-C", p->root.string()};
     add.insert(add.end(), local.begin(), local.end());
-    add.insert(add.end(), {"submodule", "--quiet", "add", package->url, folder_of(package->name)});
+    add.insert(add.end(), {"submodule", "--quiet", "add", package->url, folder_of(*package)});
     SmallString<128> log;
     if (sys::fs::createTemporaryFile("auxid", "txt", log))
       return fail("cannot create a temporary file");
@@ -393,17 +478,10 @@ namespace cli
     if (code_of_add != 0)
     {
       fs::remove_all(dir, failed);
-      return fail("git could not add " + folder_of(package->name) + ". Nothing else was changed");
+      return fail("git could not add " + folder_of(*package) + ". Nothing else was changed");
     }
-    say(Color::Green, "made", folder_of(package->name) + ", version " + version->name + ", " + package->license);
-    for (const auto &[path, text] : changed)
-    {
-      if (!write(p->root / path, text))
-        return fail("cannot write " + path);
-      say(Color::Yellow, "changed", path);
-    }
-    print_use(*package);
-    return 0;
+    say(Color::Green, "made", folder_of(*package) + ", version " + version->name + ", " + package->license);
+    return write_all();
   }
 
   auto check_packages(const Project &p) -> std::string
@@ -419,17 +497,17 @@ namespace cli
         all = all_packages(why);
       if (!why.empty())
         return why;
-      const auto package = find_if(all, [&](const Package &x) { return name == x.name; });
+      const auto package = find_if(all, [&](const Package &x) { return name == x.folder && x.replaced_by.empty(); });
       if (package == all.end())
         continue; // Somebody else's, and it was their decision to believe it.
-      const fs::path dir = p.root / folder_of(package->name);
+      const fs::path dir = p.root / folder_of(*package);
       const std::string has = commit_of(dir);
-      const std::string folder = folder_of(package->name);
+      const std::string folder = folder_of(*package);
       if (has.empty())
         return folder + " was not fetched. Run: git submodule update --init " + folder;
       const std::string help = "so its marks cannot be believed. 'auxid add package " + package->name +
                                "' takes the newest version that was. For your own version, take it out of 'believe'";
-      if (!any_of(package->versions, [&](const Version &v) { return v.commit == has; }))
+      if (none_of(all, [&](const Package &x) { return x.folder == package->folder && knows(x, has); }))
         return folder + " is at a commit that these tools do not know as validated, " + help +
                ", or update these tools";
       if (!output_of("git", {"-C", dir.string(), "status", "--porcelain", "--ignore-submodules=all"}).empty())

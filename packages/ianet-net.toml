@@ -1,0 +1,15 @@
+[package]
+name = "ianet-net"
+about = "TCP and UDP sockets, and the addresses of the network"
+url = "https://github.com/auxid-org/ianet.git"
+license = "Apache-2.0"
+target = "ianet-net"
+folder = "ianet"
+code = "net/"
+parts_variable = "IANET_PARTS"
+parts = ["net"]
+modules = ["ianet.net"]
+exclude = []
+
+[versions]
+"0.15.5" = "d7619b8ebb8c7f1d48eceab20bcabb424309b4b7"

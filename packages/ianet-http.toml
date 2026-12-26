@@ -1,0 +1,15 @@
+[package]
+name = "ianet-http"
+about = "HTTP/1.x messages, read and written in pieces, without a socket"
+url = "https://github.com/auxid-org/ianet.git"
+license = "Apache-2.0"
+target = "ianet-http"
+folder = "ianet"
+code = "http/"
+parts_variable = "IANET_PARTS"
+parts = ["http"]
+modules = ["ianet.http"]
+exclude = []
+
+[versions]
+"0.15.5" = "d7619b8ebb8c7f1d48eceab20bcabb424309b4b7"

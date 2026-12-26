@@ -5,6 +5,7 @@ url = "https://github.com/auxid-org/ianet.git"
 license = "Apache-2.0"
 target = "IANET"
 modules = ["ianet", "ianet.http", "ianet.tls", "ianet.https", "ianet.crypto"]
+replaced_by = ["ianet-net", "ianet-http", "ianet-crypto", "ianet-tls", "ianet-web"]
 exclude = ["src/hpp/vendor/", "src/cpp/vendor/"]
 
 [versions]

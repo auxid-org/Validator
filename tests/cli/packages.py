@@ -166,6 +166,69 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     expect("not fetched", "git submodule update --init packages/tiny" in run(p, "validate", code=2)
            and "git submodule update --init packages/tiny" in run(p, "add", "package", "tiny", code=2))
 
+    # Two packages from one repository, which replace an older one.
+    pair = d / "pair.git"
+    git(d, "init", "-q", pair)
+    (pair / "CMakeLists.txt").write_text("add_library(pair INTERFACE)\n")
+    git(pair, "add", "-A")
+    git(pair, "commit", "-qm", "old")
+    old_pair = git(pair, "rev-parse", "HEAD")
+    (pair / "CMakeLists.txt").write_text(
+        "foreach(part one two)\n    if(part IN_LIST PAIR_PARTS)\n        add_subdirectory(${part})\n    endif()\nendforeach()\n")
+    for part in ("one", "two"):
+        (pair / part / "src").mkdir(parents=True)
+        (pair / part / "CMakeLists.txt").write_text(
+            f"add_library(pair-{part} STATIC)\ntarget_sources(pair-{part} PUBLIC FILE_SET CXX_MODULES FILES src/{part}.cppm)\n"
+            f"target_link_libraries(pair-{part} PUBLIC libauxid)\n")
+        (pair / part / "src" / f"{part}.cppm").write_text(
+            f"export module pair.{part};\n\nimport auxid;\n\nexport namespace pair\n{{\n"
+            f"  // It is {part}.\n  auto get_{part}() -> au::i32 {{ return {len(part)}; }}\n}}\n")
+    git(pair, "add", "-A")
+    git(pair, "commit", "-qm", "parts")
+    new_pair = git(pair, "rev-parse", "HEAD")
+    head = f'url = "{pair.as_posix()}"\nlicense = "MIT"\nexclude = []\n'
+    for part, parts in (("one", '"one"'), ("two", '"one", "two"')):
+        (offered / f"pair-{part}.toml").write_text(
+            f'[package]\nname = "pair-{part}"\nabout = "Part {part}"\n{head}target = "pair-{part}"\nfolder = "pair"\ncode = "{part}/"\n'
+            f'parts_variable = "PAIR_PARTS"\nparts = [{parts}]\nmodules = ["pair.{part}"]\n\n[versions]\n"2.0.0" = "{new_pair}"\n')
+    (offered / "pair.toml").write_text(
+        f'[package]\nname = "pair"\nabout = "Both"\n{head}target = "pair"\nmodules = ["pair"]\n'
+        f'replaced_by = ["pair-one", "pair-two"]\n\n[versions]\n"1.0.0" = "{old_pair}"\n')
+    run(d, "new", "executable", "Both", "--yes", f"--auxid={ROOT / 'libauxid'}#{commit}")
+    q = d / "Both"
+    out = run(q, "packages", "part")
+    expect("the parts are listed", out == "pair-one 2.0.0  Part one. MIT\npair-two 2.0.0  Part two. MIT\n", out)
+    expect("the old one is not", "pair 1.0.0" not in run(q, "packages"))
+    out = run(q, "add", "package", "pair", code=2)
+    expect("replaced", "was replaced by pair-one, pair-two" in out and "pair@1.0.0" in out, out)
+    fresh = {f: (q / f).read_text() for f in ("CMakeLists.txt", "src/CMakeLists.txt", "auxid.toml")}
+    run(q, "add", "package", "pair@1.0.0")
+    expect("the old one is here", "Here at 1.0.0. Replaced by pair-one, pair-two" in run(q, "packages"))
+    out = run(q, "add", "package", "pair-one", code=2)
+    expect("the old one is in the way", "git rm -f packages/pair" in out, out)
+    git(q, "rm", "-qf", "packages/pair")
+    for f, text in fresh.items():
+        (q / f).write_text(text)
+    out = run(q, "add", "package", "pair-one")
+    expect("a part", "made packages/pair, version 2.0.0" in out and "import pair.one;" in out, out)
+    cmake = (q / "CMakeLists.txt").read_text()
+    expect("only one part", "set(PAIR_PARTS\n    one\n)\n" in cmake, cmake)
+    out = run(q, "add", "package", "pair-two", "--agent")
+    expect("another part", "made" not in out and "changed CMakeLists.txt\n" in out and "auxid.toml" not in out, out)
+    cmake = (q / "CMakeLists.txt").read_text()
+    expect("both parts", "set(PAIR_PARTS\n    one\n    two\n)\n" in cmake and cmake.count("add_subdirectory(packages/pair)") == 1, cmake)
+    expect("both are there", "is there already" in run(q, "add", "package", "pair-one") and run(q, "packages").count("Here at 2.0.0") == 2)
+    out = run(q, "help", "pair-two")
+    expect("help about a part", "get_two" in out and "get_one" not in out, out)
+    code = q / "src/cpp/Both.cpp"
+    text = code.read_text()
+    code.write_text(text.replace("module Both;\n", "module Both;\n\nimport pair.one;\nimport pair.two;\n").replace(
+        "static_cast<i64>(value) * 2", "static_cast<i64>(value) * 2 + pair::get_one() - pair::get_two()"))
+    out = run(q, "test", "--agent")
+    expect("parts work", "tests: PASSED" in out, out)
+    out = run(q, "validate")
+    expect("parts are believed", "0 errors" in out, out)
+
     run(d, "new", "legacy_static_lib", "Old", "--yes", f"--auxid={ROOT / 'libauxid'}#{commit}")
     expect("no modules", "does not use modules" in run(d / "Old", "add", "package", "tiny", code=2))
 

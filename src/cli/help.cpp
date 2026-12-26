@@ -176,9 +176,15 @@ namespace cli
           for (const auto &e : fs::directory_iterator(p->root / "packages", failed))
           {
             std::set<std::string> modules;
-            for (const auto &m : fs::recursive_directory_iterator(e.path() / "src", failed))
-              if (m.path().extension() == ".cppm" || m.path().extension() == ".ixx")
-                modules.insert(m.path().string());
+            // One library has its source in src/. A repository with several has one in the folder of each.
+            std::vector<fs::path> sources = {e.path() / "src"};
+            for (const auto &part : fs::directory_iterator(e.path(), failed))
+              if (part.path().filename() != "libauxid")
+                sources.push_back(part.path() / "src");
+            for (const fs::path &source : sources)
+              for (const auto &m : fs::recursive_directory_iterator(source, failed))
+                if (m.path().extension() == ".cppm" || m.path().extension() == ".ixx")
+                  modules.insert(m.path().string());
             for (const std::string &m : modules)
               for (Declaration &d : declarations_in(m, read(m).value_or("")))
                 found.push_back(std::move(d));
@@ -516,7 +522,7 @@ namespace cli
       // What it has, one line for each. Functions of classes are one question away.
       std::string why;
       const auto p = read_project(why);
-      const std::string dir = p ? (p->root / "packages" / asked / "").string() : "";
+      const std::string dir = p ? code_of_package(*p, asked) : "";
       std::set<std::string> said;
       for (const Declaration &d : declarations())
         if (!dir.empty() && StringRef(d.file).starts_with(dir) &&
