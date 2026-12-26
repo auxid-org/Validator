@@ -222,6 +222,8 @@ namespace av
       add_descendants(job, started);
     if (is_in_job && WaitForSingleObject(started.Process, seconds * 1000) == WAIT_TIMEOUT)
     {
+      // One that was just being started when the job was made may have been missed.
+      add_descendants(job, started);
       TerminateJobObject(job, 1);
       // Their files are only closed once they are really gone.
       JOBOBJECT_BASIC_ACCOUNTING_INFORMATION left = {};
