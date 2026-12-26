@@ -697,6 +697,10 @@ namespace av
       }
       if (const auto text = s.disk->getBufferForFile(c.file))
         read_names((*text)->getBuffer(), c);
+      // A header can import as well, and only the build knows that.
+      for (const auto &[name, path] : c.given)
+        if (name != c.name && !llvm::is_contained(c.imports, name))
+          c.imports.push_back(name);
       if (!c.name.empty())
         s.by_name[c.name].push_back(s.commands.size());
       s.commands.push_back(std::move(c));

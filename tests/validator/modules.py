@@ -150,6 +150,11 @@ project("only configured", "configured", 1, "because the project was not built w
 project("configured for GCC", "gcc", 1, "because the project was not built with Clang")
 project("a header has changed", "marked", 1, "because those of the build are older than size.hpp", "size.hpp")
 project("the module itself is checked too", "configured", 1, "because", None, ("text.ixx", "part.ixx", "own.ixx", "text.cpp", "use.cpp"))
+USE = PROJECT["use.cpp"]
+PROJECT["use.cpp"] = USE.replace("import text;", '#include "import.hpp"')
+PROJECT["import.hpp"] = "#pragma once\nimport text;\n"
+project("the import is in a header", "built", 1, "because those of the build were compiled without __auxid_validator__")
+PROJECT["use.cpp"] = USE
 PROJECT["part.ixx"] += "#error broken\n"
 
 
