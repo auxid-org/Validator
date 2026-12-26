@@ -3500,7 +3500,7 @@ namespace av
       e = e->IgnoreParens();
       m_visited.insert(e);
       const auto log = m_log.size();
-      const auto used = llvm::make_scope_exit([&] {
+      const auto used = llvm::scope_exit([&] {
         if (!only_names(e))
           for (size_t i = log; i < m_log.size(); ++i)
             m_log[i].lent = false;

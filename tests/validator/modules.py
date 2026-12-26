@@ -146,8 +146,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     other.chmod(0o755)
     if os.name != "nt":
         project("built by a Clang with other builtin functions", "marked", 1, "because the Clang of the build has other builtin functions", compiler=other)
-project("only configured", "configured", 1, "because the project was not built with Clang")
-project("configured for GCC", "gcc", 1, "because the project was not built with Clang")
+project("only configured", "configured", 1, "because the build has none yet that Clang can read")
+project("configured for GCC", "gcc", 1, "because the build has none yet that Clang can read")
 project("a header has changed", "marked", 1, "because those of the build are older than size.hpp", "size.hpp")
 project("the module itself is checked too", "configured", 1, "because", None, ("text.ixx", "part.ixx", "own.ixx", "text.cpp", "use.cpp"))
 USE = PROJECT["use.cpp"]

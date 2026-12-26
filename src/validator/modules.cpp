@@ -746,7 +746,7 @@ namespace av
           const std::string path = given == c.given.end() ? "" : given->second;
           const auto [at, fresh] = looked_at.try_emplace(path);
           if (fresh)
-            at->second = path.empty() ? "the project was not built with Clang" : problem_with(path);
+            at->second = path.empty() ? "the build has none yet that Clang can read" : problem_with(path);
           if (s.why.empty())
             s.why = at->second;
         }

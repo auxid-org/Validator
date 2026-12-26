@@ -865,7 +865,8 @@ public:
   }
 
   // What to build again with sanitizers: the project, if there is a build directory, or else the files given.
-  auto sanitize_options(const CommonOptionsParser &parsed, bool fixed_flags) -> av::SanitizeOptions
+  auto sanitize_options(const CommonOptionsParser &parsed, bool fixed_flags, const std::vector<std::string> &builds)
+      -> av::SanitizeOptions
   {
     av::SanitizeOptions o;
     o.kinds = g_sanitize.empty() ? "address,undefined" : g_sanitize.getValue();
@@ -886,9 +887,8 @@ public:
           o.flags.push_back(c.CommandLine[i]);
       return o;
     }
-    const auto &all = llvm::cl::getRegisteredOptions();
-    if (const auto p = all.find("p"); p != all.end())
-      o.build_dir = *static_cast<llvm::cl::opt<std::string> *>(p->second);
+    if (!builds.empty())
+      o.build_dir = builds.front();
     // Without -p, the build directory was found next to the first file or above it.
     for (fs::path d = fs::path(o.files.front()).parent_path(); o.build_dir.empty(); d = d.parent_path())
       if (fs::exists(d / "compile_commands.json"))
@@ -951,8 +951,43 @@ auto main(int argc, const char **argv) -> int
   std::vector<const char *> args = {argv[0]};
   args.insert(args.end(), argv + 2, argv + argc);
   const bool fixed_flags = std::any_of(argv, argv + argc, [](const char *a) { return StringRef(a) == "--"; });
+
+  // Clang takes one -p, so several become a directory that has the commands of all.
+  std::vector<std::string> builds;
+  std::string joined;
+  std::string build_option;
+  if (!fixed_flags)
+  {
+    std::vector<const char *> others;
+    for (size_t i = 0; i < args.size(); ++i)
+    {
+      const StringRef a = args[i];
+      if ((a == "-p" || a == "--p") && i + 1 < args.size())
+        builds.emplace_back(args[++i]);
+      else if (a.starts_with("-p=") || a.starts_with("--p="))
+        builds.push_back(a.split('=').second.str());
+      else
+        others.push_back(args[i]);
+    }
+    if (!builds.empty())
+    {
+      std::string why;
+      const auto dir = av::join_builds(builds, why);
+      if (!dir)
+      {
+        llvm::errs() << "auxid-validator: " << why << "\n";
+        return 2;
+      }
+      joined = *dir;
+      build_option = "-p=" + (joined.empty() ? builds.front() : joined);
+      others.insert(others.begin() + 1, build_option.c_str());
+      args = std::move(others);
+    }
+  }
   int count = static_cast<int>(args.size());
   auto parsed = CommonOptionsParser::create(count, args.data(), g_category);
+  if (!joined.empty())
+    llvm::sys::fs::remove_directories(joined); // It was read as a whole.
   if (!parsed)
   {
     llvm::errs() << llvm::toString(parsed.takeError());
@@ -971,6 +1006,11 @@ auto main(int argc, const char **argv) -> int
     return 2;
   }
 
+  if (builds.size() > 1 && g_sanitize != "off")
+  {
+    llvm::errs() << "auxid-validator: --sanitize builds one project, so give it one -p\n";
+    return 2;
+  }
   options.exclude = {g_exclude.begin(), g_exclude.end()};
   if (!g_stack.empty())
   {
@@ -1114,7 +1154,7 @@ auto main(int argc, const char **argv) -> int
   }
   av::SanitizeResult sanitized{true, ""};
   if (status == 0 && g_sanitize != "off")
-    sanitized = av::sanitize(results, sanitize_options(*parsed, fixed_flags));
+    sanitized = av::sanitize(results, sanitize_options(*parsed, fixed_flags, builds));
   results.forget_used_templates();
   std::string compared;
   if (status == 0)

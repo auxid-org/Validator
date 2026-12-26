@@ -14,7 +14,7 @@
 | `report` | Also lists trusted code with its reasons, the library functions trusted by their type alone, and what needs a proof |
 | `explain` | Says what each rule wants, and how such code is usually fixed: `auxid-validator explain maybe-empty` |
 
-`--agent` is for [AI agents](#output-for-ai-agents), and `--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). `--stack=24K` says how much stack a thread has, which counts for recursion. Without `--`, the compiler flags come from `compile_commands.json` (`-p build`).
+`--agent` is for [AI agents](#output-for-ai-agents), and `--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). `--stack=24K` says how much stack a thread has, which counts for recursion. Without `--`, the compiler flags come from `compile_commands.json` (`-p build`). `-p` can be there several times, for a project of several builds, and then the files of all are compared with each other. Where there is no `compile_commands.json` but a `build.ninja`, the flags come from Ninja, also those of custom commands.
 
 ## What it looks like
 
@@ -280,7 +280,7 @@ cmake -B build -G Ninja "-DCMAKE_CXX_FLAGS=-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARD
 auxid-validator check -p build src/*.cpp
 ```
 
-- **The files that define the modules must be in `compile_commands.json`**, because that is where the validator finds them. A module of an installed library is not, so it still has to fit.
+- **The files that define the modules must be in `compile_commands.json`**, because that is where the validator finds them. A module of an installed library is not there. With Ninja, the validator asks Ninja how it is compiled. With another generator, the module still has to fit.
 - **To save those seconds**, give the validator a build directory of its own that defines `__auxid_validator__`, and build the validator with the Clang that builds your modules. It takes over the revision of that compiler.
 - **Without a build directory**, as in `auxid-validator check a.cpp -- -fmodule-file=text=text.pcm`, a module that does not fit is an error.
 - **If two targets have a module of the same name**, the validator takes the one that the build says, or else the one in the same target, or else the one with the most similar flags.

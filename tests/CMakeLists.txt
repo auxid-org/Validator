@@ -29,6 +29,7 @@ set(suites
     validator/compare
     validator/normal
     validator/modules
+    validator/builds
     validator/attacks
     validator/hardening
     validator/believed

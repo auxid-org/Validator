@@ -512,6 +512,9 @@ private:
   // Whether the compiler, which does not define __auxid_validator__, sees the same code.
   auto check_shipped(Unit &unit, clang::CompilerInstance &ci) -> void;
   auto check_unit(Unit &unit) -> void;
+  // Makes one compile_commands.json for these build directories, together with what Ninja knows and CMake leaves out of
+  // it. Returns the temporary directory with it, or an empty text if the one of the only build has everything.
+  auto join_builds(const std::vector<std::string> &builds, std::string &why) -> std::optional<std::string>;
   // How much stack a thread has, for the next one. Everything is sized for the usual 8 MB if nobody says so.
   inline constexpr uint64_t USUAL_STACK = 8 * 1024 * 1024;
   inline uint64_t g_stack_size = USUAL_STACK;

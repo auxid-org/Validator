@@ -12,6 +12,7 @@ auxid_add_tool(auxid-validator
     arithmetic.cpp
     believed.cpp
     borrow.cpp
+    builds.cpp
     callers.cpp
     chain.cpp
     common.cpp
