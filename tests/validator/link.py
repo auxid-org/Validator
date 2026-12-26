@@ -75,6 +75,33 @@ CASES = {
         },
         set(),
     ),
+    "a lent result that only the file with the definition makes": (
+        {
+            "s.hpp": "#pragma once\n" + STRICT + """template <typename T> class AU_LIFETIME(a) Lent
+{
+public:
+  explicit Lent(const T &AU_IN(a) value) : m_value(value) {}
+  auto get() const -> const T &AU_IN(a) { return m_value; }
+private:
+  const T &AU_IN(a) m_value;
+};
+template <typename T> struct Maybe { T value; };
+class Shelf
+{
+public:
+  auto first() const -> Lent<int> AU_IN(self);
+  auto maybe() const -> Maybe<Lent<int> AU_IN(self)>;
+private:
+  int m_book = 1;
+};
+""",
+            "a.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto Shelf::first() const -> Lent<int> AU_IN(self) { return Lent<int>(m_book); }\n'
+                     "auto Shelf::maybe() const -> Maybe<Lent<int> AU_IN(self)> { return {first()}; }\n"
+                     "auto read(const Shelf &shelf) -> int { return shelf.first().get(); }\n",
+            "b.cpp": '#include "s.hpp"\nAU_PROFILE(strict);\nauto main() -> int { const Shelf shelf; return 0; }\n',
+        },
+        set(),
+    ),
     "a template that only one of the files uses": (
         {
             "s.hpp": "#pragma once\n" + STRICT + "template <typename T> auto same(T x) -> T { return x; }\n"

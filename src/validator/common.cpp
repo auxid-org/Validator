@@ -330,6 +330,9 @@ namespace av
   auto pattern_of(const CXXRecordDecl *r) -> const CXXRecordDecl *
   {
     const CXXRecordDecl *p = r->getTemplateInstantiationPattern();
+    // A file that only declares a function with this type has no need to instantiate it. Its lifetimes are the same.
+    if (const auto *spec = dyn_cast<ClassTemplateSpecializationDecl>(r); !p && spec && !r->hasDefinition())
+      p = spec->getSpecializedTemplate()->getTemplatedDecl();
     if (!p)
       p = r;
     return p->getDefinition() ? p->getDefinition() : p;
