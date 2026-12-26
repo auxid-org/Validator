@@ -508,6 +508,27 @@ namespace av
       std::string m_validator;
       std::map<std::string, std::string> m_seen;
     };
+
+    // How much it matters that two commands differ in this flag.
+    auto weight_of(llvm::StringRef flag) -> size_t
+    {
+      static constexpr llvm::StringLiteral LANGUAGE[] = {"-std=",
+                                                         "-stdlib=",
+                                                         "--target=",
+                                                         "-ffreestanding",
+                                                         "-fhosted",
+                                                         "-fno-builtin",
+                                                         "-fbuiltin",
+                                                         "-fexceptions",
+                                                         "-frtti",
+                                                         "-fno-exceptions",
+                                                         "-fno-rtti",
+                                                         "-nostdinc",
+                                                         "-fno-threadsafe-statics"};
+      if (llvm::any_of(LANGUAGE, [&](llvm::StringRef start) { return flag.starts_with(start); }))
+        return 1000;
+      return flag.starts_with("-") ? 1 : 0;
+    }
   } // namespace
 
   struct Modules::State
@@ -545,13 +566,14 @@ namespace av
         const Command &m = commands[i];
         if (!target.empty() && target_of(m.object) == target)
           return i;
-        // The one that is compiled most alike.
+        // The one that is compiled most alike. The build says nothing about a target that it does not build, such as
+        // one with EXCLUDE_FROM_ALL. Clang refuses a module of another language, so those flags count most.
         size_t differences = 0;
         const std::set<std::string> others(m.args.begin(), m.args.end());
         for (const std::string &f : flags)
-          differences += llvm::StringRef(f).starts_with("-") && !others.count(f);
+          differences += others.count(f) ? 0 : weight_of(f);
         for (const std::string &f : others)
-          differences += llvm::StringRef(f).starts_with("-") && !flags.count(f);
+          differences += flags.count(f) ? 0 : weight_of(f);
         if (!best || differences < least)
         {
           best = i;

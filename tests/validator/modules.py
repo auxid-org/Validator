@@ -158,6 +158,26 @@ PROJECT["use.cpp"] = USE
 PROJECT["part.ixx"] += "#error broken\n"
 
 
+def never_built():
+    """A target that the build leaves out, so nothing says which of two targets compiles its module. Only one of them fits."""
+    global bad
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        here = pathlib.Path(tmp).resolve()
+        (here / "size.ixx").write_text("export module size;\nexport constexpr bool has_system = __STDC_HOSTED__ == 1;\n")
+        (here / "tool.cpp").write_text("import size;\nstatic_assert(has_system);\nauto main() -> int { return 0; }\n")
+        # The kernel one comes first, and has fewer other flags.
+        commands = [("kernel", "size.ixx", ["-ffreestanding"]), ("hosted", "size.ixx", ["-fvisibility=hidden", "-fno-common", "-DHOSTED"]),
+                    ("tool", "tool.cpp", ["@CMakeFiles/tool.dir/tool.cpp.o.modmap"])]
+        (here / "compile_commands.json").write_text(json.dumps([
+            {"directory": str(here), "file": str(here / file), "output": f"CMakeFiles/{target}.dir/{file}.o",
+             "arguments": [str(CLANG), *FLAGS, *flags, "-o", f"CMakeFiles/{target}.dir/{file}.o", "-c", str(here / file)]}
+            for target, file, flags in commands]))
+        done = subprocess.run([TOOL, "check", "--compliance=off", "-p", here, here / "tool.cpp"], capture_output=True, text=True)
+        ok = done.returncode == 0 and "compiled 1," in done.stdout + done.stderr
+        bad |= not ok
+        print(("ok: " if ok else "FAIL: ") + "a target that is never built" + ("" if ok else f"\nexit {done.returncode}\n{done.stdout}{done.stderr}"))
+
+
 def kept():
     """What --keep-modules keeps is used again, but only as long as nothing has changed."""
     global bad
@@ -231,5 +251,6 @@ def kept():
 
 
 kept()
+never_built()
 project("a module that cannot be compiled", "configured", 2)
 sys.exit(bad)
