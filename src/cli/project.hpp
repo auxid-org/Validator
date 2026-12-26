@@ -33,6 +33,7 @@ namespace cli
     Args believe; // and those that are checked in a project of their own.
     std::string profile;
     std::string compliance;
+    std::string stack; // Of a thread, such as "24K".
     Args sanitize_cmake; // For --sanitize.
     Args sanitize_ctest;
     bool found = false; // Whether there is a project file.

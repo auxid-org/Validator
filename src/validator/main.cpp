@@ -75,6 +75,9 @@ static llvm::cl::list<std::string> g_exclude(
 static llvm::cl::list<std::string> g_believe(
     "believe", llvm::cl::desc("Files or folders of libraries that are checked in a project of their own"),
     llvm::cl::cat(g_category));
+static llvm::cl::opt<std::string> g_stack(
+    "stack", llvm::cl::desc("How much stack a thread has, such as 24K, for the warning 'recursion' (default: 8M)"),
+    llvm::cl::cat(g_category));
 static llvm::cl::opt<std::string> g_name("name", llvm::cl::desc("What the command 'names' looks for"), llvm::cl::Hidden,
                                          llvm::cl::cat(g_category));
 static llvm::cl::opt<bool> g_broken("broken", llvm::cl::desc("Let 'names' read files that do not compile"),
@@ -969,6 +972,16 @@ auto main(int argc, const char **argv) -> int
   }
 
   options.exclude = {g_exclude.begin(), g_exclude.end()};
+  if (!g_stack.empty())
+  {
+    const auto size = av::read_size(g_stack);
+    if (!size)
+    {
+      llvm::errs() << "auxid-validator: --stack needs a size, such as 24K, 8M or a number of bytes\n";
+      return 2;
+    }
+    av::g_stack_size = *size;
+  }
   options.believe = {g_believe.begin(), g_believe.end()};
   if (g_compliance == "off")
     options.compliance = av::Compliance::Off;

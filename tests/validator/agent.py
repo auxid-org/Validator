@@ -74,6 +74,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
                         "--target=x86_64-unknown-windows-msvc", "-fms-extensions")
     expect("__try", code == 1 and "SEHTryStmt" in out and "missing-return" not in out, out)
 
+    # A limit that is fine for a program can be too high for a kernel.
+    (d / "deep.cpp").write_text("#include <auxid/validator.hpp>\nAU_PROFILE(strict);\nauto f(int depth) -> int\n{\n  if (depth > 100)\n    return 0;\n  return f(depth + 1);\n}\n")
+    said = {stack: check(d, *([f"--stack={stack}"] if stack else []), files=("deep.cpp",)) for stack in ("", "8M", "128 KB", "24K", "24576", "0", "2G", "x")}
+    expect("deep enough", all("warning recursion" not in said[s][1] for s in ("", "8M", "128 KB")), str(said))
+    expect("not in a small stack", all("a limit of 100 is too high. A stack of 24 KB has 245 bytes for each" in said[s][1] for s in ("24K", "24576")), str(said))
+    expect("not a size", all(said[s][0] == 2 and "--stack needs a size" in said[s][2] for s in ("0", "2G", "x")), str(said))
+
     a.write_text(GOOD + STALE)
     code, out, _ = check(d)
     lines = out.splitlines()

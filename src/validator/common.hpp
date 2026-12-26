@@ -512,6 +512,11 @@ private:
   // Whether the compiler, which does not define __auxid_validator__, sees the same code.
   auto check_shipped(Unit &unit, clang::CompilerInstance &ci) -> void;
   auto check_unit(Unit &unit) -> void;
+  // How much stack a thread has, for the next one. Everything is sized for the usual 8 MB if nobody says so.
+  inline constexpr uint64_t USUAL_STACK = 8 * 1024 * 1024;
+  inline uint64_t g_stack_size = USUAL_STACK;
+  // Reads a size such as "24K", "8M" or "24576". Empty if it is not one.
+  auto read_size(llvm::StringRef text) -> std::optional<uint64_t>;
   // Warns about functions that call themselves without a limit.
   auto check_depth(Unit &unit, llvm::ArrayRef<const clang::FunctionDecl *> functions) -> void;
   // Warns about a parse_int() whose result is only checked for being below 0, because "-0" gets through.

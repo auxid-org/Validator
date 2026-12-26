@@ -133,6 +133,7 @@ namespace
     };
     pass("profile", p.profile);
     pass("compliance", p.compliance);
+    pass("stack", p.stack);
     if (command == "check")
       pass("inputs", "200"); // Only functions that say what they do are tried, so this takes little time.
     for (const std::string &e : p.exclude)

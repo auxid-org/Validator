@@ -14,7 +14,7 @@
 | `report` | Also lists trusted code with its reasons, the library functions trusted by their type alone, and what needs a proof |
 | `explain` | Says what each rule wants, and how such code is usually fixed: `auxid-validator explain maybe-empty` |
 
-`--agent` is for [AI agents](#output-for-ai-agents), and `--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). Without `--`, the compiler flags come from `compile_commands.json` (`-p build`).
+`--agent` is for [AI agents](#output-for-ai-agents), and `--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). `--stack=24K` says how much stack a thread has, which counts for recursion. Without `--`, the compiler flags come from `compile_commands.json` (`-p build`).
 
 ## What it looks like
 
@@ -446,7 +446,7 @@ The second flag turns a failed check into one instruction that stops the program
 ## Attributes, pragmas and `__auxid_validator__`
 
 - A `[[nodiscard]]` result that nobody looks at is an error (`ignored-result`), such as a `Result` with an error in it, or `std::remove` without the `erase` that belongs to it. If it does not matter, `static_cast<void>(f())` says so.
-- A function that calls itself, also through others, gets the warning `recursion` if nothing shows a limit: a long input could use up the stack. A limit is a depth that each call counts and something compares with a constant of at most 10000, or a call for a fraction of the problem, such as its half. A list whose nodes own the next one gets it too, unless a destructor takes the list apart in a loop: each node frees the next, so a long list uses up the stack.
+- A function that calls itself, also through others, gets the warning `recursion` if nothing shows a limit: a long input could use up the stack. A limit is a depth that each call counts and something compares with a constant of at most 10000 (for a stack of 8 MB, see `--stack`), or a call for a fraction of the problem, such as its half. A list whose nodes own the next one gets it too, unless a destructor takes the list apart in a loop: each node frees the next, so a long list uses up the stack.
 - A number from `parse_int` with a signed type that is only checked with `< 0` gets the warning `signed-digits`, because `-0` gets through. `parse_digits` takes no sign. There is no warning if the function looks at the text itself.
 - A position from `list.size()` that is used as the start of a block after a loop gets the warning `mixed-range`, if the loop adds to that list and can call the same function again. What the nested calls add is then in between.
 - Strict code may only use attributes and pragmas from a [list](../src/validator/written.cpp) of harmless ones, such as `[[nodiscard]]` and `#pragma GCC diagnostic`. Any other is an error, also one that Clang does not know. Trusted functions and blocks may use any attribute.

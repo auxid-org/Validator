@@ -26,10 +26,23 @@ namespace av
   {
     // A limit below this is the end of the recursion, as in `if (n < 2)`.
     constexpr int64_t LEAST_LIMIT = 3;
-    // The usual stack has 8 MB, so this leaves each call about 800 bytes. One above it is no limit, because the program
-    // crashes before it gets there. An agent chose 50000 for an interpreter, and 1+1+1+... ended it.
-    constexpr int64_t MOST_LIMIT = 10000;
+    // What each call may need. A limit that leaves less is none, because the program crashes before it gets there. An
+    // agent chose 50000 for an interpreter, and 1+1+1+... ended it.
+    constexpr uint64_t CALL_BYTES = 800;
     constexpr int64_t NO_LIMIT = 100000000;
+
+    auto most_limit() -> int64_t
+    {
+      return g_stack_size == USUAL_STACK ? 10000 : static_cast<int64_t>(g_stack_size / CALL_BYTES);
+    }
+
+    auto stack_text() -> std::string
+    {
+      if (g_stack_size == USUAL_STACK)
+        return "The usual stack of 8 MB";
+      return "A stack of " + (g_stack_size % 1024 == 0 ? std::to_string(g_stack_size / 1024) + " KB"
+                                                       : std::to_string(g_stack_size) + " bytes");
+    }
 
     struct Call
     {
@@ -231,7 +244,7 @@ namespace av
       bool changed = false;
       if (n < LEAST_LIMIT || n > NO_LIMIT)
         return;
-      if (const ValueDecl *d = origin(e, changed); d && n <= MOST_LIMIT)
+      if (const ValueDecl *d = origin(e, changed); d && n <= most_limit())
       {
         if (m_choice)
           m_function.choices.push_back({d, m_choice});
@@ -284,6 +297,21 @@ namespace av
       return false;
     }
   } // namespace
+
+  auto read_size(StringRef text) -> std::optional<uint64_t>
+  {
+    text = text.trim();
+    text.consume_back_insensitive("B");
+    uint64_t unit = 1;
+    if (text.consume_back_insensitive("K"))
+      unit = 1024;
+    else if (text.consume_back_insensitive("M"))
+      unit = 1024 * 1024;
+    uint64_t number = 0;
+    if (text.trim().getAsInteger(10, number) || number == 0 || number > (uint64_t{1} << 40) / unit)
+      return std::nullopt;
+    return number * unit;
+  }
 
   auto check_depth(Unit &unit, ArrayRef<const FunctionDecl *> functions) -> void
   {
@@ -463,8 +491,8 @@ namespace av
         }
       if (high != 0)
         unit.warning(at->at, "recursion",
-                     what + ", and a limit of " + std::to_string(high) + " is too high. The usual stack of 8 MB has " +
-                         std::to_string(8 * 1024 * 1024 / high) +
+                     what + ", and a limit of " + std::to_string(high) + " is too high. " + stack_text() + " has " +
+                         std::to_string(g_stack_size / static_cast<uint64_t>(high)) +
                          " bytes for each of so many calls, and the program crashes before it gets there");
       else
         unit.warning(at->at, "recursion",
