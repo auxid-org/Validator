@@ -104,9 +104,80 @@ jobs:
           name: auxid-${{ matrix.target }}
           path: auxid-${{ matrix.target }}.tar.gz
 
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x64-windows]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      # Upgrade, not install: the image has an older Clang.
+      - name: Install LLVM, Ninja and ccache
+        run: |
+          choco upgrade llvm ninja ccache -y
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          & "C:\Program Files\LLVM\bin\clang++.exe" --version
+
+      - name: Install Lean
+        shell: bash
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          cygpath -w "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-
+            ccache-${{ matrix.target }}-
+
+      - name: Configure
+        run: cmake --preset auxid-${{ matrix.target }}-clang -Dauxid_cli_PORTABLE=ON
+
+      - name: Build
+        run: cmake --build --preset auxid-${{ matrix.target }}-clang --config Release
+
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/ccache
+          key: ccache-${{ matrix.target }}-${{ hashFiles('cmake/find_deps.cmake') }}-${{ github.run_id }}
+
+      - name: Test
+        run: ctest --test-dir out/build/auxid-${{ matrix.target }}-clang -C Release --output-on-failure --timeout 1200 -j 4
+
+      - name: Package
+        shell: bash
+        run: |
+          name=auxid-${{ matrix.target }}
+          build=out/build/$name-clang
+          cmake --install $build --config Release --component auxid --prefix $name
+          python tests/cli/install.py $build/bin/Release/auxid-validator.exe $name
+          tools/check_packages.sh $name/bin/auxid.exe
+          7z a -tzip $name.zip $name > /dev/null
+          ls -lh $name.zip $name/bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: auxid-${{ matrix.target }}
+          path: auxid-${{ matrix.target }}.zip
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux]
+    needs: [build-linux, build-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -126,4 +197,4 @@ jobs:
           library=$(git rev-parse HEAD:libauxid)
           git ls-remote --tags https://github.com/auxid-org/libauxid | grep "^$library.*refs/tags/v" || { echo "release libauxid $library first"; exit 1; }
           # Not public yet: tools/package_macos.sh adds the package for macOS and SHA256SUMS, and publishes it.
-          gh release create "$GITHUB_REF_NAME" auxid-*.tar.gz --draft --title "auxid ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release create "$GITHUB_REF_NAME" auxid-*.tar.gz auxid-*.zip --draft --title "auxid ${GITHUB_REF_NAME#v}" --generate-notes

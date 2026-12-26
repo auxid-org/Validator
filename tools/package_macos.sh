@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds, tests and packages auxid on a Mac with an ARM64 processor. CI does the same for Linux.
+# Builds, tests and packages auxid on a Mac with an ARM64 processor. CI does the same for Linux and Windows.
 #
 #   tools/package_macos.sh            makes out/auxid-arm64-darwin.tar.gz
 #   tools/package_macos.sh v1.2.3     also adds it to the draft that CI made for this tag, and publishes the release
@@ -48,10 +48,10 @@ ls -lh out/$name.tar.gz
 
 if [ -n "$tag" ]; then
   all=$(mktemp -d)
-  gh release download "$tag" -R $repo -p 'auxid-*.tar.gz' -D "$all"
+  gh release download "$tag" -R $repo -p 'auxid-*' -D "$all"
   cp out/$name.tar.gz "$all"
-  (cd "$all" && shasum -a 256 auxid-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
-  [ "$(wc -l < "$all/SHA256SUMS")" -eq 2 ] || { echo "a package is missing"; exit 1; }
+  (cd "$all" && shasum -a 256 auxid-*.tar.gz auxid-*.zip > SHA256SUMS && cat SHA256SUMS)
+  [ "$(wc -l < "$all/SHA256SUMS")" -eq 3 ] || { echo "a package is missing"; exit 1; }
   gh release upload "$tag" -R $repo --clobber "$all/$name.tar.gz" "$all/SHA256SUMS"
   gh release edit "$tag" -R $repo --draft=false
 fi

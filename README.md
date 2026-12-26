@@ -2,7 +2,7 @@
   <img src="https://img.shields.io/badge/license-Apache_2.0_OR_MIT-darkblue.svg" alt="License"/>
   <img src="https://img.shields.io/badge/standard-C%2B%2B20-darkred.svg" alt="C++ Standard"/>
   <img src="https://img.shields.io/badge/compiler-Clang_21+-darkgreen.svg" alt="Compiler"/>
-  <img src="https://img.shields.io/badge/platforms-Linux | macOS-darkslateblue.svg" alt="Platforms"/>
+  <img src="https://img.shields.io/badge/platforms-Linux | Windows | macOS-darkslateblue.svg" alt="Platforms"/>
 
   <p style="padding-top: 0.2rem;">
     <b>auxid-cli: The Tools of the Rigid C++ Platform</b>
@@ -31,9 +31,15 @@ For macOS on ARM64, and Linux on x64 as new as Ubuntu 24.04:
 curl -fsSL https://raw.githubusercontent.com/auxid-org/auxid-cli/main/install.sh | sh
 ```
 
-It goes into `~/.auxid`, and needs no administrator rights. Run the same line again to update, and delete that folder to remove it. The archives are also on the [release page](https://github.com/auxid-org/auxid-cli/releases). For other systems, [build it](#building-and-testing).
+For Windows 10 or newer on x64, in PowerShell:
 
-To compile projects you also need Clang (`brew install llvm` on macOS, version 21 or newer on Linux), CMake 3.28 or newer, Ninja and git. `auxid doctor` says what is missing.
+```powershell
+irm https://raw.githubusercontent.com/auxid-org/auxid-cli/main/install.ps1 | iex
+```
+
+It goes into `.auxid` in your home folder, and needs no administrator rights. Run the same line again to update, and delete that folder to remove it. The archives are also on the [release page](https://github.com/auxid-org/auxid-cli/releases). For other systems, [build it](#building-and-testing).
+
+To compile projects you also need Clang (`brew install llvm` on macOS, version 21 or newer on Linux, version 22 or newer and the Visual Studio Build Tools on Windows), CMake 3.28 or newer, Ninja and git. `auxid doctor` says what is missing.
 
 ```bash
 auxid new executable Hello
@@ -112,7 +118,7 @@ The programs are in `out/build/auxid-arm64-darwin/bin/Release`. They use files f
 cmake --install out/build/auxid-arm64-darwin --config Release --component auxid --prefix ~/.auxid
 ```
 
-`cmake --list-presets` shows the presets for other platforms. macOS on ARM64 and Linux on x64 are tested on every push. Windows on x64 builds and passed every test by hand on 2026-12-23, but is not tested regularly. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that the validator uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
+`cmake --list-presets` shows the presets for other platforms. On Windows, run these in the "x64 Native Tools Command Prompt" of Visual Studio, with the preset `auxid-x64-windows-clang`. Linux and Windows on x64 are tested on every push, and macOS on ARM64 for every release. CMake downloads the source of Clang 23.1.8 (180 MB, 2.5 GB unpacked) and builds the parts that the validator uses, so the first build takes a while. To reuse source that you already have, add `-DFETCHCONTENT_SOURCE_DIR_LLVM=<path of llvm-project>`.
 
 After changing code, commit it and run `python3 tools/authorship_map.py` to update the [AI-Human Map](AI-Human-Map.md). CI checks that it is up to date.
 
