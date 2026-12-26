@@ -670,11 +670,15 @@ public:
   }
 
   // Lets Lean look for a proof of `name`, and compiles it into a module of its own. `why` says why there is none.
-  auto prove_alone(const std::string &name, const std::string &base, bool by_hand, size_t number, size_t attempt,
-                   const std::string &pin, const std::string &dir, std::string &why) -> bool
+  // `by_hand` is the text of the proof file.
+  auto prove_alone(const std::string &name, const std::string &base, const std::optional<std::string> &by_hand,
+                   size_t number, size_t attempt, const std::string &pin, const std::string &dir, std::string &why)
+      -> bool
   {
-    // Lean counts its work and stops by itself. This is only for what it does not count, on a computer that is busy.
-    constexpr unsigned SECONDS = 180;
+    // Lean limits some of its steps but not all, so a search without a result usually ends here. If the proof file may
+    // have the proof under a shorter name, Lean only has to load it, and a busy computer gets more time for that.
+    const std::string last = StringRef(name).rsplit('.').second.str() + ".proof";
+    const unsigned minutes = by_hand && StringRef(*by_hand).contains(last) ? 3 : 1;
     const std::string module = base + ".auto" + std::to_string(number);
     const std::string file = dir + "/" + module + ".lean";
     // A file of its own. A run that is stopped may leave half an answer, or on Windows keep its file for a moment.
@@ -695,20 +699,13 @@ public:
       why = "nothing could be written to " + dir;
       return false;
     }
-    const int code =
-        run("lean", {pin, "--root=" + dir, "-o", dir + "/" + module + ".olean", file}, dir, StringRef(said), SECONDS);
+    const int code = run("lean", {pin, "--root=" + dir, "-o", dir + "/" + module + ".olean", file}, dir,
+                         StringRef(said), minutes * 60);
     if (code == 0)
       return true;
     std::string shown = StringRef(name).substr(StringRef(name).starts_with("Cpp.") ? 4 : 0).str();
     for (size_t at = 0; (at = shown.find('.', at)) != std::string::npos; at += 2)
       shown.replace(at, 1, "::");
-    if (code == -2)
-    {
-      why = "the search for a proof of '" + shown + "' was stopped after " + std::to_string(SECONDS / 60) +
-            " minutes. If the computer is busy, try again. Otherwise write the theorem " + name +
-            ".proof in the .proof.lean file, or make its conditions simpler";
-      return false;
-    }
     const std::string answer = read(said).value_or("");
     const auto [first, rest] = StringRef(answer).split('\n');
     if (first.starts_with("wrong for "))
@@ -719,6 +716,9 @@ public:
             ".proof in the .proof.lean file, or " + "make its conditions simpler";
       if (first == "true for bv_decide")
         why += ". It is true according to bv_decide, which trusts compiled code. --allow-bv-decide accepts that";
+      else if (code == -2)
+        why += ". The search was stopped after " + std::string(minutes == 1 ? "a minute" : "3 minutes") +
+               ", so there can still be one";
     }
     return false;
   }
@@ -790,7 +790,7 @@ public:
         if (!std::exchange(ready, true) && !compile(lean, "AuxidAuto", lean + "/AuxidAuto.lean"))
           break;
         std::string why;
-        if (!prove_alone(n, base, by_hand.has_value(), modules.size(), attempt++, pin, out, why))
+        if (!prove_alone(n, base, by_hand, modules.size(), attempt++, pin, out, why))
         {
           llvm::outs() << source << ": error: " << why << " [unproven]\n";
           found = false;
