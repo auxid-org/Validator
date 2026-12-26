@@ -103,6 +103,20 @@ namespace av
       ClangTidyContext &m_context;
     };
 
+    // Clang's check also reports `extern int x;`, which has no value here that could be worked out too late.
+    class OwnInitializersCheck : public bugprone::DynamicStaticInitializersCheck
+    {
+  public:
+      using DynamicStaticInitializersCheck::DynamicStaticInitializersCheck;
+
+      void check(const ast_matchers::MatchFinder::MatchResult &result) override
+      {
+        if (const auto *v = result.Nodes.getNodeAs<VarDecl>("var");
+            v && v->isThisDeclarationADefinition() != VarDecl::DeclarationOnly)
+          DynamicStaticInitializersCheck::check(result);
+      }
+    };
+
     class Checks
     {
   public:
@@ -113,7 +127,7 @@ namespace av
         add<bugprone::ChainedComparisonCheck>("bugprone-chained-comparison");
         add<bugprone::CopyConstructorInitCheck>("bugprone-copy-constructor-init");
         add<bugprone::CopyConstructorMutatesArgumentCheck>("bugprone-copy-constructor-mutates-argument");
-        add<bugprone::DynamicStaticInitializersCheck>("bugprone-dynamic-static-initializers");
+        add<OwnInitializersCheck>("bugprone-dynamic-static-initializers");
         add<bugprone::FloatLoopCounterCheck>("bugprone-float-loop-counter");
         add<bugprone::FoldInitTypeCheck>("bugprone-fold-init-type");
         add<bugprone::ForwardingReferenceOverloadCheck>("bugprone-forwarding-reference-overload");

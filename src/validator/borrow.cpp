@@ -1375,6 +1375,7 @@ namespace av
       Shape result;
       std::string problem;         // Not empty when the result needs an annotation it does not have.
       bool implied_static = false; // Nobody wrote that the result is valid for the whole program.
+      bool implied_param = false;  // Nobody wrote that the result borrows the only parameter that can lend it.
       std::string needs;           // What it hands to other threads.
 
       // For comparing two declarations of one function.
@@ -1410,7 +1411,10 @@ namespace av
                      const std::vector<QualType> &types, bool outer) -> std::string
     {
       if (params == 1 && borrowed.size() == 1)
+      {
+        sig.implied_param = true;
         return *borrowed.begin();
+      }
       // What can be changed only comes from what can be changed, as in `ostream &operator<<(ostream &, const T &)`.
       if (outer && result->isLValueReferenceType() && mutable_target(result) &&
           llvm::all_of(sig.params, [](const Shape &p) { return p.slots.empty(); }))
@@ -1943,6 +1947,9 @@ namespace av
       // Of the elements that a span can change, and not of the span itself. They stay when the span goes, and whoever
       // holds this also holds what the span borrowed.
       bool elements = false;
+
+      // The function that returned it, if it hardly comes from this argument, and nobody wrote where it does come from.
+      const FunctionDecl *through = nullptr;
     };
 
     enum class EndedBy
@@ -2263,6 +2270,11 @@ namespace av
           const Ended &end = it->second;
           const std::string what = "'" + describe(loan.place) + "'";
           std::vector<Note> notes = {m_unit.note(loan.loc, what + " is borrowed here")};
+          if (loan.through && m_unit.origin_of(loan.through->getLocation()) == Origin::Project)
+            notes.push_back(m_unit.note(loan.through->getLocation(),
+                                        "nothing here says what the result of '" + loan.through->getNameAsString() +
+                                            "' borrows, so it counts as a borrow of its argument. If it is valid for "
+                                            "the whole program, such as a global, write AU_IN(static) on the result"));
           if (end.how == EndedBy::Death)
           {
             notes.push_back(m_unit.note(end.loc, what + " is gone after this"));
@@ -6274,7 +6286,21 @@ namespace av
         for (const auto &s : slots_of(result))
           out.value.slots[s];
       }
+      const size_t before = m_loans.size();
       out = pass(sig, types, result, method, object, arrow, args, at, std::move(out));
+      // A number has nothing of another type in it, so the result hardly comes from there.
+      if (sig.implied_param && !method && !result->getPointeeType().isNull() && llvm::any_of(types, [&](QualType t) {
+            const QualType given = t.getNonReferenceType();
+            return t->isReferenceType() && given->isScalarType() &&
+                   !m_ctx.hasSameUnqualifiedType(given, result->getPointeeType());
+          }))
+      {
+        Ids ids = out.value.outer;
+        add(ids, all_of(out.value.slots));
+        for (const int id : ids)
+          if (id >= 0 && static_cast<size_t>(id) >= before)
+            m_loans[id].through = f;
+      }
       out.value.full = !result.isNull() && gives_full(f, 0);
       return out;
     }

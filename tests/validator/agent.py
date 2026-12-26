@@ -81,6 +81,23 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     expect("not in a small stack", all("a limit of 100 is too high. A stack of 24 KB has 245 bytes for each" in said[s][1] for s in ("24K", "24576")), str(said))
     expect("not a size", all(said[s][0] == 2 and "--stack needs a size" in said[s][2] for s in ("0", "2G", "x")), str(said))
 
+    # A variable that a header only declares gets its value elsewhere. Clang's check needs this flag, as kernels use it.
+    (d / "declared.hpp").write_text("#pragma once\nint read_it();\nextern int g_there;\nextern \"C\" int g_in_c;\nstatic const int LATE = read_it();\n")
+    (d / "uses.cpp").write_text('#include <auxid/validator.hpp>\n#include "declared.hpp"\nAU_PROFILE(strict);\nauto f() -> int { return 1; }\n')
+    code, out, _ = tool(d, "check", "--agent", "--limit=0", "--profile=strict", "uses.cpp", "--", *FLAGS, "-fno-threadsafe-statics")
+    expect("only declared", "'LATE' may be" in out and "'g_in_c' may be" not in out and "'g_there' may be" not in out, out)
+
+    # The result is a global, but it counts as a borrow of the number until somebody says so.
+    CHIP = ("#include <auxid/validator.hpp>\nAU_PROFILE(strict);\nstruct Chip { int id = 0; };\nconstinit const Chip g_chip{};\n"
+            "auto find(int &pin) -> const Chip &%s { pin = 1; return g_chip; }\n"
+            "auto f() -> int { int pin = 0; const Chip &chip = find(pin); pin = 3; return chip.id; }\n")
+    (d / "chip.cpp").write_text(CHIP % "")
+    code, out, _ = check(d, files=("chip.cpp",))
+    expect("how to say that it is a global", code == 1 and "invalidated-borrow" in out and "write AU_IN(static) on the result" in out, out)
+    (d / "chip.cpp").write_text(CHIP % " AU_IN(static)")
+    code, out, _ = check(d, files=("chip.cpp",))
+    expect("a global", code == 0, out)
+
     a.write_text(GOOD + STALE)
     code, out, _ = check(d)
     lines = out.splitlines()
