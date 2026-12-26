@@ -1,4 +1,4 @@
-// auxid-validator: several builds at once, and what compile_commands.json leaves out.
+// auxid: several builds at once, and what compile_commands.json leaves out.
 //
 // Copyright (C) 2026 I-A-S (ias@iasoft.dev)
 // Copyright (C) 2026 IASoft (PVT) LTD (contact@iasoft.dev)
@@ -11,8 +11,8 @@
 // modules of an installed library nor what a custom command compiles into it, but Ninja knows both. So the validator
 // makes one compile_commands.json of all of that, in a temporary directory.
 
-#include "../shared/system.hpp"
-#include "common.hpp"
+#include "database.hpp"
+#include "system.hpp"
 
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/JSON.h>
@@ -75,7 +75,8 @@ namespace av
         const std::vector<std::string> words = split_command(part);
         if (words.empty())
           continue;
-        const StringRef program = sys::path::stem(words.front());
+        const bool is_launched = words.size() > 1 && StringRef(sys::path::stem(words.front())).ends_with("ccache");
+        const StringRef program = sys::path::stem(words[is_launched ? 1 : 0]);
         if (program.contains("scan-deps") || !(program.contains("clang") || program == "c++" || program == "cl"))
           continue;
         if (is_contained(words, "-c") || is_contained(words, "/c") || is_contained(words, "--precompile"))
@@ -106,6 +107,19 @@ namespace av
       return all ? std::move(*all) : json::Array();
     }
   } // namespace
+
+  auto files_of_ninja(const std::string &build) -> std::set<std::string>
+  {
+    std::set<std::string> files;
+    if (!fs::exists(build + "/build.ninja"))
+      return files;
+    for (const json::Value &v : ask_ninja(build))
+      if (const json::Object *o = v.getAsObject())
+        if (const std::string file = full_name(*o);
+            is_cpp(file) && !compiling_part(o->getString("command").value_or("")).empty())
+          files.insert(file);
+    return files;
+  }
 
   auto join_builds(const std::vector<std::string> &builds, std::string &why) -> std::optional<std::string>
   {

@@ -9,6 +9,7 @@
 
 # What every tool needs.
 add_library(auxid_shared STATIC
+    shared/builds.cpp
     shared/database.cpp
     shared/paint.cpp
     shared/places.cpp

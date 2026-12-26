@@ -8,6 +8,7 @@
 // Copies of both licenses are in the LICENSE-APACHE and LICENSE-MIT files at the root of this project.
 
 #include "agent.hpp"
+#include "database.hpp"
 #include "hints.hpp"
 #include "link.hpp"
 #include "modules.hpp"

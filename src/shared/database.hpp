@@ -9,11 +9,21 @@
 
 #pragma once
 
+#include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace av
 {
-  // The files in the compile_commands.json of a build directory. None if it cannot be read, and then `why` says so.
+  // The files that a build directory compiles: those in its compile_commands.json, or else what Ninja knows. None if
+  // there is neither, and then `why` says so.
   auto compiled_files(const std::string &build, std::string &why) -> std::set<std::string>;
+
+  // The C++ files that Ninja compiles there, for a build without a compile_commands.json.
+  auto files_of_ninja(const std::string &build) -> std::set<std::string>;
+
+  // Makes one compile_commands.json for these build directories, together with what Ninja knows and CMake leaves out of
+  // it. Returns the temporary directory with it, or an empty text if the one of the only build has everything.
+  auto join_builds(const std::vector<std::string> &builds, std::string &why) -> std::optional<std::string>;
 } // namespace av

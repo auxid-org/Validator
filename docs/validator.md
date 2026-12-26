@@ -14,7 +14,7 @@
 | `report` | Also lists trusted code with its reasons, the library functions trusted by their type alone, and what needs a proof |
 | `explain` | Says what each rule wants, and how such code is usually fixed: `auxid-validator explain maybe-empty` |
 
-`--agent` is for [AI agents](#output-for-ai-agents), and `--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). `--stack=24K` says how much stack a thread has, which counts for recursion. Without `--`, the compiler flags come from `compile_commands.json` (`-p build`). `-p` can be there several times, for a project of several builds, and then the files of all are compared with each other. Where there is no `compile_commands.json` but a `build.ninja`, the flags come from Ninja, also those of custom commands.
+`--agent` is for [AI agents](#output-for-ai-agents), and `--json` prints the results for tools. `--profile=strict` sets the profile of files that do not state one. `--compliance` is explained [below](#code-that-is-not-ready-yet). `--stack=24K` says how much stack a thread has, which counts for recursion. Without `--`, the compiler flags come from `compile_commands.json` (`-p build`). `-p` can be there several times, for a project of several builds, and then the files of all are compared with each other. Where there is no `compile_commands.json` but a `build.ninja`, the flags come from Ninja, also those of custom commands. `auxid-migrate` reads such a build too.
 
 ## What it looks like
 

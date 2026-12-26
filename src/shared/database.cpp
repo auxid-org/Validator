@@ -33,6 +33,9 @@ namespace av
     const auto text = MemoryBuffer::getFile(database);
     if (!text)
     {
+      std::set<std::string> files = files_of_ninja(build);
+      if (!files.empty())
+        return files;
       why = database + " is missing. With CMake, configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON";
       return {};
     }

@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from common import CHECKED, CLANG, HARDENED, INCLUDE, SDK
+from common import CHECKED, CLANG, EXE, HARDENED, INCLUDE, SDK
 
 TOOL = pathlib.Path(sys.argv[1])
 FLAGS = " ".join(f'"{f}"' if " " in str(f) else str(f) for f in ["-fno-exceptions", "-fno-rtti", *HARDENED, *CHECKED, INCLUDE, *SDK])
@@ -29,6 +29,7 @@ USE = """auto f() -> int
 FILES = {
     "lib/CMakeLists.txt": CMAKE + """project(shapes CXX)
 add_library(shapes)
+target_compile_features(shapes PUBLIC cxx_std_20)
 target_sources(shapes PUBLIC FILE_SET CXX_MODULES FILES shapes.cppm)
 install(TARGETS shapes EXPORT shapes FILE_SET CXX_MODULES DESTINATION modules)
 install(EXPORT shapes FILE shapes-config.cmake DESTINATION cmake CXX_MODULES_DIRECTORY m)
@@ -95,6 +96,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     (here / "b-other/compile_commands.json").unlink()
     code, out = check("-p", "b-other", "other/other.cpp", "other/own.cpp")
     expect("a build without compile_commands.json, with a custom command", code == 1 and "own.cpp:4" in out and "2 Strict functions checked, 1 error" in out, out)
+    done = run(TOOL.with_name("auxid-migrate" + EXE), "report", "-p=b-other", "--agent")
+    expect("the same for auxid-migrate", done.returncode == 0 and "in 2 files" in done.stdout, done.stdout + done.stderr)
     code, out = check("-p", "b-app", "-p", "nowhere", "app/use.cpp")
     expect("a build that is not there", code == 2 and "nowhere has no compile_commands.json" in out, out)
     code, out = check("-p", "b-app", "-p", "b-other", "--sanitize", "app/use.cpp")
