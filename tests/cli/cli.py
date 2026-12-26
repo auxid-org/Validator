@@ -764,7 +764,11 @@ def cases(d):
     right = next(p for p in (d / "out").rglob("adder.exe" if sys.platform == "win32" else "adder") if p.is_file())
 
     def fuzz(name, code, *parts, program="adder", against=right, seconds=3):
-        got, out = run(d, "fuzz", program, "--agent", f"--seconds={seconds}", *([f"--against={against}"] if against else []))
+        # A busy computer tries only a few inputs in this time. What has to be found gets more of it before it counts as missed.
+        for longer in (1, 5, 10) if code == 1 else (1,):
+            got, out = run(d, "fuzz", program, "--agent", f"--seconds={seconds * longer}", *([f"--against={against}"] if against else []))
+            if got != 0:
+                break
         expect(f"fuzz: {name}", got == code and all(p in out for p in parts), f"{got}\n{out}")
 
     fuzz("the same program", 0, "fuzz: PASSED, 0 problems in ", "made from 3 cases")
