@@ -86,9 +86,12 @@ namespace av
 
     raw_ostream &out = outs();
     const size_t errors = results.diagnostics.size() - warnings;
+    // Without a profile no code is checked, and an agent may read no further than the first word.
+    const bool nothing = results.checked.empty() && report.skipped != 0;
     out << "validator: "
         << (!report.incomplete.empty()     ? "INCOMPLETE"
             : errors != 0 || report.failed ? "FAILED"
+            : nothing                      ? "NOTHING CHECKED"
                                            : "PASSED")
         << ", " << counted(errors, "error") << ", " << counted(warnings, "warning") << ", "
         << counted(results.checked.size(), "Strict function") << " checked";

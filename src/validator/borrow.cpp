@@ -34,6 +34,9 @@
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Lex/Lexer.h>
 
+#include <llvm/ADT/ScopeExit.h>
+#include <llvm/Support/SaveAndRestore.h>
+
 #include <functional>
 #include <memory>
 
@@ -2032,6 +2035,7 @@ namespace av
       Place place;
       bool write;
       SourceLocation loc;
+      bool lent = false; // It was only given to a call that has not started yet, and that waits for all arguments.
     };
 
     struct Mentions;
@@ -2102,6 +2106,7 @@ namespace av
       const VarDecl *m_declaring = nullptr;
       std::vector<std::string> m_region_names;
       std::vector<Access> m_log;
+      bool m_lending = false;
 
       // A loop or a switch, which `break` and `continue` leave.
       struct Breaks
@@ -2429,7 +2434,7 @@ namespace av
       // For the unsequenced check, an access through a reference is also an access to what it refers to.
       auto log_access(const Place &p, bool write, SourceLocation loc) -> void
       {
-        m_log.push_back({p, write, loc});
+        m_log.push_back({p, write, loc, m_lending});
         if (p.deref)
           log_through(m_state.values[p.root].outer, write, loc, p.root);
       }
@@ -2549,6 +2554,7 @@ namespace av
                        "an AU_INVARIANT says that '" + r.promised->getNameAsString() +
                            "' is never empty, and this could empty it. Only assign a new value that is not empty");
         need_settled(r, loc);
+        const llvm::SaveAndRestore lending(m_lending, true);
         if (mut)
           make_mutable(r, loc);
         else
@@ -3040,6 +3046,22 @@ namespace av
                                                                                                    : Order::Open;
       }
 
+      static auto changes(const Access &a) -> bool
+      {
+        return a.write && !a.lent;
+      }
+
+      // Whether evaluating this runs no function, so that nothing has used what it lends.
+      static auto only_names(const Expr *e) -> bool
+      {
+        const auto *cast = dyn_cast<CastExpr>(e);
+        const auto *u = dyn_cast<UnaryOperator>(e);
+        return isa<DeclRefExpr, MemberExpr, CXXThisExpr, MaterializeTemporaryExpr>(e) ||
+               (u && (u->getOpcode() == UO_AddrOf || u->getOpcode() == UO_Deref)) ||
+               (cast && cast->getCastKind() != CK_UserDefinedConversion &&
+                cast->getCastKind() != CK_ConstructorConversion);
+      }
+
       // Evaluates operands, and reports it if the result depends on an order that C++ leaves open.
       template<typename F> auto unordered(size_t n, const Stmt *at, F &&each, Order order = Order::Open) -> void
       {
@@ -3059,7 +3081,7 @@ namespace av
         for (size_t i = order == Order::FirstFirst ? 1 : 0; i < n; ++i)
           for (size_t a = starts[i]; a < starts[i + 1]; ++a)
             for (size_t b = starts[i + 1]; b < m_log.size(); ++b)
-              if ((m_log[a].write || m_log[b].write) && overlaps(m_log[a].place, m_log[b].place))
+              if ((changes(m_log[a]) || changes(m_log[b])) && overlaps(m_log[a].place, m_log[b].place))
               {
                 m_unit.error(at->getBeginLoc(), "unsequenced",
                              "'" + describe(m_log[a].place) +
@@ -3340,14 +3362,17 @@ namespace av
                      "'" + r->getQualifiedNameAsString() + "' is made to be thrown, and Strict code may not throw");
         if (is_foreign_numbers(r))
           m_unit.foreign_types.insert(r->getDefinition());
+        else if (!is_known(r) && !in_std(r))
+          return bad("unknown-library", "'" + r->getQualifiedNameAsString() +
+                                            "' comes from a system header, and the validator does not know what it "
+                                            "leads to. Keep it inside a small trusted class or function");
         else if (!is_known(r))
           return bad("unknown-library", "'" + r->getQualifiedNameAsString() +
                                             "' is not in the validator's model of the standard library" +
-                                            (!in_std(r)                      ? ""
-                                             : has_hidden_rules(std_name(r)) ? ", and its type does not show the rules "
-                                                                               "for using it"
-                                                                             : ", and it may point to something that "
-                                                                               "its type does not show"));
+                                            (has_hidden_rules(std_name(r)) ? ", and its type does not show the rules "
+                                                                             "for using it"
+                                                                           : ", and it may point to something that "
+                                                                             "its type does not show"));
       }
       else if (p != Profile::Strict && p != Profile::Trusted && !trusted_reason(r))
         return bad("unchecked-call", "'" + r->getQualifiedNameAsString() + "' is defined in a " +
@@ -3474,6 +3499,12 @@ namespace av
       m_visited.insert(e);
       e = e->IgnoreParens();
       m_visited.insert(e);
+      const auto log = m_log.size();
+      const auto used = llvm::make_scope_exit([&] {
+        if (!only_names(e))
+          for (size_t i = log; i < m_log.size(); ++i)
+            m_log[i].lent = false;
+      });
 
       if (isa<IntegerLiteral, CXXBoolLiteralExpr, ConceptSpecializationExpr, CharacterLiteral, FloatingLiteral,
               UnaryExprOrTypeTraitExpr, TypeTraitExpr, SizeOfPackExpr, CXXScalarValueInitExpr, ImplicitValueInitExpr>(
@@ -3500,8 +3531,8 @@ namespace av
                         "that the validator knows");
         return {};
       }
-      else if (auto used = uses_position(e))
-        return std::move(*used);
+      else if (auto position = uses_position(e))
+        return std::move(*position);
       // Made by the compiler, so its text is a constant that is never gone. fmt::runtime makes one that borrows.
       if (const auto *c = dyn_cast<ConstantExpr>(e);
           c && c->isImmediateInvocation() && is_format_string(record_of(c->getType())))
@@ -9201,6 +9232,16 @@ namespace av
         return;
       }
       unsupported(s, std::string("this statement (") + s->getStmtClassName() + ")");
+      if (const auto *t = dyn_cast<SEHTryStmt>(s))
+      {
+        // It is refused anyway. Saying that a value is missing after it would only be confusing.
+        const auto returns = [](const CompoundStmt *b) {
+          return b && !b->body_empty() && isa<ReturnStmt>(b->body_back());
+        };
+        const SEHExceptStmt *handler = t->getExceptHandler();
+        if (returns(t->getTryBlock()) && (!handler || returns(handler->getBlock())))
+          m_state.reachable = false;
+      }
     }
 
     auto Checker::declare_params() -> bool

@@ -177,6 +177,61 @@ auto pick(const Node &n) -> int
   return n.left ? pick(*n.left) : at; // expect: recursion
 }
 
+// The helper counts what it wrote, and nothing here asks whether that is too much.
+class Writer
+{
+public:
+  auto full() const -> bool
+  {
+    return m_cells > MOST;
+  }
+
+  auto write(const Node &n) -> bool
+  {
+    if (!grow())
+      return false;
+    return !n.left || write(*n.left); // expect: recursion
+  }
+
+private:
+  auto grow() -> bool
+  {
+    m_cells ^= 0;
+    ++m_cells;
+    return m_cells != 0;
+  }
+
+  unsigned m_cells = 0;
+};
+
+// The number decides something here, but it does not end anything.
+class Blocks
+{
+public:
+  auto write(const Node &n) -> bool
+  {
+    if (!grow(8))
+      return false;
+    return !n.left || write(*n.left); // expect: recursion
+  }
+
+private:
+  auto grow(unsigned size) -> bool
+  {
+    if (m_used > 32 && size < 100)
+    {
+      m_used = 0;
+      ++m_blocks;
+    }
+    m_used ^= 0;
+    m_used++;
+    return m_blocks != 0 || m_used != 0;
+  }
+
+  unsigned m_used = 0;
+  unsigned m_blocks = 0;
+};
+
 // Another large number is not the limit.
 constexpr int MOST_VALUE = 50000;
 auto add_small(const Node &n) -> int
@@ -255,6 +310,26 @@ private:
 
   int m_depth = 0;
   int m_other = 0;
+};
+
+// The call is inside the comparison.
+class Inside
+{
+public:
+  auto value() -> int
+  {
+    int result = 0;
+    if (m_depth < MOST)
+    {
+      ++m_depth;
+      result = value();
+      --m_depth;
+    }
+    return result;
+  }
+
+private:
+  int m_depth = 0;
 };
 
 auto sorted(std::span<const int> v) -> bool

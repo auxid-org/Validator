@@ -327,3 +327,48 @@ auto uses_declared_twice(const char *p) -> int
 {
   return declared_twice(p); // expect: raw-pointer
 }
+
+// Nothing runs in these constructors, so `x{}` never makes the compiler write their body. The promise counts anyway.
+class Exclusive
+{
+protected:
+  AU_NEEDS_TRUSTED("only one at a time") constexpr Exclusive() = default;
+};
+
+class NoPromise final : public Exclusive
+{
+public:
+  constexpr NoPromise() = default;
+};
+
+class WithPromise final : public Exclusive
+{
+public:
+  AU_TRUSTED("really only one at a time") constexpr WithPromise() {}
+};
+
+template<typename L> class Holds
+{
+public:
+  constexpr Holds() = default;
+
+private:
+  L m_lock{}; // expect: needs-trusted expect: needs-trusted
+};
+
+struct HasOne
+{
+  NoPromise one;
+};
+
+auto zeroed() -> void
+{
+  const NoPromise a{}; // expect: needs-trusted
+  const Holds<NoPromise> b; // expect: needs-trusted
+  const Holds<HasOne> c{}; // expect: needs-trusted
+  const Holds<WithPromise> fine{};
+  static_cast<void>(a);
+  static_cast<void>(b);
+  static_cast<void>(c);
+  static_cast<void>(fine);
+}

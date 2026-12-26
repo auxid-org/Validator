@@ -39,13 +39,43 @@ namespace av
       bool trusted = false;
     };
 
+    // An `if` that compares with a limit and goes on either way. It only ends the recursion if it is around it.
+    struct Choice
+    {
+      const ValueDecl *compared = nullptr;
+      const IfStmt *at = nullptr;
+    };
+
     struct Function
     {
       std::vector<Call> calls;
+      std::vector<Choice> choices;
       std::set<const ValueDecl *> compared;         // Parameters and members that are compared with a limit,
       std::map<const ValueDecl *, int64_t> too_far; // with one that is too high,
       std::set<const ValueDecl *> counted;          // and those that are counted up or down.
     };
+
+    // Whether nothing after this statement runs.
+    auto leaves(const Stmt *s) -> bool
+    {
+      if (!s)
+        return false;
+      if (const auto *a = dyn_cast<AttributedStmt>(s))
+        return leaves(a->getSubStmt());
+      if (const auto *c = dyn_cast<CompoundStmt>(s))
+        return llvm::any_of(c->body(), leaves);
+      if (const auto *i = dyn_cast<IfStmt>(s))
+        return leaves(i->getThen()) && leaves(i->getElse());
+      if (const auto *e = dyn_cast<Expr>(s))
+      {
+        e = e->IgnoreParenImpCasts();
+        if (const auto *clean = dyn_cast<ExprWithCleanups>(e))
+          e = clean->getSubExpr()->IgnoreParenImpCasts();
+        const auto *c = dyn_cast<CallExpr>(e);
+        return isa<CXXThrowExpr>(e) || (c && c->getDirectCallee() && c->getDirectCallee()->isNoReturn());
+      }
+      return isa<ReturnStmt, BreakStmt, ContinueStmt, GotoStmt>(s);
+    }
 
     class Reader : public RecursiveASTVisitor<Reader>
     {
@@ -67,6 +97,19 @@ namespace av
         const bool go_on = RecursiveASTVisitor::TraverseAttributedStmt(s);
         m_trusted = was;
         return go_on;
+      }
+
+      auto TraverseIfStmt(IfStmt *s) -> bool
+      {
+        const IfStmt *was = std::exchange(m_choice, leaves(s->getThen()) || leaves(s->getElse()) ? nullptr : s);
+        TraverseStmt(s->getCond());
+        m_choice = was;
+        TraverseStmt(s->getInit());
+        if (VarDecl *v = s->getConditionVariable())
+          TraverseDecl(v);
+        TraverseStmt(s->getThen());
+        TraverseStmt(s->getElse());
+        return true;
       }
 
       auto VisitCallExpr(CallExpr *e) -> bool
@@ -113,6 +156,7 @@ namespace av
       Unit &m_unit;
       Function &m_function;
       bool m_trusted = false;
+      const IfStmt *m_choice = nullptr; // The one whose condition is being read, if it goes on either way.
 
       auto count(const Expr *e) -> void;
       auto compare(const Expr *e, const Expr *with) -> void;
@@ -188,7 +232,12 @@ namespace av
       if (n < LEAST_LIMIT || n > NO_LIMIT)
         return;
       if (const ValueDecl *d = origin(e, changed); d && n <= MOST_LIMIT)
-        m_function.compared.insert(d);
+      {
+        if (m_choice)
+          m_function.choices.push_back({d, m_choice});
+        else
+          m_function.compared.insert(d);
+      }
       else if (d)
         m_function.too_far.emplace(d, n.getExtValue());
     }
@@ -265,26 +314,6 @@ namespace av
         }
       }
 
-    // What is compared with a limit further on counts here too.
-    std::set<const ValueDecl *> limited;
-    for (const auto &[_, f] : all)
-      limited.insert(f.compared.begin(), f.compared.end());
-    for (bool more = true; more;)
-    {
-      more = false;
-      for (const auto &[_, f] : all)
-        for (const Call &c : f.calls)
-          if (const auto to = all.find(c.to); to != all.end())
-            for (unsigned i = 0; i < std::min<size_t>(c.args.size(), c.to->getNumParams()); ++i)
-            {
-              const FunctionDecl *body = c.to->getDefinition();
-              bool changed = false;
-              const ValueDecl *from = origin(c.args[i], changed);
-              if (from && body && limited.count(body->getParamDecl(i)) != 0 && limited.insert(from).second)
-                more = true;
-            }
-    }
-
     const auto reaches = [&](const FunctionDecl *from, const FunctionDecl *to) {
       std::set<const FunctionDecl *> seen = {from};
       std::vector<const FunctionDecl *> open = {from};
@@ -303,10 +332,46 @@ namespace av
       return false;
     };
 
+    for (auto &[owner, f] : all)
+      for (const Choice &c : f.choices)
+      {
+        Function inside;
+        Reader(unit, inside).TraverseStmt(const_cast<Stmt *>(c.at->getThen()));
+        Reader(unit, inside).TraverseStmt(const_cast<Stmt *>(c.at->getElse()));
+        if (llvm::any_of(inside.calls, [&](const Call &call) { return call.to == owner || reaches(call.to, owner); }))
+          f.compared.insert(c.compared);
+      }
+
+    // What is compared with a limit further on counts here too.
+    std::map<const ValueDecl *, std::set<const FunctionDecl *>> limited; // And where.
+    for (const auto &[owner, f] : all)
+      for (const ValueDecl *d : f.compared)
+        limited[d].insert(owner);
+    for (bool more = true; more;)
+    {
+      more = false;
+      for (const auto &[owner, f] : all)
+        for (const Call &c : f.calls)
+          if (const auto to = all.find(c.to); to != all.end())
+            for (unsigned i = 0; i < std::min<size_t>(c.args.size(), c.to->getNumParams()); ++i)
+            {
+              const FunctionDecl *body = c.to->getDefinition();
+              bool changed = false;
+              const ValueDecl *from = origin(c.args[i], changed);
+              if (from && body && limited.count(body->getParamDecl(i)) != 0 && limited[from].insert(owner).second)
+                more = true;
+            }
+    }
+
     const auto has_limit = [&](const FunctionDecl *in, const Call &c) {
       const Function &f = all[in];
       const auto counts_to_limit = [&](const Function &x) {
-        return llvm::any_of(x.counted, [&](const ValueDecl *d) { return isa<FieldDecl>(d) && limited.count(d) != 0; });
+        // Other functions can compare the same member for their own reasons.
+        return llvm::any_of(x.counted, [&](const ValueDecl *d) {
+          const auto where = isa<FieldDecl>(d) ? limited.find(d) : limited.end();
+          return where != limited.end() &&
+                 llvm::any_of(where->second, [&](const FunctionDecl *by) { return by == in || reaches(in, by); });
+        });
       };
       if (c.trusted || counts_to_limit(f))
         return true;

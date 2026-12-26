@@ -51,3 +51,48 @@ auto arguments(std::vector<std::string> v) -> void
 {
   set(v[0], grow(v)); // expect: unsequenced expect: invalidated-borrow
 }
+
+struct Links
+{
+  int next = 0;
+  int size = 0;
+};
+
+auto link(int next, Links &all) -> void
+{
+  all.next = next;
+}
+
+auto change(Links &all) -> int
+{
+  all.next = 1;
+  return 2;
+}
+
+// The call starts after all arguments are there, so giving the object to it changes nothing yet.
+auto given_and_read(Links &all) -> void
+{
+  link(all.next, all);
+  link(all.size, all);
+}
+
+auto changed_and_read(Links &all) -> int
+{
+  link(change(all), all);
+  return change(all) ^ all.next; // expect: unsequenced
+}
+
+auto read_and_changed(Links &all) -> int
+{
+  return all.next ^ change(all); // expect: unsequenced
+}
+
+auto also_as_arguments(int a, int b) -> int
+{
+  return a ^ b;
+}
+
+auto both_change(Links &all) -> int
+{
+  return also_as_arguments(change(all), all.next); // expect: unsequenced
+}

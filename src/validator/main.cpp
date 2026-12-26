@@ -1217,8 +1217,10 @@ auto main(int argc, const char **argv) -> int
   if (!g_json && !g_agent)
   {
     const unsigned errors = results.errors();
-    llvm::outs() << (ok ? av::paint(av::Color::Green, "PASSED") : av::paint(av::Color::Red, "FAILED")) << ": "
-                 << results.checked.size() << " Strict functions checked, " << errors << " errors"
+    llvm::outs() << (!ok                                       ? av::paint(av::Color::Red, "FAILED")
+                     : results.checked.empty() && skipped != 0 ? av::paint(av::Color::Yellow, "NOTHING CHECKED")
+                                                               : av::paint(av::Color::Green, "PASSED"))
+                 << ": " << results.checked.size() << " Strict functions checked, " << errors << " errors"
                  << (ok || errors != 0    ? ""
                      : command == "prove" ? ", but not everything is proven"
                                           : ", but the Lean files are not up to date")

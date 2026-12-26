@@ -188,6 +188,31 @@ namespace av
       return out;
     }
 
+    // The same for a constructor that has no body, because it does nothing. That is what `X x{}` leaves of one that is
+    // defaulted. But the promises of its bases and members count all the same.
+    auto read_trivial(const CXXConstructorDecl *f) -> Body
+    {
+      Body out;
+      const auto add = [&](QualType t) {
+        const CXXRecordDecl *c = t->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+        if (!c || !c->hasDefinition())
+          return;
+        for (const CXXConstructorDecl *d : c->getDefinition()->ctors())
+          if (!d->isDefaultConstructor() || d->isDeleted())
+            continue;
+          else if (caller_promise(d))
+            out.hidden.push_back(d);
+          else
+            out.calls.push_back(d);
+      };
+      for (const CXXBaseSpecifier &b : f->getParent()->bases())
+        add(b.getType());
+      for (const FieldDecl *m : f->getParent()->fields())
+        if (!trusted_reason(m))
+          add(m->getType());
+      return out;
+    }
+
     // The marked constructors that run inside `f` without the author of `f` knowing.
     auto hidden_in(Unit &unit, const FunctionDecl *f) -> std::vector<const CXXConstructorDecl *>
     {
@@ -203,6 +228,16 @@ namespace av
         const FunctionDecl *g = open.back();
         open.pop_back();
         const FunctionDecl *def = nullptr;
+        if (const auto *c = dyn_cast<CXXConstructorDecl>(g);
+            c && !g->hasBody() && is_implied(c) && c->isDefaultConstructor() && !c->isDeleted())
+        {
+          if (!seen.insert(c->getCanonicalDecl()).second || unit.profile_of(c) == Profile::Trusted)
+            continue;
+          Body body = read_trivial(c);
+          llvm::append_range(out, body.hidden);
+          llvm::append_range(open, body.calls);
+          continue;
+        }
         // Only a template, or something in one, can meet a type that its author did not know. And nobody wrote the
         // constructors that the compiler makes.
         if (!g->hasBody(def) || !(def->isTemplateInstantiation() || is_implied(def)) || !seen.insert(def).second)

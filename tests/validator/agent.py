@@ -65,6 +65,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     code, out, _ = check(d)
     expect("clean", code == 0 and out == "validator: PASSED, 0 errors, 0 warnings, 1 Strict function checked\n", out)
 
+    (d / "plain.cpp").write_text("auto f() -> int { return 1; }\n")
+    code, out, _ = check(d, files=("plain.cpp",))
+    expect("a file without a profile", code == 0 and out.startswith("validator: NOTHING CHECKED, 0 errors") and "1 file NOT borrow checked" in out, out)
+    # Refused, but it is not missing a value after it.
+    (d / "seh.cpp").write_text("auto f() -> int\n{\n  __try\n  {\n    return 1;\n  }\n  __except (1)\n  {\n    return 2;\n  }\n}\n")
+    code, out, _ = tool(d, "check", "--agent", "--profile=strict", "--compliance=off", "seh.cpp", "--", "-std=c++20",
+                        "--target=x86_64-unknown-windows-msvc", "-fms-extensions")
+    expect("__try", code == 1 and "SEHTryStmt" in out and "missing-return" not in out, out)
+
     a.write_text(GOOD + STALE)
     code, out, _ = check(d)
     lines = out.splitlines()
