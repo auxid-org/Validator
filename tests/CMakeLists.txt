@@ -58,6 +58,8 @@ endforeach()
 
 # Builds Auxid, twice.
 set_tests_properties(cli proofs PROPERTIES TIMEOUT 2400)
+# It runs four provers at a time, and each of them has a limit of three minutes.
+set_tests_properties(proofs PROPERTIES PROCESSORS 4)
 
 # Runs programs hundreds of times, some of them one after the other.
 set_tests_properties(sanitize PROPERTIES TIMEOUT 2400)

@@ -837,3 +837,22 @@ namespace pointers
     return p == c; // expect: unknown-library
   }
 } // namespace pointers
+
+// A class that is only declared here has nothing to look into, also where elements are moved.
+namespace only_declared
+{
+  struct Hidden;
+
+  struct Record
+  {
+    std::shared_ptr<Hidden> hidden;
+    int order{0};
+  };
+
+  auto swapped(std::vector<Record> a, std::vector<Record> b) -> std::size_t
+  {
+    std::swap(a, b);
+    std::sort(a.begin(), a.end(), [](const Record &x, const Record &y) { return x.order < y.order; });
+    return a.size();
+  }
+} // namespace only_declared

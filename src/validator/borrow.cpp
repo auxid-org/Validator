@@ -4536,7 +4536,8 @@ namespace av
       if (const auto *a = dyn_cast<ConstantArrayType>(t.getTypePtr()))
         return moves_plainly(a->getElementType(), seen);
       const CXXRecordDecl *r = record_of(t);
-      if (!r || !seen.insert(t.getTypePtr()).second)
+      // A type without a definition is only named, for example by a std::shared_ptr to it. No element has one inside.
+      if (!r || !r->hasDefinition() || !seen.insert(t.getTypePtr()).second)
         return true;
       const auto inside = [&](QualType x) { return moves_plainly(x, seen); };
       if (in_std(r))
