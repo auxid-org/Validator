@@ -33,7 +33,8 @@ def report(name, ok, detail=""):
 # Auxid ships a copy, so that its users have the macros too.
 copy = ROOT / "libauxid/include/auxid/validator.hpp"
 if copy.exists():
-    report("the copy in Auxid is the same", copy.read_bytes() == (ROOT / "include/auxid/validator.hpp").read_bytes(),
+    # As text, because Git can give a submodule other line ends on Windows.
+    report("the copy in Auxid is the same", copy.read_text() == (ROOT / "include/auxid/validator.hpp").read_text(),
            "copy include/auxid/validator.hpp to Auxid, and update libauxid")
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as made:
         (here / d).mkdir()
     (here / "src/a.cpp").write_text('#include "a.hpp"\n' + LEGACY)
     (here / "include/a.hpp").write_text("#pragma once\ninline int &header() { int x = 1; return x; }\n")
-    line = f"{CLANG} -std=c++20 -Werror -Wall -I../include {INCLUDE} -MD -MF a.d -o a.o -c ../src/a.cpp"
+    line = f'"{CLANG}" -std=c++20 -Werror -Wall -I../include {INCLUDE} -MD -MF a.d -o a.o -c ../src/a.cpp'
     (here / "build/compile_commands.json").write_text(
         json.dumps([{"directory": str(here / "build"), "command": line, "file": "../src/a.cpp"}]))
     code, found, text = check(["--json", "--hints", "-p", "build", "src/a.cpp"], here)

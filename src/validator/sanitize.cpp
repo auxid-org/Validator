@@ -368,13 +368,17 @@ namespace av
       return flags;
     }
 
-    // On Windows, AddressSanitizer is a library next to Clang that programs only find through PATH.
+    // On Windows, AddressSanitizer is a library next to Clang that programs only find through PATH. Visual Studio has
+    // another one, which does not fit. -print-runtime-dir can name a directory without it, so ask for the file.
     auto find_runtime(const std::string &compiler, const std::string &scratch) -> void
     {
 #if defined(_WIN32)
       static const std::string before = std::getenv("PATH") ? std::getenv("PATH") : "";
-      if (run(compiler, {"-print-runtime-dir"}, scratch) == 0)
-        set_env("PATH", StringRef(read(scratch)).trim().str() + ";" + before);
+      if (run(compiler, {"-print-file-name=clang_rt.asan_dynamic-x86_64.dll"}, scratch) != 0)
+        return;
+      const fs::path directory = fs::path(StringRef(read(scratch)).trim().str()).parent_path();
+      if (!directory.empty()) // Clang gives back only the name if it has no such file.
+        set_env("PATH", directory.string() + ";" + before);
 #else
       static_cast<void>(compiler);
       static_cast<void>(scratch);

@@ -43,11 +43,13 @@ set(suites
     validator/tables
 )
 
+# The limits are only for what hangs. The machines of GitHub need several times as long as a desktop computer.
 foreach(path IN LISTS suites)
     get_filename_component(suite "${path}" NAME)
     add_test(NAME ${suite}
              COMMAND Python3::Interpreter "${CMAKE_CURRENT_LIST_DIR}/${path}.py" $<TARGET_FILE:auxid-validator>)
-    set_tests_properties(${suite} PROPERTIES TIMEOUT 300 ENVIRONMENT_MODIFICATION "PYTHONUTF8=set:1")
+    set_tests_properties(${suite} PROPERTIES TIMEOUT 900
+                         ENVIRONMENT_MODIFICATION "PYTHONUTF8=set:1;PYTHONUNBUFFERED=set:1")
     # Some suites also compile code. They need Clang, and use the one that builds the validator if it is.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set_tests_properties(${suite} PROPERTIES ENVIRONMENT "AUXID_CLANG=${CMAKE_CXX_COMPILER}")
@@ -55,10 +57,10 @@ foreach(path IN LISTS suites)
 endforeach()
 
 # Builds Auxid, twice.
-set_tests_properties(cli proofs PROPERTIES TIMEOUT 900)
+set_tests_properties(cli proofs PROPERTIES TIMEOUT 2400)
 
 # Runs programs hundreds of times, some of them one after the other.
-set_tests_properties(sanitize PROPERTIES TIMEOUT 1200)
+set_tests_properties(sanitize PROPERTIES TIMEOUT 2400)
 
 # Without a debugger that may run programs.
 set_tests_properties(debug PROPERTIES SKIP_RETURN_CODE 77)

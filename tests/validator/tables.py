@@ -18,7 +18,8 @@ RULES = ROOT / "src/validator/rules"
 PIN = "+" + (ROOT / "lean-toolchain").read_text().strip()
 bad = []
 if WINDOWS:  # AddressSanitizer is a library next to Clang there, and programs only find it through PATH.
-    os.environ["PATH"] = subprocess.check_output([CLANG, "-print-runtime-dir"], text=True).strip() + ";" + os.environ["PATH"]
+    os.environ["PATH"] = str(pathlib.Path(subprocess.check_output(
+        [CLANG, "-print-file-name=clang_rt.asan_dynamic-x86_64.dll"], text=True).strip()).parent) + ";" + os.environ["PATH"]
 
 
 def run(*command, **options):
