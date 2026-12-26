@@ -120,14 +120,14 @@ FRAMES = [
 
 def frame(case):
     what, flags, refused = case
-    with tempfile.TemporaryDirectory() as t:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         done, _ = check(pathlib.Path(t), "auto f(int a) -> int { return a; }", flags)
     return "" if done.stdout.count("[stack-probes]") == done.returncode == int(refused) else f"{what}: {done.stdout}{done.stderr}"
 
 
 def loop(case):
     what, source, refused = case
-    with tempfile.TemporaryDirectory() as t:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         d = pathlib.Path(t)
         with_flag, _ = check(d, source, [])
         without, _ = check(d, source, ["-ffinite-loops"])
@@ -146,7 +146,7 @@ def check(d, source, flags):
 
 def wrong(case):
     needs, source, args = case
-    with tempfile.TemporaryDirectory() as t:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         d = pathlib.Path(t)
         done, count = check(d, source, [])
         named = re.search(r"Add -fsanitize=(\S+)", done.stdout)
@@ -168,14 +168,14 @@ def wrong(case):
 
 
 def fine(source):
-    with tempfile.TemporaryDirectory() as t:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         done, count = check(pathlib.Path(t), source, [])
     return f"{source}: {done.stdout}{done.stderr}" if done.returncode or count else ""
 
 
 def build(case):
     what, source, flags, refused = case
-    with tempfile.TemporaryDirectory() as t:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         done, count = check(pathlib.Path(t), source, flags)
     return "" if (done.returncode, count) == (int(refused), int(refused)) else f"{what}: {done.stdout}{done.stderr}"
 

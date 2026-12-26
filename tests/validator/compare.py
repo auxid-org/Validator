@@ -61,7 +61,7 @@ def check(cmd, **kw):
     return done.stdout
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     tmp = pathlib.Path(tmp).resolve()
     cpp = ["#include <csetjmp>", "#include <csignal>", "#include <cstdio>", "#include <optional>",
            "#include <type_traits>", "#include <cstdint>"]

@@ -142,7 +142,7 @@ def check_files(name, d, files, out):
         expect(f"{name}: {file}", got == written(text), first + "\n" + out)
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     top = pathlib.Path(tmp)  # Often behind a symbolic link, so files have two names.
     ALL = {"src/text.h": TEXT_H, "src/text.cpp": TEXT_CPP, "src/line.h": LINE,
            "src/main.cpp": MAIN.replace("int line();\n", '#include "line.h"\n').replace(

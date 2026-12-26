@@ -11,8 +11,10 @@
 
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/CommandLine.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/StringSaver.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -29,6 +31,24 @@ using llvm::StringRef;
 
 namespace av
 {
+  auto is_own_header(StringRef path) -> bool
+  {
+    return StringRef(llvm::sys::path::convert_to_slash(path)).ends_with("auxid/validator.hpp");
+  }
+
+  auto split_command(StringRef command) -> std::vector<std::string>
+  {
+    llvm::BumpPtrAllocator memory;
+    llvm::StringSaver saver(memory);
+    llvm::SmallVector<const char *> words;
+#if defined(_WIN32)
+    llvm::cl::TokenizeWindowsCommandLine(command, saver, words);
+#else
+    llvm::cl::TokenizeGNUCommandLine(command, saver, words);
+#endif
+    return {words.begin(), words.end()};
+  }
+
   auto shorten(const std::string &file) -> std::string
   {
     std::error_code failed;
@@ -37,6 +57,11 @@ namespace av
     if (failed || path.empty())
       return file;
     return StringRef(path).starts_with(here) ? path.substr(here.size()) : path;
+  }
+
+  auto is_outside(StringRef file) -> bool
+  {
+    return file.starts_with("/") || (file.size() > 1 && file[1] == ':');
   }
 
   auto is_in(StringRef file, const std::vector<std::string> &places) -> bool
@@ -136,5 +161,49 @@ namespace av
       return llvm::sys::fs::can_execute(program) ? std::optional(program) : std::nullopt;
     const auto found = llvm::sys::findProgramByName(program);
     return found ? std::optional(*found) : std::nullopt;
+  }
+
+#if defined(_WIN32)
+  auto wait_limited(const llvm::sys::ProcessInfo &started, unsigned seconds, std::string *why) -> int
+  {
+    // What is in a job stays together: everything that the program starts from now on is in it too.
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job && AssignProcessToJobObject(job, started.Process) &&
+        WaitForSingleObject(started.Process, seconds * 1000) == WAIT_TIMEOUT)
+    {
+      TerminateJobObject(job, 1);
+      // Their files are only closed once they are really gone.
+      JOBOBJECT_BASIC_ACCOUNTING_INFORMATION left = {};
+      for (int i = 0; i < 500; ++i)
+      {
+        if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &left, sizeof(left), nullptr) ||
+            left.ActiveProcesses == 0)
+          break;
+        Sleep(10);
+      }
+      static_cast<void>(llvm::sys::Wait(started, std::nullopt));
+      CloseHandle(job);
+      if (why)
+        *why = "Child timed out";
+      return -2;
+    }
+    if (job)
+      CloseHandle(job);
+    return llvm::sys::Wait(started, seconds, why).ReturnCode;
+  }
+#endif
+
+  auto run_limited(StringRef program, llvm::ArrayRef<StringRef> args,
+                   llvm::ArrayRef<std::optional<StringRef>> redirects, unsigned seconds, std::string *why) -> int
+  {
+#if defined(_WIN32)
+    if (seconds != 0)
+    {
+      bool failed = false;
+      const auto started = llvm::sys::ExecuteNoWait(program, args, std::nullopt, redirects, 0, why, &failed);
+      return failed ? -1 : wait_limited(started, seconds, why);
+    }
+#endif
+    return llvm::sys::ExecuteAndWait(program, args, std::nullopt, redirects, seconds, 0, why);
   }
 } // namespace av

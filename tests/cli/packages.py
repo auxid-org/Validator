@@ -62,7 +62,7 @@ namespace tiny
 }
 """
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     d = pathlib.Path(tmp).resolve()
     source = d / "tiny.git"
     (source / "src/modules").mkdir(parents=True)

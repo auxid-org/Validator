@@ -58,7 +58,7 @@ auto both() noexcept -> int
 {
   const auto one = [](int n) -> int { return n; }; // noted
   const auto two = [](int n) noexcept -> int { return n; };
-  return one(1) + two(2) + twice(3) + static_cast<int>(twice(4L));
+  return one(1) + two(2) + twice(3) + static_cast<int>(twice(4LL));
 }
 
 AU_TRUSTED("only adds") auto add(int a, int b) -> int // noted

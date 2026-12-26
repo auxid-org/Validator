@@ -103,7 +103,7 @@ namespace
     for (const std::string &f : all)
     {
       const std::string name = shorten(f);
-      if (StringRef(name).ends_with(".c") || StringRef(name).starts_with("/") || is_below(name, p.build) ||
+      if (StringRef(name).ends_with(".c") || av::is_outside(name) || is_below(name, p.build) ||
           av::is_in(name, p.exclude) || av::is_in(name, p.believe))
         continue;
       bool in = wanted.empty();
@@ -229,6 +229,10 @@ namespace
   // Runs a program once in LLDB, and prints the answer to one question.
   auto debug(Args given) -> int
   {
+#if defined(_WIN32)
+    if (!given.empty())
+      return fail("'auxid debug' does not work on Windows yet");
+#endif
     if (given.empty() || (given[0] != "why" && given[0] != "hang" && given[0] != "who"))
       return debug_usage();
     const std::string ask = given[0];
@@ -373,11 +377,13 @@ namespace
     line(!git.empty(), false, "git", git.empty() ? "only for 'auxid new' and --since" : git);
     const std::string lean = version("lean", {"--version"});
     line(!lean.empty(), false, "Lean", lean.empty() ? "only for proofs. See https://lean-lang.org" : lean);
+#if !defined(_WIN32) // 'auxid debug' does not work there yet.
     const std::string lldb = find_lldb();
     line(!lldb.empty() && may_debug(), false, "LLDB",
          lldb.empty()  ? "only for 'auxid debug'"
          : may_debug() ? lldb
                        : NO_DEBUGGING);
+#endif
     sys::fs::remove(log);
 
     std::string why;

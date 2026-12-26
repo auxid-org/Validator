@@ -88,7 +88,7 @@ auto t11(std::string &s) -> void
       *it = 'b';
 }
 
-auto t12(const std::vector<int> &v) -> long
+auto t12(const std::vector<int> &v) -> std::ptrdiff_t
 {
   const auto it = std::max_element(v.begin(), v.end());
   return it - v.begin();
@@ -198,7 +198,7 @@ auto t23(const std::vector<std::vector<int>> &v) -> int
   return n;
 }
 
-auto t24(const std::vector<std::string> &v) -> long
+auto t24(const std::vector<std::string> &v) -> std::ptrdiff_t
 {
   return std::count(v.begin(), v.end(), "abc");
 }

@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from common import HARDENED, INCLUDE, PROBES, ROOT, SDK
+from common import HARDENED, INCLUDE, PROBES, ROOT, SDK, remove_tree
 
 TOOL = pathlib.Path(sys.argv[1]).resolve()
 FLAGS = ["-std=c++20", "-fno-exceptions", "-fno-rtti", INCLUDE, *HARDENED, *PROBES, *SDK]
@@ -57,7 +57,7 @@ EMPTY = "auto g{0}(const std::unique_ptr<int> &p) -> int\n{{\n  return *p;\n}}\n
 STALE = "auto h(std::vector<int> &v) -> int\n{\n  const int &r = v[0];\n  v.clear();\n  return r;\n}\n"
 UNSAID = "auto k(const std::string &a, const std::string &b) -> const std::string &\n{\n  return a.empty() ? b : a;\n}\n"
 
-with tempfile.TemporaryDirectory() as d:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     d = pathlib.Path(d).resolve()
     a = d / "a.cpp"
 
@@ -180,7 +180,7 @@ AU_TRUSTED("reads one number") auto read(const int &p) -> int
     git("add", ".")
     silenced_first = check(d, "--since=HEAD")
     expect("nothing but added files", 'new since HEAD: AU_TRUSTED("reads one number")' in silenced_first[1], str(silenced_first))
-    shutil.rmtree(d / ".git")
+    remove_tree(d / ".git")
     shutil.move(d / "git-before", d / ".git")
     code, out, _ = check(d, "--since=nothing")
     expect("unknown commit", code == 2 and "INCOMPLETE" in out and "changes could not be read" in out, out)

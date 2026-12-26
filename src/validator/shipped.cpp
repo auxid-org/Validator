@@ -13,6 +13,7 @@
 // themselves stand for may differ.
 
 #include "common.hpp"
+#include "system.hpp"
 
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Frontend/CompilerInstance.h>
@@ -54,7 +55,7 @@ namespace av
     {
       loc = sm.getExpansionLoc(loc);
       const auto file = sm.getFileEntryRefForID(sm.getFileID(loc));
-      if (!file || sm.isInSystemHeader(loc) || file->getName().ends_with("auxid/validator.hpp"))
+      if (!file || sm.isInSystemHeader(loc) || is_own_header(file->getName()))
         return "";
       return file->getName().str();
     }
@@ -104,7 +105,7 @@ namespace av
           body += (body.empty() ? "" : " ") + pp.getSpelling(t);
         const auto file = sm.getFileEntryRefForID(sm.getFileID(sm.getExpansionLoc(name.getLocation())));
         if (StringRef(of).starts_with("AU_"))
-          seen.macros[of].push_back({body, file && file->getName().ends_with("auxid/validator.hpp")});
+          seen.macros[of].push_back({body, file && is_own_header(file->getName())});
         else
           add(name.getLocation(), "#define " + of + " " + body);
       }

@@ -139,7 +139,7 @@ int main()
                              "  return shape.size() == 2 && geo::plain(1) == 1 ? 0 : 1;\n}\n",
 }
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     d = pathlib.Path(tmp).resolve() / "Small"
     for name, text in FILES.items():
         (d / name).parent.mkdir(parents=True, exist_ok=True)

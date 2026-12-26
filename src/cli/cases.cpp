@@ -9,6 +9,7 @@
 #include "cases.hpp"
 
 #include "paint.hpp"
+#include "system.hpp"
 
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallVector.h>
@@ -344,12 +345,24 @@ namespace cli
 #endif
     }
 
+    // On Windows, programs write "\r\n" for every line break, and so do editors and Git.
+    auto read_lines(const std::string &path) -> std::optional<std::string>
+    {
+      std::optional<std::string> text = read(path);
+#if defined(_WIN32)
+      if (text)
+        for (size_t at = 0; (at = text->find("\r\n", at)) != std::string::npos; ++at)
+          text->erase(at, 1);
+#endif
+      return text;
+    }
+
     // sys::Wait with a limit waits for any program after it stopped this one, and then the others that run at the same
     // time are lost. So this looks again and again.
     auto wait_for(const sys::ProcessInfo &process, unsigned seconds, std::string &why, bool &endless) -> int
     {
 #ifdef _WIN32
-      const int code = sys::Wait(process, seconds, &why).ReturnCode;
+      const int code = av::wait_limited(process, seconds, &why);
       endless = code < 0 && StringRef(why).contains("timed out");
       return code;
 #else
@@ -425,8 +438,8 @@ namespace cli
     m_process = sys::ProcessInfo();
     m_outcome.why = why;
     m_outcome.crashed = m_outcome.code < -1 && !m_outcome.endless;
-    m_outcome.out = read((m_dir / "out").string()).value_or("");
-    m_outcome.err = read((m_dir / "err").string()).value_or("");
+    m_outcome.out = read_lines((m_dir / "out").string()).value_or("");
+    m_outcome.err = read_lines((m_dir / "err").string()).value_or("");
     return m_outcome;
   }
 
@@ -435,7 +448,7 @@ namespace cli
     std::vector<Case> all;
     for (const std::string &file : case_files())
     {
-      const auto text = read(file);
+      const auto text = read_lines(file);
       why = text ? "" : file + ": cannot be read";
       std::vector<Case> some = text ? read_cases(file, *text, why) : std::vector<Case>();
       if (!why.empty())
@@ -452,7 +465,7 @@ namespace cli
     size_t untold = 0;
     for (const std::string &file : case_files())
     {
-      const auto text = read(file);
+      const auto text = read_lines(file);
       std::string why = text ? "" : file + ": cannot be read";
       const std::vector<Case> cases = text ? read_cases(file, *text, why) : std::vector<Case>();
       if (!why.empty())

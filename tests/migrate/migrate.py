@@ -60,7 +60,7 @@ int main()
 }
 """
 
-with tempfile.TemporaryDirectory() as d:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     d = pathlib.Path(d).resolve()
     (d / "vendor").mkdir()
     (d / "vendor/vendor.h").write_text("#pragma once\nnamespace vendor { void log(int x); }\n")

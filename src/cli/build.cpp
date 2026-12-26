@@ -833,10 +833,12 @@ namespace cli
         return code;
       if (code == -1)
         return fail("cannot start " + near(program.file, from) + ": " + why);
-      errs() << paint(Color::Red, "auxid: ", true) << program.name << " crashed" << (why.empty() ? "" : ": " + why)
-             << ". To find out where: auxid debug why " << near(program.file, from);
+      errs() << paint(Color::Red, "auxid: ", true) << program.name << " crashed" << (why.empty() ? "" : ": " + why);
+#if !defined(_WIN32) // 'auxid debug' does not work there yet.
+      errs() << ". To find out where: auxid debug why " << near(program.file, from);
       for (const std::string &a : w.rest)
         errs() << " " << a;
+#endif
       errs() << "\n";
       return 134;
     }

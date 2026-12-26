@@ -12,11 +12,13 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from common import CHECKED, CLANG, HARDENED, ROOT, SDK
+from common import CHECKED, CLANG, EXE, HARDENED, ROOT, SDK, WINDOWS
 
 RULES = ROOT / "src/validator/rules"
 PIN = "+" + (ROOT / "lean-toolchain").read_text().strip()
 bad = []
+if WINDOWS:  # AddressSanitizer is a library next to Clang there, and programs only find it through PATH.
+    os.environ["PATH"] = subprocess.check_output([CLANG, "-print-runtime-dir"], text=True).strip() + ";" + os.environ["PATH"]
 
 
 def run(*command, **options):
@@ -40,7 +42,7 @@ def expect(name, ok, detail=""):
         bad.append(f"{name}: {detail[-1500:]}")
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     tmp = pathlib.Path(tmp)
     if "--write" in sys.argv:
         (RULES / "library.txt").write_text(export(tmp))
@@ -48,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with ThreadPoolExecutor() as pool:
         exported = pool.submit(export, tmp)
         built = pool.submit(run, CLANG, "-std=c++23", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-Wno-unused-value",
-                            *HARDENED, *CHECKED, *SDK, ROOT / "tests/validator/rows.cpp", "-o", tmp / "rows")
+                            *HARDENED, *CHECKED, *SDK, ROOT / "tests/validator/rows.cpp", "-o", tmp / f"rows{EXE}")
         text = (RULES / "library.txt").read_text()
         expect("library.txt", exported.result() == text, "it is not what Lean writes for Library.lean. Use --write")
         if built.result().returncode != 0:
@@ -59,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp:
         tables = names["table"]
         says = {f"{cls}::{name}": line[2] for line in lines if line[0] == "members"
                 for cls in (tables if line[1] == "table" else [line[1]]) for name in line[3:]}
-        done = run(tmp / "rows")
+        done = run(tmp / f"rows{EXE}")
         expect("what holds for all", done.returncode == 0, done.stderr)
         here = set(done.stdout.splitlines())
         # A row of all maps and sets has members that some of them do not have.
@@ -69,7 +71,7 @@ with tempfile.TemporaryDirectory() as tmp:
         expect("no row too many", here <= says.keys() | {r for r in here if r.split("::")[0] in names["checksElements"]}, str(here - says.keys()))
 
         def true(row, words):
-            return run(tmp / "rows", row, words)
+            return run(tmp / f"rows{EXE}", row, words)
 
         tried = sorted(here & says.keys())
         for row, done in zip(tried, pool.map(lambda r: true(r, says[r]), tried)):
@@ -88,7 +90,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # The library has to stop these, as the validator relies on it.
         stops = [r for r in tried if r.split("::")[0] not in tables + ["optional"] and r.split("::")[1] in names["needsElement"]] + \
             [f"optional::{n}" for n in names["needsValue"]] + sorted(r for r in here if r.split("::")[0] in names["checksElements"])
-        for row, done in zip(stops, pool.map(lambda r: run(tmp / "rows", "--empty", r), stops)):
+        for row, done in zip(stops, pool.map(lambda r: run(tmp / f"rows{EXE}", "--empty", r), stops)):
             expect(f"{row} on nothing", done.returncode != 0 and "ERROR: AddressSanitizer: heap" not in done.stderr
                    and "stack-buffer" not in done.stderr and "SEGV" not in done.stderr, f"exit {done.returncode}\n{done.stderr}")
 

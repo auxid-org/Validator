@@ -297,7 +297,7 @@ def judge(name, done, code, wanted, place=None):
 
 
 def file_case(name, source, option, code, wanted, place=None):
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         temporary = pathlib.Path(d) / "tmp"
         temporary.mkdir()
         (pathlib.Path(d) / "a.cpp").write_text(source)
@@ -308,7 +308,7 @@ def file_case(name, source, option, code, wanted, place=None):
 
 
 def project_case(name, source, rest, option, code, wanted, place=None, keep=False, folder="with spaces, ü and 日本"):
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         root = pathlib.Path(d).resolve() / folder
         root.mkdir()
         (root / "a.cpp").write_text(source)
@@ -332,7 +332,7 @@ def project_case(name, source, rest, option, code, wanted, place=None, keep=Fals
 
 
 def json_case():
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         (pathlib.Path(d) / "a.cpp").write_text(FREED + MAIN % "f()")
         found = json.loads(tool(["--json", "--sanitize", "a.cpp", "--", *FLAGS], d).stdout)["diagnostics"]
         if [(f["rule"], f["line"], len(f["notes"])) for f in found] != [("sanitizer", 13, 2)]:
@@ -415,6 +415,10 @@ CASES = [
 if WINDOWS:  # It has no ThreadSanitizer.
     CASES = [c for c in CASES if not any("thread" in o for a in c if isinstance(a, list) for o in a)]
     CASES.append((*P, "unreadable directory", CLEAN + MAIN % "f()", TEST, [*ON, "--sanitize-dir=KEEP"], 2, "plain ASCII", None, False, "ü"))
+    # These replace functions of the system, which works another way there. FAILS needs unistd.h.
+    CASES = [c for c in CASES if not any(FAILS in x for x in c if isinstance(x, str)) and not any(o.startswith(("--failures", "--orders")) for a in c if isinstance(a, list) for o in a)]
+    CASES.append((*F, "no failing calls", CLEAN + MAIN % "f()", [*ON, "--failures=5"], 2, "do not work on Windows yet"))
+    CASES.append((*F, "no other orders", CLEAN + MAIN % "f()", ["--orders=5"], 2, "do not work on Windows yet"))
     CASES.append((*F, "no such sanitizer", CLEAN + MAIN % "f()", ["--sanitize=thread"], 2, "does not work on Windows"))
 # On a busy machine, threads hardly ever run at the same time, so --orders finds little. These run by themselves.
 ALONE = [c for c in CASES if any(o.startswith("--orders") for a in c if isinstance(a, list) for o in a)]

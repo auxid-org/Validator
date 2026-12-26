@@ -107,7 +107,7 @@ def compare(name, code, options, directory, errors=False):
     expect(f"{name}: only warnings", all(d["severity"] == "warning" for d in hints), hints)
 
 
-with tempfile.TemporaryDirectory() as made:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as made:
     here = pathlib.Path(made).resolve()
     flags = ["-std=c++20", INCLUDE]
     (here / "legacy.cpp").write_text(LEGACY)

@@ -17,4 +17,4 @@ $ auxid debug who b.total value.cpp:36 ./value
       first 0 -> 1, last 19464 -> 19663
 ```
 
-`--seconds=N` before the program changes the time limit. It exits with 1 if the program crashes, fails or hangs, and with 2 if there is no answer. The program has to be built with `-g`, and best without optimization. On Linux with glibc, `hang` also says who holds the lock that a thread waits for, and names a deadlock. macOS needs developer mode, and `auxid doctor` says if it is off. `who` does not work on macOS yet, because LLDB misses changes there. Nothing of this is tested on Windows.
+`--seconds=N` before the program changes the time limit. It exits with 1 if the program crashes, fails or hangs, and with 2 if there is no answer. The program has to be built with `-g`, and best without optimization. On Linux with glibc, `hang` also says who holds the lock that a thread waits for, and names a deadlock. macOS needs developer mode, and `auxid doctor` says if it is off. `who` does not work on macOS yet, because LLDB misses changes there. On Windows, `auxid debug` does not work yet.

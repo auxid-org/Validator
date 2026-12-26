@@ -113,7 +113,7 @@ if sys.platform == "win32":
     print("0 problems (not on Windows yet)")
     sys.exit()
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     d = pathlib.Path(tmp).resolve() / "Slow"
     for name, text in FILES.items():
         (d / name).parent.mkdir(parents=True, exist_ok=True)

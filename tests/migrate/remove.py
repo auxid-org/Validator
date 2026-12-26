@@ -133,7 +133,7 @@ def run(d, *args):
     return done.returncode, done.stdout + done.stderr
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     top = pathlib.Path(tmp)  # Often behind a symbolic link, so files have two names.
     both = {"src/main.cpp": annotated(MAIN), "src/part.hpp": annotated(PART)}
 

@@ -54,7 +54,7 @@ titles = [l.strip() for l in ask("topics").splitlines() if l.startswith("  ")]
 expect("titles", len(titles) > 40 and all(len(ask(t)) > 40 for t in titles))
 
 # A library that is written to be hard to read. It is the one of the project, and not the one that comes with the tools.
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     d = pathlib.Path(tmp).resolve()
     (d / "libauxid/src/ixx").mkdir(parents=True)
     (d / "auxid.toml").write_text("")

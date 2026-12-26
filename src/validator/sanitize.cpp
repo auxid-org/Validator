@@ -65,8 +65,7 @@ namespace av
       const std::vector<StringRef> refs(args.begin(), args.end());
       std::string why;
       av::start_log(log);
-      const int code = sys::ExecuteAndWait(*found, refs, std::nullopt, {StringRef(), StringRef(log), StringRef(log)},
-                                           seconds, 0, &why);
+      const int code = run_limited(*found, refs, {StringRef(), StringRef(log), StringRef(log)}, seconds, &why);
       if (code < 0)
       {
         std::error_code ec;

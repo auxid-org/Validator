@@ -13,6 +13,9 @@ import time
 VALIDATOR = pathlib.Path(sys.argv[1]).resolve()
 TOOL = VALIDATOR.with_name("auxid" + VALIDATOR.suffix)
 SKIPPED = 77
+if sys.platform == "win32":
+    print("skipped: 'auxid debug' does not work on Windows yet")
+    sys.exit(SKIPPED)
 failures = []
 
 PROGRAMS = {
@@ -205,7 +208,7 @@ def at(program, mark):
     return f"{program}.cpp:{line(program, mark)}"
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     d = pathlib.Path(tmp).resolve()
 
     def ask(*args):

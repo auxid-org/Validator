@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the auxid command: new projects that build and pass, the project file, and what it passes on.
 
-usage: cli.py <auxid-validator>
+usage: cli.py <auxid-validator> [part]
 """
 import pathlib
 import re
@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 
@@ -123,7 +124,7 @@ def project_options(d):
     for args, why in (((), "the name of the project is missing"), (("Name",), "the type of the project is missing"),
                       (("--yes",), "the name of the project is missing"),
                       (("--type=what", "Name"), "there is no type 'what'"), (("executable", "Name", "--license=x"), "there is no license 'x'"),
-                      (("executable", "Name", "--author=a\nb"), "--author: this has to be one line"),
+                      (("executable", "Name", "--author=a b\nc"), "--author: this has to be one line"),
                       (("executable", "Name", "--description=a\\"), "cannot end with a")):
         code, out = run(d, "new", *args)
         expect(f"new {args}", code == 2 and why in out and sorted(d.iterdir()) == before, out)
@@ -175,7 +176,7 @@ def adding(d):
     for where, args, why in ((mod, ("class", "HttpClient2"), "exists already"), (mod, ("source", "x-y"), "cannot be a name"),
                              (mod, ("source", "main"), "taken already"), (mod, ("class", "Class"), "taken already"),
                              (mod, ("class",), "usage:"), (mod, ("thing", "x"), "usage:"), (mod, ("class", "x", "--what"), "usage:"),
-                             (mod, ("class", "x", "--about=a\nb"), "one line"), (d, ("class", "x"), "auxid new")):
+                             (mod, ("class", "x", "--about=a b\nc"), "one line"), (d, ("class", "x"), "auxid new")):
         code, out = run(where, "add", *args)
         expect(f"add {args}", code == 2 and why in out and files(d) == before, out)
     for path, text in ((cmake, "add_library(Other a.cpp)\n"), (mod / "src/modules/Mod.cppm", "export module Else;\n"),
@@ -373,7 +374,7 @@ def real_project(d, kind):
                and out.endswith("tests: FAILED, 3 passed, 1 failed\n") and "\x1b" not in out and "parser" not in out, out)
         test.write_text(test.read_text().replace(", 43,", ", 42,"))
         # Auxid's allocator replaces malloc, and the sanitizers need their own.
-        for kinds in ("address,undefined", "thread"):
+        for kinds in ("address,undefined",) if sys.platform == "win32" else ("address,undefined", "thread"):
             code, out = run(p, "validate", f"--sanitize={kinds}")
             expect(f"the sanitizers {kinds}", code == 0 and "1 tests and 1 cases ran, 0 problems" in out, out)
         # Only one case gets to this mistake, and what it prints is right.
@@ -474,7 +475,7 @@ def settings(d):
     expect("no project file", code == 0 and "3 files were not borrow checked" in out.replace("4 files", "3 files"), out)
     file(validate=strict)
     code, out = run(p, "validate")
-    expect("the profile", code == 1 and "other/old.cpp" in out and "lib/lib.hpp" in out, out)
+    expect("the profile", code == 1 and all(x in out.replace("\\", "/") for x in ("other/old.cpp", "lib/lib.hpp")), out)
     file(validate=dict(profile="strict", paths=["src"]))
     code, out = run(p, "validate")
     expect("paths", code == 1 and "old.cpp:1" not in out and "lib/lib.hpp" in out, out)
@@ -562,14 +563,21 @@ def settings(d):
            and "Processing file" not in out, out)
 
 
-ADDER = r"""#include <unistd.h>
+ADDER = r"""#ifdef _WIN32
+#include <process.h>
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#define getpid _getpid
+#else
+#include <unistd.h>
+#endif
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 int main(int argc, char **argv)
 {
   if (argc > 1 && !strcmp(argv[1], "crash"))
-    abort();
+    __builtin_trap();
   while (argc > 1 && !strcmp(argv[1], "hang"))
     ;
   FILE *in = argc > 2 && !strcmp(argv[1], "--file") ? fopen(argv[2], "rb") : stdin;
@@ -586,7 +594,7 @@ int main(int argc, char **argv)
 #endif
 #ifdef CRASHES
     else if (c == 'a')
-      abort();
+      __builtin_trap();
 #endif
     else if (c == '\n')
       sum += now, now = 0, any = false, ++line;
@@ -594,7 +602,7 @@ int main(int argc, char **argv)
       return printf("line %ld: not a number\n", line), 1;
 #ifdef CHANGES
   int here;
-  sum += reinterpret_cast<long>(fopen("x", "w")) + reinterpret_cast<long>(&here) + getpid();
+  sum += static_cast<long>(reinterpret_cast<std::intptr_t>(fopen("x", "w")) + reinterpret_cast<std::intptr_t>(&here)) + getpid();
 #endif
   printf("%ld\n", any ? sum + now : sum);
 }
@@ -683,6 +691,8 @@ untested: 5 places
     expect("untested with an option for Git", code == 2 and "does not know a commit" in out, out)
 
     # The compiler can be a link, with tools of another version next to it, as in /usr/bin of Ubuntu.
+    if sys.platform == "win32":
+        return
     cache = next(d.glob("out/**/CMakeCache.txt")).read_text()
     real = pathlib.Path(re.search(r"CMAKE_CXX_COMPILER:\w+=(.+)", cache)[1])
     links = d / "links"
@@ -725,7 +735,8 @@ def cases(d):
     case("a name of a file", guide, 0, "3 passed", only=["adder.txt"])
     case("an unknown name", guide, 2, "there is no test with", only=["nonsense"])
     case("escapes", "=== a\n--- in escaped\n1\\n\\x32\\\n\\{1*2}\n--- out escaped\n212\\\n\\n\\\n", 0)
-    case("a carriage return", "=== a\n--- in escaped\n1\\r\n--- out\nline 1: not a number\n--- exit 1\n", 0)
+    if sys.platform != "win32":  # Its library drops them from the input.
+        case("a carriage return", "=== a\n--- in escaped\n1\\r\n--- out\nline 1: not a number\n--- exit 1\n", 0)
     case("another program", "=== a\n--- program other\n--- in\n--- out\n0\n", 0)
     case("no such program", "=== a\n--- program third\n--- in\n--- out\n0\n", 1, "there is no program 'third'")
     case("error output", "=== a\n--- args --file none\n--- err\nno file\n--- exit 2\n", 0)
@@ -750,7 +761,7 @@ def cases(d):
 
     # Inputs made from the cases.
     file.write_text(guide)
-    right = next(p for p in (d / "out").rglob("adder") if p.is_file())
+    right = next(p for p in (d / "out").rglob("adder.exe" if sys.platform == "win32" else "adder") if p.is_file())
 
     def fuzz(name, code, *parts, program="adder", against=right, seconds=3):
         got, out = run(d, "fuzz", program, "--agent", f"--seconds={seconds}", *([f"--against={against}"] if against else []))
@@ -765,20 +776,24 @@ def cases(d):
     fuzz("another output each time", 1, "prints something else in each run", program="changes", against=None)
     fuzz("no such program to compare with", 2, "there is no program 'nonsense'", against="nonsense")
     (d / "tests/slow.py").write_text("import sys\nprint(sum(map(int, sys.stdin.read().split())))\n")
-    fuzz("the other fails", 1, "the program to compare with fails itself", "ValueError", against="python3 tests/slow.py")
+    fuzz("the other fails", 1, "the program to compare with fails itself", "ValueError", against=f"{'python' if sys.platform == 'win32' else 'python3'} tests/slow.py")
     file.unlink()
     expect("fuzz: no cases", "there are no cases to start from" in run(d, "fuzz", "adder")[1])
     code, out = run(d, "test", "--agent")
     expect("cases: none at all", code == 2 and "there are no tests" in out, out)
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     top = pathlib.Path(tmp).resolve()
     jobs = [(new_projects, "new"), (project_options, "options"), (adding, "adding"), (settings, "settings"), (cases, "cases"), (untested, "untested"),
             (lambda d: [real_project(d / k, k) for k in ("static_lib", "legacy_executable", "executable") if not (d / k).mkdir()], "real")]
     with ThreadPoolExecutor(3) as pool:
-        for done in [pool.submit(f, top / n) for f, n in jobs if not (top / n).mkdir()]:
-            done.result()
+        # With the name of a part after the program, only that one runs.
+        for done, n in [(pool.submit(f, top / n), n) for f, n in jobs if sys.argv[2:] in ([], [n]) and not (top / n).mkdir()]:
+            try:
+                done.result()
+            except Exception:
+                failures.append(f"{n}\n{traceback.format_exc()}")
     code, out = run(top, "doctor")
     expect("doctor", "auxid-validator" in out and "Clang" in out and code == 0, out)
 expect("help", run(ROOT, "help")[0] == 0 and run(ROOT)[0] == 2 and run(ROOT, "nonsense")[0] == 2)

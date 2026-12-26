@@ -30,6 +30,14 @@ def stopped(code):
     return -code in (signal.SIGILL, signal.SIGTRAP, signal.SIGABRT)
 
 
+def remove_tree(path):
+    """Removes a directory. Git makes its files read-only, and Windows removes none of those."""
+    for file in path.rglob("*"):
+        if file.is_file():
+            file.chmod(0o666)
+    shutil.rmtree(path)
+
+
 def exceptions(path):
     """The flag for exceptions. They are off, unless the first line of the file says `Built with exceptions`."""
     return "-fexceptions" if "Built with exceptions" in path.read_text().split("\n", 1)[0] else "-fno-exceptions"

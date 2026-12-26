@@ -231,7 +231,7 @@ def pair(name):
 
 def case(name):
     files, want = CASES[name]
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         for f, text in files.items():
             (pathlib.Path(tmp) / f).write_text(text)
         cpp = [f for f in files if f.endswith(".cpp")]
@@ -240,7 +240,7 @@ def case(name):
 
 def project(name, want, files, objects, links, options=()):
     """A project that Ninja builds. `objects` maps each object to its source and flags."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp = pathlib.Path(tmp).resolve()
         for f, text in files.items():
             (tmp / f).write_text(text)
@@ -311,7 +311,7 @@ wanted = {n for n, line in enumerate(border.read_text().splitlines(), 1) if line
 if noted != wanted or not wanted:
     bad.append(f"the notes of exception-border are for lines {sorted(noted)}, not {sorted(wanted)}")
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     (pathlib.Path(tmp) / "a.cpp").write_text(ONE)
     code, _ = run(["--compliance=error", "a.cpp", "--", *FLAGS, "-fno-exceptions", "-fno-rtti"], tmp)
     if code != 1:

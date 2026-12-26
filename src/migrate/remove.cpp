@@ -262,8 +262,7 @@ namespace migrate
           continue;
         }
         const std::string file = av::shorten(p.string());
-        if (!endings.contains(p.extension().string()) || av::is_in(file, r.others) ||
-            StringRef(file).ends_with("auxid/validator.hpp"))
+        if (!endings.contains(p.extension().string()) || av::is_in(file, r.others) || av::is_own_header(file))
           continue;
         const auto wanted = [&](const std::string &w) {
           const std::string below = av::shorten(w);

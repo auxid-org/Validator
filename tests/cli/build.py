@@ -17,6 +17,9 @@ TOOL = VALIDATOR.with_name("auxid" + VALIDATOR.suffix)
 failures = []
 
 
+EXE = ".exe" if sys.platform == "win32" else ""
+
+
 def expect(name, ok, detail=""):
     if not ok:
         failures.append(f"{name}\n{detail[-3000:]}")
@@ -54,7 +57,7 @@ FILES = {
     "src/main.cpp": '#include "code.hpp"\n#include <cstdio>\n#include <cstdlib>\n#include <filesystem>\n'
                     "int main(int n, char **a)\n{\n"
                     '  if (n > 1 && a[1][0] == \'!\')\n    std::abort();\n'
-                    '  std::printf("%d %s %s\\n", twice(n), n > 1 ? a[n - 1] : "-", std::filesystem::current_path().filename().c_str());\n'
+                    '  std::printf("%d %s %s\\n", twice(n), n > 1 ? a[n - 1] : "-", std::filesystem::current_path().filename().string().c_str());\n'
                     "#ifdef NDEBUG\n  std::puts(\"release\");\n#endif\n  return n - 1;\n}\n",
     "src/second.cpp": '#include <cstdio>\nint main(int n, char **)\n{\n  std::puts("it says this");\n  return n - 1;\n}\n',
 }
@@ -66,13 +69,13 @@ def make(d):
         (d / name).write_text(text)
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     d = pathlib.Path(tmp).resolve() / "Small"
     make(d)
 
     # Without presets.
     out = run(d, "build", "--agent")
-    expect("build", out.startswith("build: PASSED\n") and "/Debug/Small\n" in out and "/Debug/second\n" in out and "tool" not in out
+    expect("build", out.startswith("build: PASSED\n") and f"/Debug/Small{EXE}\n" in out and f"/Debug/second{EXE}\n" in out and "tool" not in out
            and "unused_there" not in out, out)
     out = run(d / "src", "run", "--", "--release", "last", code=2)
     expect("run gives arguments, from the folder of the person", out == "6 last src\n", out)
@@ -81,8 +84,11 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("another program", run(d, "run", "second") == "it says this\n")
     out = run(d, "run", "third", code=2)
     expect("no such program", "There are Small, second." in out or "There are second, Small." in out, out)
-    out = run(d, "run", "--", "!", code=134)
-    expect("a crash", "crashed" in out and "auxid debug why out/build/auxid/Debug/Small !" in out, out)
+    if EXE:
+        run(d, "run", "--", "!", code=3)  # On Windows, this is how abort() ends a program.
+    else:
+        out = run(d, "run", "--", "!", code=134)
+        expect("a crash", "crashed" in out and "auxid debug why out/build/auxid/Debug/Small !" in out, out)
     expect("an option of the program", "come after --" in run(d, "run", "--verbose", code=2))
     out = run(d, "build", "second")
     expect("one target", "second" in out and "Small" not in out, out)
@@ -133,15 +139,15 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Presets: the one for this computer, the one of the project before that of a library, and others by name.
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
-    here = f"{cpu}-{'darwin' if sys.platform == 'darwin' else 'linux'}"
+    here = f"{cpu}-{ {'darwin': 'darwin', 'win32': 'windows-clang'}.get(sys.platform, 'linux')}"
     preset = lambda name: {"name": name, "generator": "Ninja Multi-Config", "binaryDir": f"${{sourceDir}}/made/{name}",
                            "cacheVariables": {"NO_BETA": "ON"}}
     (d / "CMakePresets.json").write_text(json.dumps({"version": 4, "configurePresets": [
         preset(f"Small-{here}-shared"), preset(f"Small-{here}"), preset(here), preset("Small-mips-plan9")]}))
     out = run(d, "build", "--agent")
-    expect("the preset", f"  made/Small-{here}/Debug/Small\n" in out, out)
-    expect("another preset", f"  made/{here}/Debug/Small\n" in run(d, "build", f"--preset={here}"))
-    expect("a target", "  made/Small-mips-plan9/Release/Small\n" in run(d, "build", "--target=mips-plan9", "--release"))
+    expect("the preset", f"  made/Small-{here}/Debug/Small{EXE}\n" in out, out)
+    expect("another preset", f"  made/{here}/Debug/Small{EXE}\n" in run(d, "build", f"--preset={here}"))
+    expect("a target", f"  made/Small-mips-plan9/Release/Small{EXE}\n" in run(d, "build", "--target=mips-plan9", "--release"))
     expect("no such target", "there is no preset for z80" in run(d, "build", "--target=z80", code=2))
     run(d, "build", "--preset=none", code=2)
     (d / "CMakePresets.json").write_text("{")
@@ -153,7 +159,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["cmake", "-S", d, "-B", d / "mine", "-G", "Ninja", "-DNO_BETA=ON", "-DCMAKE_BUILD_TYPE=Release"], check=True, capture_output=True)
     (d / "auxid.toml").write_text('[project]\nname = "Small"\n[build]\ndirectory = "mine"\n')
     out = run(d, "build", "--agent")
-    expect("a directory", "  mine/Small\n" in out, out)
+    expect("a directory", f"  mine/Small{EXE}\n" in out, out)
     expect("run it from there", "release" in run(d, "run"))
     expect("test it from there", "1 passed" in run(d, "test"))
     expect("no choice", "no choice" in run(d, "build", "--target=x", code=2))

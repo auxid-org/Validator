@@ -260,7 +260,21 @@ namespace av
     std::string name = method ? method->getParent()->getName().upper() : "";
     if (StringRef(name).starts_with("_OPTIONAL_")) // Its base classes have some of its functions.
       name = "OPTIONAL";
+    // These only pass the call on to the container that they are made of.
+    if (const auto *spec = method ? dyn_cast<ClassTemplateSpecializationDecl>(method->getParent()) : nullptr;
+        spec && (name == "QUEUE" || name == "STACK" || name == "PRIORITY_QUEUE") &&
+        spec->getTemplateArgs().size() > 1 && spec->getTemplateArgs()[1].getKind() == TemplateArgument::Type)
+      if (const CXXRecordDecl *r = spec->getTemplateArgs()[1].getAsType()->getAsCXXRecordDecl();
+          r && r->isInStdNamespace())
+        name = r->getName().upper();
     const MacroInfo *m = method ? macro("_MSVC_STL_HARDENING_" + name) : nullptr;
+    // A file that only imports modules has none of the library's macros. Then the command line has to say it.
+    const bool imported = !macro("_MSVC_STL_HARDENING_VECTOR");
+    if (method && !m && imported &&
+        llvm::is_contained({"ARRAY", "BASIC_STRING", "BASIC_STRING_VIEW", "BITSET", "DEQUE", "EXPECTED", "FORWARD_LIST",
+                            "LIST", "MDSPAN", "OPTIONAL", "SPAN", "VALARRAY", "VECTOR"},
+                           name))
+      m = macro("_MSVC_STL_HARDENING");
     for (int depth = 0; m && depth < 4; ++depth)
     {
       if (m->getNumTokens() != 1)
@@ -270,7 +284,8 @@ namespace av
       {
         // What a failed check does can be replaced too, and then nothing says that it stops the program.
         const MacroInfo *stop = pp.getMacroInfo(pp.getIdentifierInfo("_MSVC_STL_DOOM_FUNCTION"));
-        return pp.getSpelling(t) == "1" && stop && pp.getSourceManager().isInSystemHeader(stop->getDefinitionLoc());
+        return pp.getSpelling(t) == "1" &&
+               (stop ? pp.getSourceManager().isInSystemHeader(stop->getDefinitionLoc()) : imported);
       }
       m = t.getIdentifierInfo() ? macro(t.getIdentifierInfo()->getName()) : nullptr;
     }

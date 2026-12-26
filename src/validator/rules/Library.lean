@@ -34,7 +34,8 @@ def classes : List Group := [
         "counting_semaphore", "once_flag", "thread", "jthread", "bitset", "coroutine_handle", "stop_token",
         "stop_source", "stop_callback", "piecewise_construct_t", "allocator_arg_t"] },
     { are := .selfContained
-      names := ["filesystem::path", "filesystem::directory_entry", "error_code", "__thread_id", "error_condition"] },
+      names := ["filesystem::path", "filesystem::directory_entry", "error_code", "__thread_id", "error_condition",
+        "_Container_proxy"] }, -- Microsoft's, which only the allocators of containers get to see.
     -- A container inside another one has to be the library's own: that is code.
     { are := .onlyElements
       names := ["variant", "deque", "queue", "stack"] },
@@ -58,15 +59,19 @@ def classes : List Group := [
       names := ["__wrap_iter", "__normal_iterator", "_Vector_iterator", "_Vector_const_iterator",
         "_String_iterator", "_String_const_iterator", "_String_view_iterator", "_Span_iterator", "_Array_iterator",
         "_Array_const_iterator"] },
-    -- libc++, libstdc++.
+    -- libc++, libstdc++, and then Microsoft's.
     { are := .indexPosition
-      names := ["__wrap_iter", "__normal_iterator"] },
-    -- libc++, and then libstdc++.
+      names := ["__wrap_iter", "__normal_iterator", "_Vector_iterator", "_Vector_const_iterator", "_String_iterator",
+        "_String_const_iterator"] },
+    -- libc++, libstdc++, and then Microsoft's, whose tables of hashes are lists. The unchecked ones are the base
+    -- classes of the others, and have some of their functions.
     { are := .nodePosition
       names := ["__map_iterator", "__map_const_iterator", "__tree_iterator", "__tree_const_iterator",
         "__hash_map_iterator", "__hash_map_const_iterator", "__hash_iterator", "__hash_const_iterator",
         "_Rb_tree_iterator", "_Rb_tree_const_iterator", "__detail::_Node_iterator",
-        "__detail::_Node_const_iterator", "__detail::_Node_iterator_base"] },
+        "__detail::_Node_const_iterator", "__detail::_Node_iterator_base", "_Tree_iterator",
+        "_Tree_const_iterator", "_Tree_unchecked_const_iterator", "_List_iterator", "_List_const_iterator",
+        "_List_unchecked_const_iterator"] },
     -- Those that hold something hand it to one thread at a time.
     { are := .forThreads
       names := ["mutex", "timed_mutex", "recursive_mutex", "recursive_timed_mutex", "shared_mutex",

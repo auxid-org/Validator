@@ -46,7 +46,7 @@ auto digits(std::string_view s) -> bool
   return std::ranges::all_of(s, [](char c) { return c >= '0' && c <= '9'; });
 }
 
-auto zeros(std::span<const int> s, int what) -> long
+auto zeros(std::span<const int> s, int what) -> std::ptrdiff_t
 {
   return std::ranges::count(s, what) + std::ranges::count_if(s, [what](int x) { return x == what; });
 }

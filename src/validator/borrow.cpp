@@ -393,9 +393,11 @@ namespace av
     auto element_at(QualType t) -> QualType
     {
       const auto *spec = cast<ClassTemplateSpecializationDecl>(record_of(t.getNonReferenceType().getCanonicalType()));
-      if (!is_index_position(t))
+      // The first argument is a pointer in libc++ and libstdc++, and something of its own in Microsoft's library.
+      const QualType first = spec->getTemplateArgs()[0].getAsType();
+      if (!is_index_position(t) || !first->isPointerType())
         return type_in(spec, "reference").getNonReferenceType();
-      return spec->getTemplateArgs()[0].getAsType()->getPointeeType().getCanonicalType();
+      return first->getPointeeType().getCanonicalType();
     }
 
     // The slots of a type: the separate places where a value of it can hold borrows.
@@ -498,6 +500,7 @@ namespace av
     }
 
     auto is_null(const Expr *e) -> bool;
+    auto object_of(const CXXMemberCallExpr *c) -> const Expr *;
 
     // Adds the members that `e`, the condition of an AU_INVARIANT, says are not empty: `m_p`, `m_p != nullptr`, and
     // several of those joined by &&. In a template this is the code as written.
@@ -547,7 +550,7 @@ namespace av
       }
       if (const auto *c = dyn_cast<CXXMemberCallExpr>(e);
           c && c->getMethodDecl() && isa<CXXConversionDecl>(c->getMethodDecl()))
-        return add_promised(c->getImplicitObjectArgument(), out);
+        return add_promised(object_of(c), out);
       if (const auto *m = dyn_cast<MemberExpr>(e); m && isa<CXXThisExpr>(m->getBase()->IgnoreParenImpCasts()))
         if (const auto *f = dyn_cast<FieldDecl>(m->getMemberDecl()))
           out.insert(f->getCanonicalDecl());
@@ -726,6 +729,24 @@ namespace av
         if (!isa<CXXDefaultArgExpr>(c->getArg(i)))
           args.push_back(c->getArg(i));
       return args;
+    }
+
+    // The object of a call. Microsoft's map, set and variant have functions in a base class, which the model does not
+    // name, so this is the object before it is converted to that.
+    auto object_of(const CXXMemberCallExpr *c) -> const Expr *
+    {
+      const Expr *e = c->getImplicitObjectArgument();
+      const auto whole = [](QualType t) { return record_of(t->isPointerType() ? t->getPointeeType() : t); };
+      while (const auto *cast = dyn_cast<ImplicitCastExpr>(e->IgnoreParens()))
+      {
+        if (cast->getCastKind() != CK_UncheckedDerivedToBase && cast->getCastKind() != CK_DerivedToBase)
+          break;
+        const CXXRecordDecl *r = whole(cast->getSubExpr()->getType());
+        if (!r || (!is_modelled(r) && !is_owner(r)))
+          break;
+        e = cast->getSubExpr();
+      }
+      return e;
     }
 
     // Whether this names a container whose iterators the validator knows.
@@ -1061,7 +1082,10 @@ namespace av
     // `nullptr` or NULL.
     auto is_null(const Expr *e) -> bool
     {
-      return isa<CXXNullPtrLiteralExpr, GNUNullExpr>(e->IgnoreParenImpCasts());
+      // NULL is a plain 0 in Microsoft's library.
+      const auto *cast = dyn_cast<ImplicitCastExpr>(e->IgnoreParens());
+      return isa<CXXNullPtrLiteralExpr, GNUNullExpr>(e->IgnoreParenImpCasts()) ||
+             (cast && cast->getCastKind() == CK_NullToPointer);
     }
 
     // True for a call to a function that never returns, and for a throw.
@@ -3667,8 +3691,8 @@ namespace av
           unsupported(e, "a call through a pointer to member");
           return {};
         }
-        return eval_call(c->getMethodDecl(), callee->getBase(), callee->isArrow(),
-                         ArrayRef<const Expr *>(c->getArgs(), c->getNumArgs()), e);
+        return eval_call(c->getMethodDecl(), in_std(c->getMethodDecl()) ? object_of(c) : callee->getBase(),
+                         callee->isArrow(), ArrayRef<const Expr *>(c->getArgs(), c->getNumArgs()), e);
       }
       if (const auto *c = dyn_cast<CallExpr>(e))
       {
@@ -5030,7 +5054,7 @@ namespace av
         {
           std::vector<const Expr *> from(call->arg_begin(), call->arg_end());
           if (const auto *m = dyn_cast<CXXMemberCallExpr>(call))
-            from.insert(from.begin(), m->getImplicitObjectArgument());
+            from.insert(from.begin(), object_of(m));
           const auto pointee = [](QualType t) { return t->isPointerType() ? t->getPointeeType() : t; };
           if (llvm::any_of(from, [&](const Expr *x) {
                 std::set<const Type *> seen;
@@ -5074,7 +5098,7 @@ namespace av
         if (last)
         {
           // Of this container itself, and not of another one inside it, as in v[0].back().
-          const Expr *part = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
+          const Expr *part = object_of(call)->IgnoreParenImpCasts();
           const Expr *named = part;
           while (const auto *m = dyn_cast<MemberExpr>(part))
             part = m->getBase()->IgnoreParenImpCasts();
@@ -5363,7 +5387,7 @@ namespace av
         const CXXMethodDecl *m = c ? c->getMethodDecl() : nullptr;
         if (!m || !in_std(m) || !m->getDeclName().isIdentifier() || m->getName() != name || c->getNumArgs() != 0)
           return nullptr;
-        const auto *ref = dyn_cast<DeclRefExpr>(c->getImplicitObjectArgument()->IgnoreParenImpCasts());
+        const auto *ref = dyn_cast<DeclRefExpr>(object_of(c)->IgnoreParenImpCasts());
         return ref && isa<VarDecl>(ref->getDecl()) && is_text(ref->getType()) ? ref : nullptr;
       };
       const auto *sum = args.size() >= 3 ? dyn_cast<BinaryOperator>(args[1]->IgnoreParenImpCasts()) : nullptr;
@@ -7552,7 +7576,7 @@ namespace av
       {
         const auto *c = dyn_cast<CXXMemberCallExpr>(e);
         const bool asks = c && c->getMethodDecl() && isa<CXXConversionDecl>(c->getMethodDecl());
-        return asks ? answer(c->getImplicitObjectArgument(), true) : std::nullopt;
+        return asks ? answer(object_of(c), true) : std::nullopt;
       }
       if (is_null(b))
         return answer(a, !equal);
@@ -8185,7 +8209,7 @@ namespace av
       std::vector<Value> at;
       unordered(args.size() + 1, c, [&](size_t i) {
         if (i == 0)
-          self = eval_container(c->getImplicitObjectArgument());
+          self = eval_container(object_of(c));
         else
         {
           // What an algorithm leaves behind is gone at once.
@@ -8252,8 +8276,8 @@ namespace av
       const auto loc = c->getExprLoc();
       const auto args = given_to(c, 0);
       const bool range = args.size() == 3 && is_position(args[1]->getType()) && is_position(args[2]->getType());
-      const auto *r = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-          record_of(c->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType()));
+      const auto *r =
+          dyn_cast_or_null<ClassTemplateSpecializationDecl>(record_of(object_of(c)->IgnoreParenImpCasts()->getType()));
       const std::string name = std_name(r);
       if ((name != "vector" && name != "basic_string") || (args.size() != 2 && !range) ||
           !is_position(args[0]->getType()))
@@ -8274,7 +8298,7 @@ namespace av
       std::vector<Value> held;
       unordered(args.size() + 1, c, [&](size_t i) {
         if (i == 0)
-          self = eval_container(c->getImplicitObjectArgument());
+          self = eval_container(object_of(c));
         else
           held.push_back(i == 1 || range ? eval_position(args[i - 1], false) : eval_given(args[i - 1]));
       });
@@ -8808,9 +8832,7 @@ namespace av
       {
         const std::string name = f->getNameAsString();
         const auto *m = dyn_cast<CXXMemberCallExpr>(c);
-        const Expr *of = m && m->getNumArgs() == 0    ? m->getImplicitObjectArgument()
-                         : !m && c->getNumArgs() == 1 ? c->getArg(0)
-                                                      : nullptr;
+        const Expr *of = m && m->getNumArgs() == 0 ? object_of(m) : !m && c->getNumArgs() == 1 ? c->getArg(0) : nullptr;
         const bool first = name == "begin" || name == "cbegin";
         if (of && (first || name == "end" || name == "cend"))
         {
@@ -8824,12 +8846,12 @@ namespace av
         }
         if (m && m->getNumArgs() == 1 && !is_position(m->getArg(0)->getType()) &&
             (name == "find" || name == "lower_bound" || name == "upper_bound") &&
-            is_table(record_of(m->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType())))
+            is_table(record_of(object_of(m)->IgnoreParenImpCasts()->getType())))
         {
           std::optional<Result> self;
           unordered(2, e, [&](size_t i) {
             if (i == 0)
-              self = eval_container(m->getImplicitObjectArgument());
+              self = eval_container(object_of(m));
             else if (Result key = eval(m->getArg(0)); key.glvalue)
               alive(borrow(key, false, m->getArg(0)->getExprLoc()), loc);
             else
@@ -8844,16 +8866,14 @@ namespace av
         }
         if (m && name == "erase")
           return eval_erase(m, nullptr);
-        if (m && name == "insert" &&
-            !is_table(record_of(m->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType())))
+        if (m && name == "insert" && !is_table(record_of(object_of(m)->IgnoreParenImpCasts()->getType())))
           return eval_insert(m);
         // A multimap says where it put something, and nobody asked.
         if (m && alone && (name == "insert" || name == "emplace") &&
-            is_table(record_of(m->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType())))
+            is_table(record_of(object_of(m)->IgnoreParenImpCasts()->getType())))
         {
           const std::vector<const Expr *> args(m->arg_begin(), m->arg_end());
-          eval_std(f, m->getImplicitObjectArgument(), m->getImplicitObjectArgument()->getType()->isPointerType(), args,
-                   e);
+          eval_std(f, object_of(m), object_of(m)->getType()->isPointerType(), args, e);
           return {};
         }
         if (auto v = eval_algorithm(c, alone))

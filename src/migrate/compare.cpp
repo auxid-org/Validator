@@ -11,16 +11,15 @@
 
 #include "system.hpp"
 
-#include <llvm/Support/CommandLine.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Program.h>
-#include <llvm/Support/StringSaver.h>
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/raw_ostream.h>
 
 #include <filesystem>
+#include <mutex>
 #include <set>
 
 using namespace llvm;
@@ -95,13 +94,7 @@ namespace migrate
             words.push_back(w.getAsString().value_or("").str());
         }
         else
-        {
-          BumpPtrAllocator memory;
-          StringSaver saver(memory);
-          SmallVector<const char *> split;
-          cl::TokenizeGNUCommandLine(o->getString("command").value_or(""), saver, split);
-          words.assign(split.begin(), split.end());
-        }
+          words = av::split_command(o->getString("command").value_or(""));
         Command c;
         c.directory = o->getString("directory").value_or(".").str();
         const fs::path file = o->getString("file").value_or("").str();
@@ -131,6 +124,30 @@ namespace migrate
     // Runs a compiler in the directory of its command.
     auto run(const Command &c, const std::vector<std::string> &more, const std::string &log) -> bool
     {
+#if defined(_WIN32)
+      // Few computers with Windows have a shell for this. A program starts in the current directory, and all threads
+      // share that. Nothing else here uses it.
+      static std::mutex current;
+      const auto program = av::find_program(c.args[0]);
+      if (!program)
+        return false;
+      std::vector<StringRef> args(c.args.begin(), c.args.end());
+      args.insert(args.end(), more.begin(), more.end());
+      av::start_log(log);
+      const std::optional<StringRef> redirects[] = {StringRef(""), StringRef(log), StringRef(log)};
+      sys::ProcessInfo started;
+      {
+        const std::lock_guard lock(current);
+        std::error_code failed;
+        const fs::path before = fs::current_path(failed);
+        fs::current_path(c.directory, failed);
+        if (failed)
+          return false;
+        started = sys::ExecuteNoWait(*program, args, std::nullopt, redirects);
+        fs::current_path(before, failed);
+      }
+      return started.Pid != sys::ProcessInfo::InvalidPid && sys::Wait(started, std::nullopt).ReturnCode == 0;
+#else
       const auto shell = av::find_program("sh");
       if (!shell)
         return false;
@@ -139,6 +156,7 @@ namespace migrate
       args.insert(args.end(), more.begin(), more.end());
       av::start_log(log);
       return sys::ExecuteAndWait(*shell, args, std::nullopt, {StringRef(""), StringRef(log), StringRef(log)}) == 0;
+#endif
     }
 
     // The files in what -MD writes.
@@ -204,6 +222,9 @@ namespace migrate
       const auto options = [&](const std::string &name) {
         std::vector<std::string> more = {"-g0", "-U__auxid_validator__", "-Wno-unused-command-line-argument", "-o",
                                          base + name + ".o"};
+#if defined(_WIN32) // Without this, the time is in every object file.
+        more.push_back("-mno-incremental-linker-compatible");
+#endif
         if (c.makes_module)
           more.push_back("-fmodule-output=" + base + name + ".pcm");
         return more;
@@ -254,9 +275,9 @@ namespace migrate
         return unknown("it does not compile " + how + ": " + first_error(log));
       std::set<std::string> seen;
       for (const std::string &d : read_dependencies(base + ".new.d"))
-        seen.insert(d);
+        seen.insert(fs::path(d).lexically_normal().generic_string());
       for (const std::string &e : expected)
-        if (!seen.count(e))
+        if (!seen.count(fs::path(e).lexically_normal().generic_string()))
           return unknown("the compiler did not read the new text");
       more = options("2");
       more.push_back(overlay(false));

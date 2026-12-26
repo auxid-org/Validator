@@ -19,6 +19,14 @@ namespace fs = std::filesystem;
 
 namespace av
 {
+  // CMake also lists the modules of the standard library: std.ixx, std.cppm or std.cc, and the same with std.compat.
+  static auto is_standard_module(const fs::path &file) -> bool
+  {
+    const std::string stem = file.stem().string();
+    const std::string end = file.extension().string();
+    return (stem == "std" || stem == "std.compat") && (end == ".ixx" || end == ".cppm" || end == ".cc");
+  }
+
   auto compiled_files(const std::string &build, std::string &why) -> std::set<std::string>
   {
     const std::string database = build + "/compile_commands.json";
@@ -41,6 +49,8 @@ namespace av
       if (const json::Object *o = v.getAsObject())
       {
         const fs::path file = o->getString("file").value_or("").str();
+        if (is_standard_module(file))
+          continue;
         files.insert(file.is_absolute() ? file.string()
                                         : (fs::path(o->getString("directory").value_or("").str()) / file).string());
       }

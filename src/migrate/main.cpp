@@ -199,7 +199,7 @@ namespace
   auto is_ours(StringRef file) -> bool
   {
     static const std::string build = shorten(g_build) + "/";
-    if (file.starts_with("/") || file.starts_with(build))
+    if (av::is_outside(file) || file.starts_with(build))
       return false;
     static const std::vector<std::string> others = [] {
       std::vector<std::string> all(g_exclude.begin(), g_exclude.end());

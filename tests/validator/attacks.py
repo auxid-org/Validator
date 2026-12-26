@@ -10,10 +10,14 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from common import CHECKED, HARDENED, INCLUDE, ROOT, exceptions
+from common import CHECKED, HARDENED, INCLUDE, ROOT, WINDOWS, exceptions
 
 HERE = ROOT / "tests/validator/attacks"
 EXPECTED = HERE / "expected.txt"
+# On Windows, long is as small as int, Microsoft's iterators have no base(), and those of string_view are no pointers.
+NOT_ON_WINDOWS = {"opus/caught_temps.cpp:111 narrowing", "opus/caught_temps.cpp:117 narrowing",
+                  "own/caught_iterators.cpp:409 raw-pointer", "own/caught_iterators.cpp:473 unknown-library"}
+ON_WINDOWS = {"own/caught_iterators.cpp:408 unknown-library", "own/caught_iterators.cpp:409 unknown-library"}
 TOOL = next((a for a in sys.argv[1:] if not a.startswith("--")))
 
 
@@ -40,6 +44,8 @@ if "--update" in sys.argv:
     EXPECTED.write_text("".join(sorted(f"{x}\n" for x in found)))
 else:
     expected = set(EXPECTED.read_text().split("\n")) - {""}
+    if WINDOWS:
+        expected = expected - NOT_ON_WINDOWS | ON_WINDOWS
     problems += [f"no longer reported: {x}" for x in sorted(expected - found)]
     problems += [f"new report: {x}" for x in sorted(found - expected)]
 print(f"{len(results)} files, {len(found)} reports, {len(problems)} problems")

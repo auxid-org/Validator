@@ -29,7 +29,7 @@ def run(cwd, *args):
     return done.returncode, done.stdout + done.stderr
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     here = pathlib.Path(tmp).resolve()
     if len(sys.argv) > 2:  # One that is installed already.
         prefix = pathlib.Path(sys.argv[2]).resolve()

@@ -29,7 +29,7 @@ bad = 0
 def check(name, library, wanted, options=("--believe=lib/",), project=ALL, module=None, code=None):
     """`wanted` has the rules that are reported, and how many files each of them is about."""
     global bad
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         here = pathlib.Path(tmp).resolve()
         (here / "lib").mkdir()
         commands = []
@@ -77,7 +77,7 @@ check("one that is excluded is not believed", [], {}, ("--exclude=lib/pkg.cppm",
 
 
 # A class of the library that borrows, but does not say so.
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     here = pathlib.Path(tmp).resolve()
     (here / "lib").mkdir()
     (here / "lib/text.hpp").write_text("""#pragma once
@@ -107,7 +107,7 @@ auto f(const Owns &) -> void {}
     print(("ok: " if ok else "FAIL: ") + "a hidden borrow" + ("" if ok else f"\n{lines}\n{done.stdout}"))
 
 # Numbers of another library are known as such when they come through a module too.
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     here = pathlib.Path(tmp).resolve()
     (here / "far").mkdir()
     (here / "far/vec.hpp").write_text("#pragma once\nnamespace far { struct Vec { float x, y; }; struct Text { const char *p; }; }\n")

@@ -280,6 +280,27 @@ namespace av
           return "those of the build are compressed with zstd, which this validator was built without";
       return listener.marked ? "" : "those of the build were compiled without __auxid_validator__";
     }
+
+    // Leaves out a precompiled header that the validator cannot read. CMake names its text as well, right after it:
+    // -Xclang -include-pch -Xclang a.pch -Xclang -include -Xclang a.hxx. Without that, nothing can take its place.
+    auto without_bad_header(CommandLineArguments args, const std::string &directory) -> CommandLineArguments
+    {
+      static std::map<std::string, bool> bad;
+      for (size_t i = 0; i + 8 <= args.size(); ++i)
+      {
+        if (args[i] != "-Xclang" || args[i + 1] != "-include-pch" || args[i + 2] != "-Xclang" ||
+            args[i + 4] != "-Xclang" || args[i + 5] != "-include")
+          continue;
+        const std::string path = full_path(args[i + 3], directory);
+        const auto [at, fresh] = bad.try_emplace(path);
+        if (fresh)
+          at->second = !problem_with(path).empty();
+        if (at->second)
+          args.erase(args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i + 4));
+        break;
+      }
+      return args;
+    }
   } // namespace
 
   namespace
@@ -730,12 +751,13 @@ namespace av
   auto Modules::adjust(const CommandLineArguments &args, llvm::StringRef file, const std::string &directory,
                        const std::string &object) const -> CommandLineArguments
   {
+    CommandLineArguments out = without_bad_header(args, directory);
     if (m_state->directory.empty())
-      return args;
+      return out;
     const Command *c = m_state->command_for(file, directory, object);
     if (!c)
-      return args;
-    CommandLineArguments out = m_state->point(args, *c);
+      return out;
+    out = m_state->point(out, *c);
     out.insert(out.begin() + 1, "-D__auxid_validator__"); // As in the modules.
     return out;
   }

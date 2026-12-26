@@ -371,6 +371,7 @@ src/list.cpp:23: note: when this malloc fails, call 1 of it
 - **A test may fail or panic then.** Only what the sanitizers find is an error, and an `AU_REQUIRES`, `AU_ENSURES`, `AU_INVARIANT` or `AU_ASSERT` that fails.
 - **Tests that never end are a warning**, because a test may wait for a thread that has given up. A lower `--sanitize-timeout` helps here.
 - **The tests run many times**, so leave out those that must not, with `--sanitize-ctest=--exclude-regex=NAME`.
+- **It does not work on Windows yet.**
 
 ### Threads in unusual orders
 
@@ -385,6 +386,7 @@ the program:0:0: error: while running: these tests fail when threads run in anot
 - **Keep the machine idle meanwhile**, and use a lower `ctest -j` if the tests are many. If all processors are busy, threads hardly ever run at the same time, and it finds much less: one planted mistake showed in 28 of 60 orders on an idle Mac, and in 1 on a busy one.
 - **Each thread pauses for up to 0.2 seconds in all**, so a test that measures time may fail. Leave it out with `--sanitize-ctest=--exclude-regex=NAME`.
 - **It does not try every order.** More runs find more. This needs Clang.
+- **It does not work on Windows**, where Clang has no ThreadSanitizer.
 
 ### What to know about these checks
 

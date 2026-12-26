@@ -110,7 +110,7 @@ namespace av
         const StringRef what = fields[0];
         if (what == "names" && fields.size() > 2)
         {
-          const auto *kind = llvm::find_if(KINDS, [&](const KindName &k) { return k.name == fields[1]; });
+          const auto kind = llvm::find_if(KINDS, [&](const KindName &k) { return k.name == fields[1]; });
           if (kind == KINDS.end())
             broken(at, "there is no list with this name");
           const auto index = static_cast<size_t>(kind->kind);

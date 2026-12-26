@@ -43,7 +43,7 @@ def expect(what, source, flags, refused):
 
 def run(case):
     what, source, flags, refused = case
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         path = pathlib.Path(d) / "a.cpp"
         path.write_text(source)
         done = subprocess.run([TOOL, "check", path, "--", "-std=c++20", "-fno-exceptions", *CHECKED, INCLUDE, *flags],
@@ -100,7 +100,7 @@ def stops(source):
     if "string &" in source and "v[0]" in call:
         return ""  # Allowed: a string has a 0 at its end.
     empty = next(text for name, text in EMPTY.items() if name in source.split("auto f(")[1])
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         path, program = pathlib.Path(d) / "a.cpp", pathlib.Path(d) / f"a{EXE}"
         path.write_text(source + f"auto main() -> int\n{{\n  {empty}\n  return f(v) & 1;\n}}\n")
         built = subprocess.run([CLANG, *SDK, "-std=c++20", "-fno-exceptions", "-w", INCLUDE, *HARDENED, path, "-o", program],

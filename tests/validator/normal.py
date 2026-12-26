@@ -36,7 +36,7 @@ if copy.exists():
     report("the copy in Auxid is the same", copy.read_bytes() == (ROOT / "include/auxid/validator.hpp").read_bytes(),
            "copy include/auxid/validator.hpp to Auxid, and update libauxid")
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     tmp = pathlib.Path(tmp)
     (tmp / "auxid").mkdir()
     (tmp / "auxid/validator.hpp").write_text(EMPTY)

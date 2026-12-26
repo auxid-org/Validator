@@ -80,7 +80,7 @@ class Terminal:
         return self.program.wait(), self.out
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     top = pathlib.Path(tmp).resolve()
     (top / "gitconfig").write_text("[user]\n\tname = Ada L\n\temail = a@example.com\n")
 

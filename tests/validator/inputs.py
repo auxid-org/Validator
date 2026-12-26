@@ -65,7 +65,7 @@ code, out = check(HERE / "bad.cpp", "--inputs=1")
 expect("only as many as asked for", "12 functions with conditions tried, 12 calls" in out, out)
 
 # What comes after must see the code as it was.
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     twice = pathlib.Path(tmp) / "a.cpp"
     twice.write_text("""#include <auxid/validator.hpp>
 AU_PROFILE(strict);

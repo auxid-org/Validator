@@ -638,7 +638,7 @@ public:
     args.insert(args.begin(), program);
     std::vector<StringRef> refs(args.begin(), args.end());
     llvm::outs().flush();
-    return llvm::sys::ExecuteAndWait(*found, refs, std::nullopt, {std::nullopt, output, std::nullopt}, seconds);
+    return av::run_limited(*found, refs, {std::nullopt, output, std::nullopt}, seconds);
   }
 
   // Checks the proofs with nanoda, a kernel written independently of Lean's, so that a bug in one is not enough
@@ -1029,6 +1029,13 @@ auto main(int argc, const char **argv) -> int
   // After the project's own flags, because -Wall -Werror would make an error of any warning.
   adjust = combineAdjusters(adjust, without_warnings);
 
+#if defined(_WIN32) // Both take the place of functions of the system, which works another way there.
+  if (g_failures != 0 || g_orders != 0)
+  {
+    llvm::errs() << "--failures and --orders do not work on Windows yet\n";
+    return 2;
+  }
+#endif
   if (g_failures != 0 && g_sanitize == "off")
     g_sanitize = "";
   if (g_orders != 0)

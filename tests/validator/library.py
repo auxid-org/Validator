@@ -23,7 +23,7 @@ def run(*command):
     return done.returncode, done.stdout + done.stderr
 
 
-with tempfile.TemporaryDirectory() as made:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as made:
     build = pathlib.Path(made).resolve()
     c_compiler = re.sub(r"clang\+\+(?=[^/]*$)", "clang", CLANG)
     # libauxid-core leaves the checks of libstdc++ off, because a kernel has nothing that they could call.
@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as made:
     # The instances are compiled like one of the tests.
     commands = json.loads((build / "compile_commands.json").read_text())
     like = next(c for c in commands if c["file"].endswith("memory/arena.cpp"))
-    commands.append({**like, "file": str(INSTANCES), "command": like["command"].replace(like["file"], str(INSTANCES))})
+    commands.append({**like, "file": str(INSTANCES), "command": re.sub(r"(?<=-c )\S+", lambda _: str(INSTANCES), like["command"])})
     (build / "compile_commands.json").write_text(json.dumps(commands))
 
     # format.hpp only stands in for the parts of std that fmt names.
@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as made:
 
 # Every error counts, except those in Auxid's tests. They are only there for the templates that they use.
 errors = [line for line in out.split("\n") if ": error: " in line]
-problems = sorted({line for line in errors if not re.match(r"\S*\btests/cpp/", line)})
+problems = sorted({line for line in errors if not re.match(r"\S*\btests[/\\]cpp[/\\]", line)})
 if len(problems) == len(errors):
     problems.append("no error in Auxid's tests, which are not Strict. Does this still find what the validator says?")
 checked = re.search(r"(\d+) Strict functions checked", out)

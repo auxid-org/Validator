@@ -467,12 +467,12 @@ auto t60(const V &v) -> int
   }
   return *b;
 }
-
+#if !defined(_MSC_VER)
 auto t61(const V &v) -> int
 {
   return v.begin().base() ? 1 : 0;
 }
-
+#endif
 auto t62(const V &v) -> int
 {
   return *std::next(v.begin());

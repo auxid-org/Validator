@@ -679,13 +679,9 @@ namespace cli
     Args other;
     if (!o.against.empty())
     {
-      BumpPtrAllocator memory;
-      StringSaver saver(memory);
-      SmallVector<const char *> words;
-      cl::TokenizeGNUCommandLine(o.against, saver, words);
       // Each run has a folder of its own, so a file of the project needs its whole path.
-      for (const char *w : words)
-        other.push_back(fs::exists(w) ? fs::absolute(w).string() : std::string(w));
+      for (const std::string &w : av::split_command(o.against))
+        other.push_back(fs::exists(w) ? fs::absolute(w).string() : w);
       const auto found = other.empty() ? std::nullopt : av::find_program(other[0]);
       if (!found)
         return fail("there is no program '" + (other.empty() ? o.against : other[0]) + "' to compare with");

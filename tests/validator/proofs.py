@@ -133,7 +133,7 @@ def run_automatic(case):
     source = (ROOT / "tests/validator/lean/automatic.cpp").read_text()
     if change and source.count(change[0]) != 1:
         return name, f"the change does not apply: {change[0]!r}"
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         here = pathlib.Path(tmp)
         (here / "a.cpp").write_text(source.replace(*change) if change else source)
         return name, judge(name, here / "a.cpp", expected)
@@ -141,7 +141,7 @@ def run_automatic(case):
 
 def run_never(case):
     name, what, proof, expected = case
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         here = pathlib.Path(tmp)
         (here / "f.cpp").write_text(NEVER.replace("WHAT", what))
         (here / "f.proof.lean").write_text(proof)
@@ -158,7 +158,7 @@ def judge(name, file, expected):
 def run(case):
     example = "isqrt" if case[0].startswith("loop") else "arena"
     name, change, proof, expected = case
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         here = pathlib.Path(tmp)
         for f in (ROOT / "examples" / example).glob("*.*"):
             if not f.name.endswith(".gen.lean"):

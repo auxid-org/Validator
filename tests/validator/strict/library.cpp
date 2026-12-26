@@ -86,7 +86,7 @@ namespace fine
     return std::get<0>(t) + static_cast<int>(std::get<1>(t).size());
   }
 
-  auto h() -> long
+  auto h() -> std::chrono::steady_clock::rep
   {
     const auto t = std::chrono::steady_clock::now();
     return (std::chrono::steady_clock::now() - t).count();
@@ -204,7 +204,7 @@ namespace wrong
     return p.native(); // expect: dangling-borrow
   }
 
-  auto e() -> char
+  auto e() -> fs::path::value_type
   {
     fs::path p = "aa";
     const fs::path::string_type &r = p.native();
@@ -212,7 +212,7 @@ namespace wrong
     return r[0]; // expect: invalidated-borrow
   }
 
-  auto f() -> char
+  auto f() -> fs::path::value_type
   {
     fs::path p = "aa";
     const fs::path::string_type &r = p.native();

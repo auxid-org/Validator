@@ -1230,9 +1230,13 @@ namespace av
         return value.getAsString(m_ctx, type);
       }
 
-      // The text or list behind a view: whatever its fields lead to.
+      // The text or list behind a view: whatever its fields lead to, or those of a base class in Microsoft's library.
       auto shown_view(const APValue &value) const -> std::string
       {
+        for (unsigned i = 0; i < value.getStructNumBases(); ++i)
+          if (const APValue &base = value.getStructBase(i); base.isStruct())
+            if (std::string inside = shown_view(base); inside != "{}")
+              return inside;
         for (unsigned i = 0; i < value.getStructNumFields(); ++i)
         {
           const APValue &field = value.getStructField(i);
@@ -1575,7 +1579,8 @@ namespace av
             why.notes.push_back(m_unit.note(notes[2].first, "called from here"));
           return Outcome::Failed;
         }
-        const bool stops = m_stops.count(first.first) != 0 || StringRef(text).contains("__glibcxx_assert_fail");
+        const bool stops = m_stops.count(first.first) != 0 || StringRef(text).contains("__glibcxx_assert_fail") ||
+                           StringRef(text).contains("_invoke_watson");
         if ((!stops && !wrong.count(first.second.getDiagID())) || m_float_divisions.count(first.first))
         {
           note_unknown(notes);
